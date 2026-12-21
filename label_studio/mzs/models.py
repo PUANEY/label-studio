@@ -8,3 +8,4 @@ from .access.models import (  # noqa: F401
     Role,
 )
 from .jobs.models import IdempotencyRecord, Job, JobAudit, JobDismissal, JobItem, JobOutbox  # noqa: F401
+from .project_ops.models import PrelabelPolicy, ProjectProfile, PurgeConfirmation  # noqa: F401

@@ -71,6 +71,14 @@ api/mzs/v1/jobs/dismiss-terminal/?$ | mzs.jobs.api.DismissTerminal | POST OPTION
 api/mzs/v1/jobs/(?P<pk>[0-9a-fA-F-]{36})/?$ | mzs.jobs.api.JobDetail | GET OPTIONS
 api/mzs/v1/jobs/(?P<pk>[0-9a-fA-F-]{36})/actions/?$ | mzs.jobs.api.JobActions | POST OPTIONS
 
+# MZS overview and project operations API
+api/mzs/v1/overview/?$ | mzs.overview.api.Overview | GET OPTIONS
+api/mzs/v1/projects/?$ | mzs.project_ops.api.ProjectList | GET POST OPTIONS
+api/mzs/v1/projects/(?P<pk>[0-9]{1,19})/?$ | mzs.project_ops.api.ProjectDetail | GET OPTIONS
+api/mzs/v1/projects/(?P<pk>[0-9]{1,19})/workbench/start/?$ | mzs.project_ops.api.WorkbenchStart | POST OPTIONS
+api/mzs/v1/projects/(?P<pk>[0-9]{1,19})/purge-preview/?$ | mzs.project_ops.api.PurgePreview | POST OPTIONS
+api/mzs/v1/projects/(?P<pk>[0-9]{1,19})/purges/?$ | mzs.project_ops.api.PurgeSubmit | POST OPTIONS
+
 # Projects, tasks, data manager, imports, and exports
 ^projects/ | projects.views.project_list | GET
 ^projects/<int:pk>/settings/ | projects.views.project_settings | GET

@@ -5,10 +5,24 @@ from .access.menus_api import MenuDetail, Menus
 from .access.roles_api import RolePermissionView, Roles
 from .access.users_api import Users
 from .jobs.api import DismissTerminal, JobActions, JobDetail, JobList
+from .overview.api import Overview
+from .project_ops.api import ProjectDetail, ProjectList, PurgePreview, PurgeSubmit, WorkbenchStart
 
 app_name = 'mzs'
 
 urlpatterns = [
+    re_path(r'^overview/?$', Overview.as_view(), name='overview'),
+    re_path(r'^projects/?$', ProjectList.as_view(), name='project-list'),
+    re_path(r'^projects/(?P<pk>[0-9]{1,19})/?$', ProjectDetail.as_view(), name='project-detail'),
+    re_path(
+        r'^projects/(?P<pk>[0-9]{1,19})/workbench/start/?$',
+        WorkbenchStart.as_view(),
+        name='project-workbench-start',
+    ),
+    re_path(
+        r'^projects/(?P<pk>[0-9]{1,19})/purge-preview/?$', PurgePreview.as_view(), name='project-purge-preview'
+    ),
+    re_path(r'^projects/(?P<pk>[0-9]{1,19})/purges/?$', PurgeSubmit.as_view(), name='project-purges'),
     re_path(r'^jobs/?$', JobList.as_view(), name='job-list'),
     re_path(r'^jobs/dismiss-terminal/?$', DismissTerminal.as_view(), name='job-dismiss-terminal'),
     re_path(r'^jobs/(?P<pk>[0-9a-fA-F-]{36})/?$', JobDetail.as_view(), name='job-detail'),

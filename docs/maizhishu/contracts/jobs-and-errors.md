@@ -55,3 +55,18 @@ JSON 错误使用 `{ "error": { "code": "INVALID_PARAMETER", "message": "…", "
 | 503 | `PERSISTENCE_UNAVAILABLE` | 未确认受理，使用原幂等键重试 |
 
 Job `error_code` 可包含上述持久错误及执行原因。`UPSTREAM_TEMPORARY` 表示有限退避后仍服务超时/暂断，`ACCESS_REVOKED` 表示执行时失去权限，`INPUT_REVISION_CHANGED` 表示输入更新需要重新确认，`CONVERSION_FAILED` 表示导出转换失败。临时错误可按域重试。`SOURCE_CHANGED`、`SNAPSHOT_EXPIRED`、撤权及永久配置错误需先处理成因。任务未进入计划可计 skipped，例如 `NO_LONGER_ELIGIBLE`、`PREDICTION_EXISTS`。取消剩余项记录 `CANCELED_BY_REQUEST`。
+
+## 维护 Job 与项目门闩
+
+清理 Job（`kind=maintenance`）受理时即持有项目维护门闩：`ProjectProfile.maintenance_state` 置为 `queued`，原生写入和新的清理返回 `409 MAINTENANCE_LOCKED`。worker 只处理仍为 pending 的分片，每个分片在同一事务内按 `组织 → 项目门闩 → 项目 → Task 行（ID 递增）→ Job` 加锁，先复核冻结的 `task_revision`，再进入不可逆阶段（`irreversible=true`、`phase=purge`、门闩 `purging`）并删除。
+
+| 分片内对象状态 | `state` | 含义 |
+|---|---|---|
+| `NO_LONGER_ELIGIBLE` | skipped | 任务在执行前已不存在，无需删除 |
+| `INPUT_REVISION_CHANGED` | failed | 加锁复核发现任务的 `updated_at` 与确认时冻结的修订不一致：不删除、不计 skipped，需重新预览并确认 |
+| `CANCELED_BY_REQUEST` | canceled | 不可逆阶段前取消，剩余项不再执行 |
+
+- **门闩只在 Job 完成的同一事务释放**。分片内只要有 failed 项，Job 以 `partial_failed` 或 `failed` 结束，不会显示成功；此时状态确定，门闩随 Job 完成释放，未删除的任务重新走 `purge-preview → purges`。
+- **失败即关闭**。分片异常（`JOB_EXECUTION_FAILED`）、worker 失去围栏、执行前关闭清理开关（`PURGE_DISABLED`）、快照无效（`INVALID_PURGE_SNAPSHOT`）以及不可逆前的取消，都不删除任何数据并保持门闩，直到运维确认 Job 已终态后执行 `mzs_clear_maintenance_gate`。
+- **恢复**。`retry` 及重新投递只从最后一个已提交分片之后继续，已提交分片不重复执行且可通过 `project.purge.*` 审计核对；进入不可逆阶段后不再提供 cancel。重试不会重新冻结修订，`INPUT_REVISION_CHANGED` 的任务只能重新确认。
+- **默认关闭**。`MZS_PROJECT_PURGES_ENABLED` 默认 `false`，且需同时启用权限强制。原生写入口中仅经 `LegacyAccessMixin` 解析到单一对象的写请求会检查门闩，且检查是写入事务外的提前拒绝；导入、存储同步、DM 批量动作与视图写入、`/api/tasks/` 与 `/api/predictions/` 的创建、`/next/` 占锁、ML 与 webhook 预测以及后台任务尚未纳入同一事务的门闩检查，其中不更新 `Task.updated_at` 的路径（草稿、任务锁、批量更新、新建任务）也不会被修订复核识别。这些入口完成事务内挂钩前不开放破坏性清理。

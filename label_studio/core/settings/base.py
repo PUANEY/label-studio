@@ -399,6 +399,14 @@ TEMPLATES = [
 # MZS legacy authorization is enabled explicitly after the access rollout checks.
 MZS_ACCESS_ENFORCED = get_bool_env('MZS_ACCESS_ENFORCED', False)
 
+# B2 destructive project purges stay disabled until the native write entry points are fully gated.
+MZS_PROJECT_PURGES_ENABLED = get_bool_env('MZS_PROJECT_PURGES_ENABLED', False)
+# Purge previews are short lived and bound to organization, actor, project, kind and resource version.
+MZS_PURGE_CONFIRMATION_TTL_SECONDS = int(os.environ.get('MZS_PURGE_CONFIRMATION_TTL_SECONDS', '900'))
+MZS_PURGE_CHUNK_SIZE = int(os.environ.get('MZS_PURGE_CHUNK_SIZE', '500'))
+# B3 domain handlers resolved by the worker entry point.
+MZS_JOB_HANDLERS = {'maintenance': 'mzs.project_ops.maintenance.run'}
+
 # OSS version does not support Redis
 REDIS_ENABLED = False
 

@@ -1,0 +1,457 @@
+"""B2 maintenance latch, purge execution and project list/overview coverage beyond the W0 contract tests."""
+
+from datetime import timedelta
+from unittest.mock import patch
+
+import pytest
+from django.contrib.auth import get_user_model
+from django.utils import timezone
+from mzs.access.models import AccessAudit, MemberAccess, Role
+from mzs.access.services import seed_organization
+from mzs.jobs.models import ItemState, Job
+from mzs.jobs.worker import execute
+from mzs.project_ops.models import PrelabelPolicy, ProjectProfile, PurgeConfirmation
+from organizations.models import Organization, OrganizationMember
+from projects.models import Project
+from rest_framework.test import APIClient
+from tasks.models import Annotation, Prediction, Task
+
+pytestmark = pytest.mark.django_db
+BASE = '/api/mzs/v1'
+
+
+@pytest.fixture
+def actor(settings):
+    settings.MZS_ACCESS_ENFORCED = True
+    settings.MZS_PROJECT_PURGES_ENABLED = True
+    org = Organization.objects.create(title='B2 gate')
+    user = get_user_model().objects.create_user(email='gate@example.test', active_organization=org)
+    member = OrganizationMember.objects.create(organization=org, user=user)
+    seed_organization(org.pk)
+    access, _ = MemberAccess.objects.get_or_create(member=member)
+    access.roles.add(Role.objects.get(organization=org, key='admin'))
+    client = APIClient()
+    client.force_authenticate(user)
+    return org, user, client
+
+
+def purge(client, project, kind, key='purge', version='"1"'):
+    root = f'{BASE}/projects/{project.pk}'
+    preview = client.post(f'{root}/purge-preview', {'kind': kind}, format='json')
+    assert preview.status_code == 200, preview.content
+    return client.post(
+        f'{root}/purges',
+        {'confirm_token': preview.json()['confirm_token'], 'project_name': project.title},
+        format='json',
+        HTTP_IDEMPOTENCY_KEY=key,
+        HTTP_IF_MATCH=version,
+    )
+
+
+def test_destructive_execution_is_disabled_by_default(actor, settings):
+    org, user, client = actor
+    settings.MZS_PROJECT_PURGES_ENABLED = False
+    project = Project.objects.create(title='Disabled', organization=org, created_by=user)
+    Task.objects.create(project=project, data={})
+    response = purge(client, project, 'predictions')
+    assert response.status_code == 403
+    assert not Job.objects.exists()
+    assert ProjectProfile.objects.get(project=project).maintenance_state == ''
+
+
+def test_purge_requires_enforcement_and_matching_version(actor, settings):
+    org, user, client = actor
+    project = Project.objects.create(title='Guarded', organization=org, created_by=user)
+    Task.objects.create(project=project, data={})
+    root = f'{BASE}/projects/{project.pk}'
+    preview = client.post(f'{root}/purge-preview', {'kind': 'predictions'}, format='json')
+    body = {'confirm_token': preview.json()['confirm_token'], 'project_name': project.title}
+    stale = client.post(
+        f'{root}/purges', body, format='json', HTTP_IDEMPOTENCY_KEY='k', HTTP_IF_MATCH='"7"'
+    )
+    assert stale.status_code == 409
+    assert stale.json()['error']['code'] == 'VERSION_CONFLICT'
+    settings.MZS_ACCESS_ENFORCED = False
+    accepted = client.post(
+        f'{root}/purges', body, format='json', HTTP_IDEMPOTENCY_KEY='k', HTTP_IF_MATCH='"1"'
+    )
+    assert accepted.status_code == 403
+    assert not Job.objects.exists()
+
+
+def test_token_is_single_use_and_latch_blocks_native_writes(actor):
+    org, user, client = actor
+    project = Project.objects.create(title='Latched', organization=org, created_by=user)
+    task = Task.objects.create(project=project, data={})
+    Prediction.objects.create(project=project, task=task, result=[])
+    root = f'{BASE}/projects/{project.pk}'
+    preview = client.post(f'{root}/purge-preview', {'kind': 'predictions'}, format='json')
+    body = {'confirm_token': preview.json()['confirm_token'], 'project_name': project.title}
+    options = {'format': 'json', 'HTTP_IF_MATCH': '"1"'}
+    accepted = client.post(f'{root}/purges', body, HTTP_IDEMPOTENCY_KEY='first', **options)
+    assert accepted.status_code == 202
+    assert PurgeConfirmation.objects.get().consumed_at is not None
+    # The same token may not start a second purge.
+    assert client.post(f'{root}/purges', body, HTTP_IDEMPOTENCY_KEY='second', **options).status_code == 409
+    assert Job.objects.count() == 1
+    # Native writes and a second purge are refused while the latch is held.
+    assert client.patch(f'/api/projects/{project.pk}/', {'title': 'x'}, format='json').status_code == 409
+    assert client.post(f'/api/tasks/{task.pk}/annotations/', {'result': []}, format='json').status_code == 409
+    assert client.post(f'{root}/workbench/start', {}, format='json').status_code == 409
+    job = Job.objects.get(pk=accepted.json()['id'])
+    execute(job.pk, job.generation, job.deployment_epoch)
+    job.refresh_from_db()
+    assert job.state == 'succeeded'
+    assert job.irreversible is True
+    profile = ProjectProfile.objects.get(project=project)
+    assert profile.maintenance_state == ''
+    assert profile.maintenance_job is None
+    released = client.patch(f'/api/projects/{project.pk}/', {'title': 'x'}, format='json')
+    assert released.status_code != 409, released.content
+
+
+def test_irreversible_failure_keeps_the_latch(actor):
+    org, user, client = actor
+    project = Project.objects.create(title='Stuck', organization=org, created_by=user)
+    task = Task.objects.create(project=project, data={})
+    Prediction.objects.create(project=project, task=task, result=[])
+    accepted = purge(client, project, 'predictions')
+    job = Job.objects.get(pk=accepted.json()['id'])
+    with patch('mzs.project_ops.maintenance._delete', side_effect=RuntimeError('boom')):
+        execute(job.pk, job.generation, job.deployment_epoch)
+    job.refresh_from_db()
+    assert job.state == 'failed'
+    assert job.error_code == 'JOB_EXECUTION_FAILED'
+    profile = ProjectProfile.objects.get(project=project)
+    assert profile.maintenance_state in ('queued', 'purging')
+    assert Prediction.objects.exists()
+    assert client.patch(f'/api/projects/{project.pk}/', {'title': 'x'}, format='json').status_code == 409
+
+
+def test_annotations_purge_keeps_predictions_and_recalculates(actor):
+    org, user, client = actor
+    project = Project.objects.create(title='Annotations', organization=org, created_by=user)
+    task = Task.objects.create(project=project, data={})
+    prediction = Prediction.objects.create(project=project, task=task, result=[])
+    Annotation.objects.create(project=project, task=task, parent_prediction=prediction, result=[])
+    accepted = purge(client, project, 'annotations')
+    assert accepted.status_code == 202
+    job = Job.objects.get(pk=accepted.json()['id'])
+    execute(job.pk, job.generation, job.deployment_epoch)
+    job.refresh_from_db()
+    assert job.state == 'succeeded'
+    assert not Annotation.objects.exists()
+    assert Prediction.objects.filter(pk=prediction.pk).exists()
+    task.refresh_from_db()
+    assert task.total_annotations == 0
+    assert task.is_labeled is False
+    assert ProjectProfile.objects.get(project=project).maintenance_state == ''
+
+
+def test_tasks_purge_removes_tasks_and_keeps_the_project(actor):
+    org, user, client = actor
+    project = Project.objects.create(title='Tasks', organization=org, created_by=user)
+    task = Task.objects.create(project=project, data={})
+    Annotation.objects.create(project=project, task=task, result=[])
+    accepted = purge(client, project, 'tasks')
+    job = Job.objects.get(pk=accepted.json()['id'])
+    execute(job.pk, job.generation, job.deployment_epoch)
+    job.refresh_from_db()
+    assert job.state == 'succeeded'
+    assert not Task.objects.filter(project=project).exists()
+    assert Project.objects.filter(pk=project.pk).exists()
+    assert ProjectProfile.objects.get(project=project).maintenance_state == ''
+
+
+def accept(client, project, kind, key='purge'):
+    profile, _ = ProjectProfile.objects.get_or_create(project=project)
+    response = purge(client, project, kind, key=key, version=f'"{profile.version}"')
+    assert response.status_code == 202, response.content
+    return Job.objects.get(pk=response.json()['id'])
+
+
+def retry(client, job):
+    response = client.post(
+        f'{BASE}/jobs/{job.id}/actions',
+        {'action': 'retry'},
+        format='json',
+        HTTP_IF_MATCH=f'"{job.version}"',
+        HTTP_IDEMPOTENCY_KEY=f'retry-{job.version}',
+    )
+    assert response.status_code == 202, response.content
+
+
+def test_interrupted_chunk_rolls_back_and_retry_resumes_only_pending_items(actor, settings):
+    from mzs.project_ops import maintenance
+
+    org, user, client = actor
+    settings.MZS_PURGE_CHUNK_SIZE = 2
+    project = Project.objects.create(title='Interrupted', organization=org, created_by=user)
+    tasks = [Task.objects.create(project=project, data={}) for _ in range(4)]
+    for task in tasks:
+        Prediction.objects.create(project=project, task=task, result=[])
+    job = accept(client, project, 'predictions')
+    real_delete, deleted = maintenance._delete, []
+
+    def stop_in_second_chunk(project, kind, task_ids, actor_id):
+        deleted.append(list(task_ids))
+        if len(deleted) == 2:
+            raise RuntimeError('worker stopped mid-chunk')
+        return real_delete(project, kind, task_ids, actor_id)
+
+    with patch('mzs.project_ops.maintenance._delete', side_effect=stop_in_second_chunk):
+        execute(job.pk, job.generation, job.deployment_epoch)
+    job.refresh_from_db()
+    # The committed chunk stays committed, the interrupted chunk is rolled back whole, and the job
+    # reports the generic execution failure while the project stays gated.
+    assert (job.state, job.error_code, job.irreversible) == ('failed', 'JOB_EXECUTION_FAILED', True)
+    assert (job.processed, job.succeeded, job.failed, job.skipped) == (2, 2, 0, 0)
+    states = list(job.items.order_by('task_id').values_list('state', flat=True))
+    assert states == ['succeeded', 'succeeded', 'pending', 'pending']
+    assert Prediction.objects.filter(task_id__in=[task.pk for task in tasks[:2]]).count() == 0
+    assert Prediction.objects.filter(task_id__in=[task.pk for task in tasks[2:]]).count() == 2
+    profile = ProjectProfile.objects.get(project=project)
+    assert profile.maintenance_state == 'purging'
+    assert client.patch(f'/api/projects/{project.pk}/', {'title': 'x'}, format='json').status_code == 409
+    # Irreversible: the user cannot cancel, only recover the unfinished chunk or dismiss the record.
+    assert client.get(f'{BASE}/jobs/{job.id}').json()['allowed_actions'] == ['retry', 'dismiss']
+    previous = job.generation
+    retry(client, job)
+    job.refresh_from_db()
+    assert (job.state, job.generation) == ('queued', previous + 1)
+    execute(job.pk, job.generation, job.deployment_epoch)
+    job.refresh_from_db()
+    assert (job.state, job.processed, job.succeeded, job.failed, job.skipped) == ('succeeded', 4, 4, 0, 0)
+    assert not Prediction.objects.exists()
+    first, second = [task.pk for task in tasks[:2]], [task.pk for task in tasks[2:]]
+    # The interrupted run attempted both chunks; only the committed chunks of both runs reached the audit.
+    assert deleted == [first, second]
+    audits = AccessAudit.objects.filter(action='project.purge.predictions').order_by('pk')
+    assert list(audits.values_list('before__task_ids', flat=True)) == [first, second]
+    profile.refresh_from_db()
+    assert (profile.maintenance_state, profile.maintenance_job) == ('', None)
+    assert client.patch(f'/api/projects/{project.pk}/', {'title': 'x'}, format='json').status_code != 409
+
+
+@pytest.mark.parametrize('kind', ['tasks', 'annotations', 'predictions'])
+def test_changed_task_fails_closed_and_is_never_deleted(actor, kind):
+    org, user, client = actor
+    project = Project.objects.create(title=f'Stale {kind}', organization=org, created_by=user)
+    kept, purged = (Task.objects.create(project=project, data={}) for _ in range(2))
+    for task in (kept, purged):
+        Annotation.objects.create(project=project, task=task, result=[])
+        Prediction.objects.create(project=project, task=task, result=[])
+    job = accept(client, project, kind)
+    # A native write that slips past the advisory latch check changes one task after confirmation.
+    Task.objects.filter(pk=kept.pk).update(updated_at=timezone.now() + timedelta(seconds=1))
+    execute(job.pk, job.generation, job.deployment_epoch)
+    job.refresh_from_db()
+    # The changed task is kept and reported as failed, never skipped, so the job never succeeds.
+    assert (job.state, job.succeeded, job.failed, job.skipped) == ('partial_failed', 1, 1, 0)
+    item = job.items.get(task_id=kept.pk)
+    assert (item.state, item.terminal_reason) == (ItemState.FAILED, 'INPUT_REVISION_CHANGED')
+    assert job.items.get(task_id=purged.pk).state == ItemState.SUCCEEDED
+    audit = AccessAudit.objects.get(action=f'project.purge.{kind}')
+    assert audit.before['task_ids'] == [purged.pk]
+    assert Task.objects.filter(pk=kept.pk).exists()
+    if kind == 'tasks':
+        assert not Task.objects.filter(pk=purged.pk).exists()
+        assert Annotation.objects.filter(task_id=kept.pk).count() == 1
+    else:
+        assert Task.objects.filter(pk__in=[kept.pk, purged.pk]).count() == 2
+        if kind == 'annotations':
+            assert not Annotation.objects.filter(task_id=purged.pk).exists()
+            assert Annotation.objects.filter(task_id=kept.pk).count() == 1
+            assert Prediction.objects.count() == 2
+        else:
+            assert not Prediction.objects.filter(task_id=purged.pk).exists()
+            assert Prediction.objects.filter(task_id=kept.pk).count() == 1
+            assert Annotation.objects.count() == 2
+    # The job completed deterministically, so the latch is released; the kept task needs a new confirmation.
+    assert ProjectProfile.objects.get(project=project).maintenance_state == ''
+    assert client.patch(f'/api/projects/{project.pk}/', {'title': 'x'}, format='json').status_code != 409
+    again = accept(client, project, kind, key='again')
+    execute(again.pk, again.generation, again.deployment_epoch)
+    assert Job.objects.get(pk=again.pk).state == 'succeeded'
+    if kind == 'tasks':
+        assert not Task.objects.exists()
+    elif kind == 'annotations':
+        assert not Annotation.objects.exists()
+    else:
+        assert not Prediction.objects.exists()
+
+
+def test_changed_task_alone_fails_the_job_without_deleting(actor):
+    org, user, client = actor
+    project = Project.objects.create(title='Stale alone', organization=org, created_by=user)
+    task = Task.objects.create(project=project, data={})
+    prediction = Prediction.objects.create(project=project, task=task, result=[])
+    job = accept(client, project, 'predictions')
+    Annotation.objects.create(project=project, task=task, result=[])
+    execute(job.pk, job.generation, job.deployment_epoch)
+    job.refresh_from_db()
+    assert (job.state, job.succeeded, job.failed, job.skipped) == ('failed', 0, 1, 0)
+    assert Prediction.objects.filter(pk=prediction.pk).exists()
+    assert Annotation.objects.filter(task_id=task.pk).count() == 1
+    assert ProjectProfile.objects.get(project=project).maintenance_state == ''
+
+
+def test_cancel_before_the_irreversible_phase_deletes_nothing(actor):
+    from django.core.management import call_command
+    from mzs.jobs.worker import claim, finish
+    from mzs.project_ops.maintenance import run
+
+    org, user, client = actor
+    project = Project.objects.create(title='Canceled', organization=org, created_by=user)
+    task = Task.objects.create(project=project, data={})
+    prediction = Prediction.objects.create(project=project, task=task, result=[])
+    job = accept(client, project, 'tasks')
+    lease = claim(job.pk, job.generation, job.deployment_epoch)
+    job.refresh_from_db()
+    response = client.post(
+        f'{BASE}/jobs/{job.id}/actions', {'action': 'cancel'}, format='json', HTTP_IF_MATCH=f'"{job.version}"'
+    )
+    assert (response.status_code, response.json()['state']) == (200, 'canceling')
+    # The running worker meets the cancel at its next fenced boundary instead of deleting anything.
+    with patch('mzs.project_ops.maintenance._delete') as delete:
+        run(lease)
+    delete.assert_not_called()
+    # execute() always closes the handler with a fenced finish(), and that is where the cancel settles.
+    assert finish(lease) is False
+    job.refresh_from_db()
+    assert (job.state, job.irreversible) == ('canceled', False)
+    assert list(job.items.values_list('state', 'terminal_reason')) == [('canceled', 'CANCELED_BY_REQUEST')]
+    assert Task.objects.filter(pk=task.pk).exists()
+    assert Prediction.objects.filter(pk=prediction.pk).exists()
+    # Fail closed: the latch is only released for a job that already reached a terminal state.
+    assert ProjectProfile.objects.get(project=project).maintenance_state == 'queued'
+    call_command('mzs_clear_maintenance_gate', organization=org.pk, project=project.pk)
+    assert ProjectProfile.objects.get(project=project).maintenance_state == ''
+
+
+def test_purge_disabled_after_accept_fails_closed(actor, settings):
+    from django.core.management import call_command
+
+    org, user, client = actor
+    project = Project.objects.create(title='Disabled later', organization=org, created_by=user)
+    task = Task.objects.create(project=project, data={})
+    prediction = Prediction.objects.create(project=project, task=task, result=[])
+    job = accept(client, project, 'predictions')
+    settings.MZS_PROJECT_PURGES_ENABLED = False
+    execute(job.pk, job.generation, job.deployment_epoch)
+    job.refresh_from_db()
+    assert (job.state, job.error_code, job.irreversible) == ('failed', 'PURGE_DISABLED', False)
+    assert Prediction.objects.filter(pk=prediction.pk).exists()
+    assert ProjectProfile.objects.get(project=project).maintenance_state == 'queued'
+    call_command('mzs_clear_maintenance_gate', organization=org.pk, project=project.pk)
+    assert ProjectProfile.objects.get(project=project).maintenance_state == ''
+
+
+def test_invalid_snapshot_fails_with_its_code(actor):
+    org, user, client = actor
+    project = Project.objects.create(title='Invalid snapshot', organization=org, created_by=user)
+    task = Task.objects.create(project=project, data={})
+    prediction = Prediction.objects.create(project=project, task=task, result=[])
+    job = accept(client, project, 'predictions')
+    Job.objects.filter(pk=job.pk).update(config_snapshot={'kind': 'everything', 'task_ids': [task.pk]})
+    execute(job.pk, job.generation, job.deployment_epoch)
+    job.refresh_from_db()
+    assert (job.state, job.error_code) == ('failed', 'INVALID_PURGE_SNAPSHOT')
+    assert Prediction.objects.filter(pk=prediction.pk).exists()
+    assert ProjectProfile.objects.get(project=project).maintenance_state == 'queued'
+
+
+def test_list_filters_pagination_and_cross_tenant_scope(actor):
+    org, user, client = actor
+    own = Project.objects.create(title='Alpha', organization=org, created_by=user)
+    Project.objects.create(title='Beta', organization=org, created_by=user)
+    Project.objects.create(title='Alpha', organization=Organization.objects.create(title='Other'))
+    assert client.get(f'{BASE}/projects').json()['count'] == 2
+    assert client.get(f'{BASE}/projects?q=alph').json()['count'] == 1
+    assert client.get(f'{BASE}/projects?status=pending').json()['count'] == 2
+    assert client.get(f'{BASE}/projects?status=bogus').status_code == 400
+    assert client.get(f'{BASE}/projects?page=0').status_code == 400
+    assert client.get(f'{BASE}/projects?page_size=101').status_code == 400
+    assert client.get(f'{BASE}/projects').json()['results'][0]['id'] == own.pk + 1
+    assert client.get(f'{BASE}/projects/{own.pk}').json()['project']['id'] == own.pk
+    assert client.post(f'{BASE}/projects', {}, format='json', HTTP_IDEMPOTENCY_KEY='x').status_code == 400
+
+
+def test_overview_scope_and_start_validation(actor):
+    org, user, client = actor
+    project = Project.objects.create(title='Overview', organization=org, created_by=user)
+    other = Project.objects.create(title='Other', organization=Organization.objects.create(title='Other org'))
+    Task.objects.create(project=other, data={})
+    overview = client.get(f'{BASE}/overview').json()
+    assert overview['project_count'] == 1
+    assert overview['active_project_count'] == 0
+    assert overview['task_count'] == 0
+    assert overview['completion_rate'] is None
+    assert overview['storage'] == {'bytes': None, 'file_count': None, 'as_of': None, 'coverage': 'unavailable'}
+    assert overview['timezone'] == 'UTC'
+    start = f'{BASE}/projects/{project.pk}/workbench/start'
+    foreign_task = Task.objects.create(project=other, data={})
+    assert client.post(start, {'task_id': foreign_task.pk}, format='json').status_code == 404
+    assert client.post(start, {'view_id': 999}, format='json').status_code == 404
+    assert client.post(start, {'unknown': 1}, format='json').status_code == 400
+    assert client.post(start, {}, format='json').status_code == 200
+    assert client.get(f'{BASE}/overview').json()['active_project_count'] == 1
+
+
+def test_clear_latch_command_releases_only_terminal_jobs(actor):
+    from django.core.management import CommandError, call_command
+
+    org, user, client = actor
+    project = Project.objects.create(title='Recovery', organization=org, created_by=user)
+    task = Task.objects.create(project=project, data={})
+    Prediction.objects.create(project=project, task=task, result=[])
+    accepted = purge(client, project, 'predictions')
+    assert accepted.status_code == 202, accepted.content
+    job = Job.objects.get(pk=accepted.json()['id'])
+    with pytest.raises(CommandError):
+        call_command('mzs_clear_maintenance_gate', organization=org.pk, project=project.pk)
+    with patch('mzs.project_ops.maintenance._delete', side_effect=RuntimeError('boom')):
+        execute(job.pk, job.generation, job.deployment_epoch)
+    call_command('mzs_clear_maintenance_gate', organization=org.pk, project=project.pk)
+    assert ProjectProfile.objects.get(project=project).maintenance_state == ''
+
+
+def test_create_policy_shape_and_disabled_state(actor):
+    org, user, client = actor
+    config = '<View><Text name="text" value="$text"/></View>'
+    created = client.post(
+        f'{BASE}/projects',
+        {'title': 'Policy', 'label_config': config, 'prelabel': {'enabled': False, 'trigger': 'on_open'}},
+        format='json',
+        HTTP_IDEMPOTENCY_KEY='policy',
+    )
+    assert created.status_code == 201, created.content
+    policy = created.json()['prelabel_policy']
+    assert policy == {
+        'enabled': False,
+        'trigger': 'on_open',
+        'display_threshold': 0.35,
+        'auto_accept': False,
+        'accept_threshold': 1.0,
+        'version': 1,
+    }
+    assert PrelabelPolicy.objects.get(project_id=created.json()['project']['id']).enabled is False
+    rejected = client.post(
+        f'{BASE}/projects',
+        {'title': 'Policy 2', 'label_config': config, 'prelabel': {'enabled': False, 'model_id': 3}},
+        format='json',
+        HTTP_IDEMPOTENCY_KEY='policy-2',
+    )
+    assert rejected.status_code == 400
+    thresholds = client.post(
+        f'{BASE}/projects',
+        {
+            'title': 'Policy 3',
+            'label_config': config,
+            'prelabel': {'enabled': False, 'display_threshold': 0.9, 'accept_threshold': 0.1},
+        },
+        format='json',
+        HTTP_IDEMPOTENCY_KEY='policy-3',
+    )
+    assert thresholds.status_code == 400
+    assert not Project.objects.filter(title='Policy 2').exists()

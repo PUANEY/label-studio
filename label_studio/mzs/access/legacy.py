@@ -102,3 +102,8 @@ class LegacyAccessMixin:
         else:
             project_id = obj.project_id
         require(request, *codes, project_id=project_id)
+        # B2 maintenance latch: a resolved object mutation may not write into a project under purge.
+        if method not in ('GET', 'OPTIONS'):
+            from mzs.project_ops.maintenance import require_writable
+
+            require_writable(project_id)
