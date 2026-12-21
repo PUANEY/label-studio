@@ -39,7 +39,7 @@ describe("ErrorBoundary", () => {
     );
 
     const dialog = screen.getByTestId("runtime-error-dialog");
-    expect(dialog).toHaveTextContent("运行时错误");
+    expect(dialog).toHaveTextContent("Runtime error");
     expect(dialog).toHaveTextContent("Something exploded");
     expect(screen.getByTestId("modal-window-close-button")).toBeInTheDocument();
     expect(captureException).toHaveBeenCalled();
