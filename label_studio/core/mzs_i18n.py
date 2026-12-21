@@ -1,0 +1,57 @@
+"""定开界面的服务端文案（登录/注册与错误页）。
+
+来源：docs/maizhishu/i18n/ui-strings.zh-en.json 的 login / error_pages 模块。
+只翻译产品界面；表单校验错误由 users/forms.py 的稳定 code 负责（不在此处匹配英文句子）。
+"""
+
+from __future__ import annotations
+
+DEFAULT_LOCALE = 'zh-CN'
+SUPPORTED_LOCALES = ('zh-CN', 'en-US')
+
+# key -> {locale: 文案}
+STRINGS: dict[str, dict[str, str]] = {
+    # 登录 / 注册
+    'login.page_title_log_in': {'zh-CN': '登录', 'en-US': 'Log in'},
+    'login.email_address': {'zh-CN': '邮箱地址', 'en-US': 'Email Address'},
+    'login.email_placeholder_legacy': {'zh-CN': '邮箱', 'en-US': 'Email'},
+    'login.password': {'zh-CN': '密码', 'en-US': 'Password'},
+    'login.keep_logged_in': {'zh-CN': '在此浏览器中保持登录状态', 'en-US': 'Keep me logged in this browser'},
+    'login.log_in_button': {'zh-CN': '登录', 'en-US': 'Log in'},
+    'login.no_account_prompt': {'zh-CN': '还没有账号？', 'en-US': "Don't have an account?"},
+    'login.sign_up_link': {'zh-CN': '注册', 'en-US': 'Sign up'},
+    'login.page_title_sign_up': {'zh-CN': '注册', 'en-US': 'Sign Up'},
+    'login.how_did_you_hear': {'zh-CN': '你是如何了解到 Label Studio 的？', 'en-US': 'How did you hear about Label Studio?'},
+    'login.select_an_option': {'zh-CN': '请选择', 'en-US': 'Select an option'},
+    'login.please_elaborate': {'zh-CN': '请补充说明', 'en-US': 'Please elaborate'},
+    'login.create_account_button': {'zh-CN': '创建账号', 'en-US': 'Create Account'},
+    'login.have_account_prompt': {'zh-CN': '已有账号？', 'en-US': 'Already have an account?'},
+    'login.log_in_link': {'zh-CN': '登录', 'en-US': 'Log in'},
+    # 错误页
+    'error_pages.forbidden_heading': {'zh-CN': '抱歉，没有权限执行此操作。', 'en-US': 'Uh oh, this is not permitted.'},
+    'error_pages.try_following': {'zh-CN': '可以尝试以下操作：', 'en-US': 'Here’s a few things you can try:'},
+    'error_pages.go_back': {'zh-CN': '返回上一页', 'en-US': 'Go Back'},
+    'error_pages.go_to_home': {'zh-CN': '回到首页', 'en-US': 'Go to Home'},
+    'error_pages.not_found_heading': {'zh-CN': '抱歉，页面不存在。', 'en-US': 'Uh oh, this page doesn’t exist.'},
+    'error_pages.server_error_heading': {'zh-CN': '抱歉，出了点问题。', 'en-US': 'Uh oh, something went wrong.'},
+    'error_pages.refresh': {'zh-CN': '刷新', 'en-US': 'Refresh'},
+}
+
+
+def normalize_locale(value: str | None) -> str:
+    """只接受 zh-CN / en-US，其余（含缺失与非法 cookie）一律回落 zh-CN。"""
+    return value if value in SUPPORTED_LOCALES else DEFAULT_LOCALE
+
+
+def translate(key: str, locale: str | None = None, **kwargs: object) -> str:
+    """按 key 取文案；未登记的 key 原样返回，便于发现遗漏。"""
+    entry = STRINGS.get(key)
+    if entry is None:
+        return key
+    template = entry.get(normalize_locale(locale)) or entry[DEFAULT_LOCALE]
+    if not kwargs:
+        return template
+    try:
+        return template.format(**kwargs)
+    except (KeyError, IndexError):
+        return template

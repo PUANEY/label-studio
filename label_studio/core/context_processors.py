@@ -1,6 +1,7 @@
 """This file and its contents are licensed under the Apache License 2.0. Please see the included NOTICE for copyright information and LICENSE for a copy of the license."""
 
 from core.feature_flags import all_flags
+from core.mzs_i18n import normalize_locale
 from core.utils.common import collect_versions
 from core.utils.org_urls import get_org_origin
 from django.conf import settings as django_settings
@@ -45,3 +46,11 @@ def settings(request):
         'feature_flags': feature_flags,
         'org_origin': org_origin,
     }
+
+
+def mzs_locale(request):
+    """定开 locale：只接受 cookie `mzs_locale` 的 zh-CN / en-US，其余回落 zh-CN。
+
+    前端（web/libs/core/src/lib/i18n）在切换语言时写同名 cookie，首屏即可用同一份 locale。
+    """
+    return {'mzs_locale': normalize_locale(request.COOKIES.get('mzs_locale'))}

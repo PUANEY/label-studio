@@ -1,4 +1,5 @@
 {% extends 'users/user_base.html' %}
+{% load mzs_i18n %}
 {% load static %}
 
 {% block user_content %}
@@ -9,7 +10,7 @@
   >
     {% csrf_token %}
     <div>
-      <input type="text" class="lsf-input-ls" name="email" id="email" placeholder="Email" value="{{ form.data.email }}">
+      <input type="text" class="lsf-input-ls" name="email" id="email" placeholder="{% mzs_t 'login.email_placeholder_legacy' %}" value="{{ form.data.email }}">
       {% if user_form.errors.email %}
         <ul class="field_errors">
           {% for error in user_form.errors.email %}
@@ -19,7 +20,7 @@
       {% endif %}
       </div>
     <div>
-      <input type="password" class="lsf-input-ls" name="password" id="password" placeholder="Password">
+      <input type="password" class="lsf-input-ls" name="password" id="password" placeholder="{% mzs_t 'login.password' %}">
       {% if user_form.errors.password %}
         <ul class="field_errors">
           {% for error in user_form.errors.password %}
@@ -50,7 +51,7 @@
         </p>
       {% endfor %}
     {% endif %}
-    <p><button type="submit" aria-label="Create Account" class="lsf-button-ls lsf-button-ls_look_primary">Create Account</button></p>
+    <p><button type="submit" aria-label="{% mzs_t 'login.create_account_button' %}" class="lsf-button-ls lsf-button-ls_look_primary">{% mzs_t 'login.create_account_button' %}</button></p>
   </form>
 
 {% endblock %}

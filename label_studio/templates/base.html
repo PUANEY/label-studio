@@ -4,7 +4,7 @@
 {% load filters %}
 
 <!doctype html>
-<html lang="en">
+<html lang="{{ mzs_locale }}">
 <head>
   <meta charset="utf-8"/>
   <meta name="author" content="Label Studio"/>
@@ -115,6 +115,7 @@
     // Stub until effectiveHotkeys.bootstrap() wires the real lookup.
     lookupHotkey: function () { return null; },
     debug: {{settings.DEBUG|yesno:"true,false"}},
+    mzsLocale: "{{ mzs_locale }}",
     polling: {% if feature_flags.fflag_dev_disable_polling_killswitch_short %}false{% else %}true{% endif %},
     hostname: "{{org_origin}}",
     version: {{ versions|json_dumps_ensure_ascii|safe }},

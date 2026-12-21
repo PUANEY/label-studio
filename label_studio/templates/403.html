@@ -1,4 +1,5 @@
 {% extends 'simple.html' %}
+{% load mzs_i18n %}
 {% load static %}
 
 {% block page_labeling %}
@@ -14,11 +15,11 @@
 {% block content %}
 <div class="ls-global-error">
   <img class="ls-global-error__heidi" src="{{ settings.HOSTNAME }}{% static 'images/heidi-403.svg' %}" alt="Heidi's down" draggable="false" />
-  <h1>Uh oh, this is not permitted.</h1>
-  <h2>Here’s a few things you can try:</h2>
+  <h1>{% mzs_t 'error_pages.forbidden_heading' %}</h1>
+  <h2>{% mzs_t 'error_pages.try_following' %}</h2>
   <p class="ls-global-error__actions">
-    <button onClick="history.back()">Go Back</button>
-    <button onClick="window.location.href='/'" class="ls-global-error__primary_button">Go to Home</button>
+    <button onClick="history.back()">{% mzs_t 'error_pages.go_back' %}</button>
+    <button onClick="window.location.href='/'" class="ls-global-error__primary_button">{% mzs_t 'error_pages.go_to_home' %}</button>
   </p>
 </div>
 {% endblock %}
