@@ -4,23 +4,49 @@ Lock protocol (architecture §5.4/§6.2): inference runs **outside** any transac
 Each item is then published in its own transaction that takes ``Organization → project latch →
 Task row → Job fence`` in that order, re-checks maintenance, eligibility and the input revision
 under those locks, writes the prediction and calls :func:`mzs.jobs.worker.publish`. A lost fence
-rolls the item back and stops the run. Formal annotations are never written here.
+rolls the item back and stops the run.
+
+Automatic acceptance (architecture §6.2.4) is **off by default**. A prediction becomes a formal
+annotation only inside that same transaction, after the task row lock is held, and only while all
+of these hold:
+
+* the project policy at its frozen version has ``auto_accept`` on, and this is not an ``on_open``
+  job: its actor is the annotator the editor has just opened the task for;
+* the job actor *currently* holds the explicit ``prelabel.auto_accept`` capability;
+* the validated outcome carries a score at or above ``accept_threshold`` and fills every control
+  the bound model is mapped to;
+* no human has touched the task: no annotation at all (a skip is a human decision too), no
+  unexpired ``TaskLock`` and no draft.
+
+Anything else leaves the prediction in place and writes no annotation. An accepted annotation is
+authored by the organization's dedicated service identity, never by the actor or a worker, and
+records ``parent_prediction`` plus a provenance snapshot so its machine origin survives a later
+prediction purge. Native child inserts (locks, drafts, annotations) take ``FOR KEY SHARE`` on the
+task row, so a human write that starts while the worker holds ``Task`` waits for that short
+transaction, and a human write in flight makes the worker wait and then see it: the task row
+serializes the two. ``test_prelabel_auto_accept_pg.py`` exercises those interleavings on PostgreSQL.
 """
 
 import logging
 from dataclasses import dataclass
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.utils import timezone
+from mzs.access.policy import permission_codes
 from mzs.jobs.models import ItemState, Job
+from mzs.jobs.service import live_member
 from mzs.jobs.worker import finish, publish
 from mzs.model_registry.services import ModelUnavailable, runnable_binding
 from mzs.project_ops.maintenance import ACTIVE, gate_active
 from mzs.project_ops.models import PrelabelPolicy, ProjectProfile
 from organizations.models import Organization
 from projects.models import Project
+from rest_framework.authtoken.models import Token
 from rest_framework.exceptions import APIException
-from tasks.models import Annotation, Prediction, Task
+from tasks.functions import bulk_create_annotations_with_side_effects
+from tasks.models import Annotation, AnnotationDraft, Prediction, Task, TaskLock
 
 from .client import UpstreamError, mapping_version, predict
 from .media import InputError, input_revision, item_inputs
@@ -31,6 +57,8 @@ from .validation import FAILED, OK, SKIPPED, Outcome, validate
 
 logger = logging.getLogger(__name__)
 DEFAULT_BATCH_SIZE = 16  # architecture §6.1: inference batch bound
+ACCEPT_CAPABILITY = 'prelabel.auto_accept'
+AUTO_ACCEPT_SOURCE = 'auto_accept'
 
 
 class _LostFence(Exception):
@@ -46,12 +74,13 @@ class _Stop(Exception):
 
 
 def auto_accept_supported():
-    """Formal annotations are never written by this worker.
+    """The reviewed write path exists and its PostgreSQL interleaving regression guards it.
 
-    Automatic acceptance stays off until the interleaved PostgreSQL tests of architecture §5.4
-    (``next``/draft/submit ↔ auto-accept) exist and a documented, reviewed write path is added.
+    Support is not enablement: acceptance stays off until an administrator turns it on for a
+    project (``PrelabelPolicy.auto_accept`` defaults to ``False``) *and* the job actor holds the
+    explicit ``prelabel.auto_accept`` capability; see :func:`acceptance` for every gate.
     """
-    return False
+    return True
 
 
 def batch_size():
@@ -69,6 +98,8 @@ class Run:
     bound: object
     schema: object
     controls: tuple
+    source: str = 'manual'
+    actor_member_id: int | None = None
 
     @property
     def scope(self):
@@ -85,6 +116,75 @@ class Pending:
     task: Task
     inputs: dict
     revision: str
+
+
+@dataclass(frozen=True)
+class Decision:
+    """Whether one stored prediction becomes a formal annotation, and why not when it does not."""
+
+    accept: bool
+    reason: str = ''
+
+
+def service_identity(org_id):
+    """The organization's dedicated, non-human author of accepted annotations.
+
+    Native completion rules disagree about an annotation without an author (``Task.update_is_labeled``
+    counts it, the bulk recount that the native jobs run does not), so an accepted annotation needs
+    an author row. It is a bare user without membership, role, usable password or API token: it only
+    labels machine work. The organization lock held by the publication serializes its creation.
+    """
+    email = get_user_model().objects.normalize_email(f'ai-prelabel+{org_id}@mzs.invalid')
+    user = get_user_model().objects.filter(email=email).first()
+    if user is None:
+        user = get_user_model().objects.create_user(email=email, first_name='MZS', last_name='AI')
+        Token.objects.filter(user=user).delete()
+    return user
+
+
+def human_presence(task_id):
+    """The human claim on a task, or ``None``: any annotation, an unexpired lock, or a draft."""
+    if Annotation.objects.filter(task_id=task_id).exists():
+        return 'HUMAN_ANNOTATED'
+    if TaskLock.objects.filter(task_id=task_id, expire_at__gt=timezone.now()).exists():
+        return 'HUMAN_EDITING'
+    if AnnotationDraft.objects.filter(task_id=task_id).exists():
+        return 'HUMAN_DRAFT'
+    return None
+
+
+def actor_holds(org_id, member_id, code):
+    """The job actor's *live* grant; the worker never lends its own identity to a job."""
+    return code in permission_codes(live_member(org_id, member_id))
+
+
+def complete(result, controls):
+    """Every control the bound model is mapped to is present in ``result``."""
+    filled = {(str(region['from_name']), str(region['to_name']), str(region['type']).lower()) for region in result}
+    return all((control.from_name, control.to_name, control.type.lower()) in filled for control in controls)
+
+
+def acceptance(run, outcome, task_id):
+    """Decide automatic acceptance for one stored outcome. Call only with the task row locked.
+
+    The human checks come last so they read the state that exists after every lock, draft and
+    submit that committed before the worker took the task row.
+    """
+    policy = run.policy
+    if not auto_accept_supported() or not policy.auto_accept:
+        return Decision(False, 'POLICY_OFF')
+    if run.source == 'on_open':
+        return Decision(False, 'HUMAN_OPENED')
+    if outcome.score is None:
+        return Decision(False, 'NO_SCORE')
+    if outcome.score < policy.accept_threshold:
+        return Decision(False, 'BELOW_ACCEPT_THRESHOLD')
+    if not complete(outcome.result, run.controls):
+        return Decision(False, 'INCOMPLETE_OUTPUT')
+    if run.actor_member_id is None or not actor_holds(run.org_id, run.actor_member_id, ACCEPT_CAPABILITY):
+        return Decision(False, 'CAPABILITY_REQUIRED')
+    claim = human_presence(task_id)
+    return Decision(claim is None, claim or '')
 
 
 def _validate(project, config):
@@ -117,8 +217,57 @@ def _validate(project, config):
     return policy, bound, schema, controls
 
 
-def _store(run, task, item, outcome, revision):
-    """Write the prediction and move the model's current pointer; annotations are never touched."""
+def _accept(run, task, item, outcome, prediction, revision):
+    """Create the formal annotation through the native bulk path, authored by the service identity.
+
+    The provenance snapshot lives on the annotation itself (``Annotation.prediction`` is the native
+    "prediction viewed at the time of annotation"), so a later prediction purge, which nulls
+    ``parent_prediction``, cannot erase that the result came from a machine.
+    """
+    bound = run.bound
+    annotation = Annotation(
+        result=list(outcome.result),
+        result_count=len(outcome.result),
+        task=task,
+        project=run.project,
+        completed_by=service_identity(run.org_id),
+        parent_prediction=prediction,
+        prediction={
+            'result': list(outcome.result),
+            'score': outcome.score,
+            'model_version': bound.model_version,
+            'mzs': {
+                'source': AUTO_ACCEPT_SOURCE,
+                'job_id': str(item.job_id),
+                'job_item_id': item.pk,
+                'model_endpoint_id': bound.model_id,
+                'binding_version': bound.binding_version,
+                'model_version': bound.model_version,
+                'mapping_version': mapping_version(bound.label_map),
+                'config_digest': bound.config_digest,
+                'input_revision': revision,
+                'accept_threshold': run.policy.accept_threshold,
+            },
+        },
+    )
+    created = bulk_create_annotations_with_side_effects(
+        [annotation],
+        project=run.project,
+        # Counters and is_labeled are recomputed below inside this transaction: the queued recount
+        # could run before the publication commits and find no annotation.
+        update_task_counters=False,
+        recalculate_stats=False,
+    )
+    run.project.update_tasks_counters_and_is_labeled(Task.objects.filter(pk=task.pk), run_sync=True)
+    return created[0]
+
+
+def _store(run, task, item, outcome, revision, decision):
+    """Write the prediction and move the model's current pointer.
+
+    Existing annotations are never touched. ``decision`` says whether the new prediction also becomes
+    a formal annotation; the pointer then records that annotation, and only that annotation.
+    """
     bound = run.bound
     previous = (
         PrelabelOutput.objects.filter(task_id=task.pk, model_endpoint_id=bound.model_id)
@@ -132,6 +281,7 @@ def _store(run, task, item, outcome, revision):
         score=outcome.score,
         model_version=bound.model_version,
     )
+    annotation = _accept(run, task, item, outcome, prediction, revision) if decision.accept else None
     fields = {
         'binding_version': bound.binding_version,
         'model_version': bound.model_version,
@@ -140,6 +290,7 @@ def _store(run, task, item, outcome, revision):
         'mapping_version': mapping_version(bound.label_map),
         'score': outcome.score,
         'job_item': item,
+        'annotation': annotation,
     }
     if previous is None:
         PrelabelOutput.objects.create(
@@ -185,7 +336,13 @@ def _publish(lease, run, task_id, outcome, *, pending=None):
             if not publish(lease, item_id=task_id, outcome=ItemState.SKIPPED, reason=reason):
                 raise _LostFence
             return
-        _store(run, task, pending.item, outcome, pending.revision)
+        # Every acceptance gate, including the human ones, is evaluated with the task row locked.
+        decision = acceptance(run, outcome, task_id)
+        if decision.accept:
+            logger.info('mzs prelabel: task %s auto-accepted by job %s', task_id, lease.job_id)
+        else:
+            logger.debug('mzs prelabel: task %s keeps its prediction only (%s)', task_id, decision.reason)
+        _store(run, task, pending.item, outcome, pending.revision, decision)
         if not publish(lease, item_id=task_id, outcome=ItemState.SUCCEEDED):
             raise _LostFence
 
@@ -244,7 +401,7 @@ def run(lease):
     """B3 handler. A redelivery or retry resumes at the first item that is still pending."""
     row = (
         Job.objects.filter(pk=lease.job_id)
-        .values('org_id', 'project_id', 'config_snapshot', 'number', 'total')
+        .values('org_id', 'project_id', 'config_snapshot', 'number', 'total', 'source', 'actor_member_id')
         .first()
     )
     project = Project.objects.filter(pk=row['project_id']).first() if row else None
@@ -271,6 +428,8 @@ def run(lease):
                 bound,
                 schema,
                 controls,
+                source=row['source'],
+                actor_member_id=row['actor_member_id'],
             )
             batch = _prepare(lease, run_state, pending)
             if not batch:

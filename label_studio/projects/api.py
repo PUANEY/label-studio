@@ -38,7 +38,17 @@ from projects.functions.stream_history import (
 )
 from projects.functions.utils import recalculate_created_annotations_and_labels_from_scratch
 from projects.import_health import ensure_import_job_statuses, health_check_import_job
-from mzs.access.legacy import LegacyAccessMixin, capable, enforced, purge_confirmation, require, scoped_projects
+from mzs.access.legacy import (
+    LegacyAccessMixin,
+    audit_project_delete,
+    capable,
+    delete_confirmation,
+    enforced,
+    purge_confirmation,
+    require,
+    require_no_active_job,
+    scoped_projects,
+)
 from projects.models import Project, ProjectImport, ProjectManager, ProjectReimport, ProjectSummary
 from projects.serializers import (
     GetFieldsSerializer,
@@ -430,8 +440,21 @@ class ProjectAPI(LegacyAccessMixin, generics.RetrieveUpdateDestroyAPIView):
     def get(self, request, *args, **kwargs):
         return super(ProjectAPI, self).get(request, *args, **kwargs)
 
-    @api_webhook_for_delete(WebhookAction.PROJECT_DELETED)
     def delete(self, request, *args, **kwargs):
+        # AC-03-09: under MZS enforcement the authorized native deletion confirms the typed project
+        # name against the live title and refuses while a job is still active (the maintenance
+        # latch is already enforced by LegacyAccessMixin). Without enforcement nothing changes.
+        # A refusal returns before the webhook-wrapped deletion, so no PROJECT_DELETED is emitted.
+        if enforced():
+            project = self.get_object()
+            refused = delete_confirmation(request, project) or require_no_active_job(project.pk)
+            if refused is not None:
+                return refused
+            audit_project_delete(request, project)
+        return self.delete_with_webhook(request, *args, **kwargs)
+
+    @api_webhook_for_delete(WebhookAction.PROJECT_DELETED)
+    def delete_with_webhook(self, request, *args, **kwargs):
         return super(ProjectAPI, self).delete(request, *args, **kwargs)
 
     @api_webhook(WebhookAction.PROJECT_UPDATED)

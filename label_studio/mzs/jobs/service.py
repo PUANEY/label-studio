@@ -18,6 +18,7 @@ CONTROL_CODES = {Kind.PRELABEL: 'prelabel.run', Kind.DELIVERY: 'deliveries.manag
 SUBMIT_CODES = {**CONTROL_CODES, Kind.DELIVERY: 'deliveries.create'}
 VIEW_CODES = {Kind.PRELABEL: 'projects.view', Kind.DELIVERY: 'deliveries.view', Kind.MAINTENANCE: 'projects.purge'}
 QUEUES = {Kind.DELIVERY: 'mzs_delivery', Kind.MAINTENANCE: 'mzs_maintenance'}
+ACTIVE_STATES = (State.QUEUED, State.RUNNING, State.PAUSING, State.PAUSED, State.CANCELING)
 
 
 def epoch():
@@ -28,6 +29,51 @@ def queue_name(kind, source):
     if kind == Kind.PRELABEL:
         return 'mzs_prelabel_interactive' if source == 'on_open' else 'mzs_prelabel_batch'
     return QUEUES[kind]
+
+
+def admission(kind, *, org_id, project_id, source, item_count, exclude_job_id=None):
+    """Shared admission for a new submission and for a retry of an existing job.
+
+    The same limits apply to both paths: the item ceiling and the one-active-batch rule of the
+    prelabel pool. A retry is checked as if it were a new run of the same kind, minus the job
+    that is being retried, so a retry never queues behind itself and never doubles the pool.
+    """
+    limit = int(getattr(settings, 'MZS_JOB_MAX_ITEMS', os.environ.get('MZS_JOB_MAX_ITEMS', '10000')))
+    if item_count > limit:
+        raise AccessError('RATE_LIMITED', 'Job item limit exceeded.', 429)
+    if kind == Kind.PRELABEL and source != 'on_open':
+        active = Job.objects.filter(
+            org_id=org_id,
+            project_id=project_id,
+            kind=kind,
+            state__in=ACTIVE_STATES,
+        ).exclude(source='on_open')
+        if exclude_job_id is not None:
+            active = active.exclude(pk=exclude_job_id)
+        if active.exists():
+            raise AccessError('RATE_LIMITED', 'A batch prelabel job is already active in this project.', 429)
+
+
+def admit_retry(job):
+    """Admission for the retry action: the shared limits plus the scope checks of the job kind.
+
+    A maintenance retry must still own the project latch it was accepted with. A latch that was
+    released after the job went terminal, or one that now belongs to another job, refuses the
+    retry instead of queueing a worker that can only fail.
+    """
+    admission(
+        job.kind,
+        org_id=job.org_id,
+        project_id=job.project_id,
+        source=job.source,
+        item_count=job.total,
+        exclude_job_id=job.pk,
+    )
+    if job.kind == Kind.MAINTENANCE and job.project_id is not None:
+        # The project scope owns the maintenance latch, so it owns the availability check as well.
+        from mzs.project_ops.admission import purge_admission
+
+        purge_admission(job.project_id, job_id=job.pk)
 
 
 def request_hash(value):
@@ -157,22 +203,13 @@ def _submit(member, project, kind, title, key, items, config, source):
     record, entry = replay_entry(member, f'submit:{kind}', key, digest)
     if record is not None:
         return record.job
-    limit = int(getattr(settings, 'MZS_JOB_MAX_ITEMS', os.environ.get('MZS_JOB_MAX_ITEMS', '10000')))
-    if len(items) > limit:
-        raise AccessError('RATE_LIMITED', 'Job item limit exceeded.', 429)
-    if (
-        kind == Kind.PRELABEL
-        and source != 'on_open'
-        and Job.objects.filter(
-            org_id=org_id,
-            project_id=project_id,
-            kind=kind,
-            state__in=[State.QUEUED, State.RUNNING, State.PAUSING, State.PAUSED, State.CANCELING],
-        )
-        .exclude(source='on_open')
-        .exists()
-    ):
-        raise AccessError('RATE_LIMITED', 'A batch prelabel job is already active in this project.', 429)
+    admission(
+        kind,
+        org_id=org_id,
+        project_id=project_id,
+        source=source,
+        item_count=len(items),
+    )
     job_id = uuid4()
     prefix = {Kind.PRELABEL: 'PL', Kind.DELIVERY: 'DL', Kind.MAINTENANCE: 'MT'}[kind]
     job = Job.objects.create(

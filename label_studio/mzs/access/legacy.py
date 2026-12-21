@@ -71,6 +71,55 @@ def purge_confirmation():
     )
 
 
+def native_conflict(code, detail):
+    """Legacy-envelope 409 returned straight from a native view (like ``PURGE_CONFIRMATION_REQUIRED``)."""
+    return Response({'detail': detail, 'code': code}, status=409)
+
+
+def delete_confirmation(request, project):
+    """AC-03-09: check a supplied confirmation name against the live title of the project.
+    The MZS project list sends ``{"project_name": <typed name>}`` like the purge acceptance
+    does. The native DELETE carries no body for SDK callers, so the name is checked only when it
+    is supplied, and against the current title: a dialog opened before a rename must not delete
+    the renamed project. An empty or non-matching value is a mismatch. Returns the response to
+    return, or ``None`` when the deletion may proceed.
+    """
+    if 'project_name' in request.data and request.data['project_name'] != project.title:
+        return native_conflict('PROJECT_NAME_MISMATCH', 'The project name does not match.')
+    return None
+
+
+def require_no_active_job(project_id):
+    """Refuse deleting a project that still owns a queued, running, paused or canceling job.
+
+    The maintenance latch itself is checked by :class:`LegacyAccessMixin` for every mutation.
+    Returns the response to return, or ``None`` when no job is active.
+    """
+    from mzs.jobs.models import Job
+    from mzs.project_ops.maintenance import BUSY_JOB_STATES
+
+    if Job.objects.filter(project_id=project_id, state__in=BUSY_JOB_STATES).exists():
+        return native_conflict('MAINTENANCE_LOCKED', 'Another job is still active in this project.')
+    return None
+
+
+def audit_project_delete(request, project):
+    """Record a project deletion in the access audit (security baseline: dangerous operations)."""
+    from mzs.access.models import AccessAudit, OrganizationAccess
+
+    organization_id = project.organization_id or request.user.active_organization_id
+    access, _ = OrganizationAccess.objects.get_or_create(organization_id=organization_id)
+    AccessAudit.objects.create(
+        organization_id=organization_id,
+        actor=request.user,
+        action='project.delete',
+        object_id=project.pk,
+        before={'title': project.title},
+        after=None,
+        access_version=access.version,
+    )
+
+
 class LegacyAccessMixin:
     legacy_methods = {}
     # (model, project lookup, URL parameter) for routes with a single fixed object.

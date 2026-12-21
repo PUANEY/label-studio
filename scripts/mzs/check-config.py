@@ -21,7 +21,7 @@ def external_path(value):
     return path
 
 
-APP_SERVICES = 'app worker dispatcher worker-interactive worker-batch worker-delivery worker-maintenance migrate'.split()
+APP_SERVICES = 'app worker dispatcher model-checks import-sync-dispatcher worker-interactive worker-batch worker-delivery worker-maintenance migrate'.split()
 
 
 def check_release(model):

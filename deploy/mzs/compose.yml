@@ -19,6 +19,8 @@ x-label-studio: &label-studio
     LABEL_STUDIO_DISABLE_SIGNUP_WITHOUT_LINK: "true"
     MZS_ACCESS_ENFORCED: "${MZS_ACCESS_ENFORCED:-true}"
     MZS_JOB_DEPLOYMENT_EPOCH: ${MZS_JOB_DEPLOYMENT_EPOCH:-1}
+    MZS_MODEL_ALLOWED_ORIGINS: ${MZS_MODEL_ALLOWED_ORIGINS:-}
+    MZS_MODEL_CREDENTIAL_ENV: ${MZS_MODEL_CREDENTIAL_ENV:-}
     SKIP_DB_MIGRATIONS: "true"
     MZS_PRIVATE_STORAGE_ROOT: /var/lib/mzs/private
   secrets: [db_app_password, redis_password, django_secret_key]
@@ -113,6 +115,18 @@ services:
       db:
         condition: service_healthy
     command: ["python3", "/label-studio/label_studio/manage.py", "mzs_dispatch_jobs"]
+
+  model-checks:
+    <<: *label-studio
+    profiles: [mzs-jobs]
+    restart: unless-stopped
+    command: ["python3", "/label-studio/label_studio/manage.py", "mzs_check_models", "--interval", "300"]
+
+  import-sync-dispatcher:
+    <<: *label-studio
+    profiles: [mzs-jobs]
+    restart: unless-stopped
+    command: ["python3", "/label-studio/label_studio/manage.py", "mzs_dispatch_import_sync"]
 
   worker-interactive:
     <<: *label-studio

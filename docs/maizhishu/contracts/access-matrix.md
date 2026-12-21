@@ -31,7 +31,7 @@
 |---|---|---|
 | `/api/projects/` | GET 列表；POST 建项目或旧草稿 | `projects.view`；`projects.create` |
 | `/api/projects/counts/` | GET 统计 | `projects.view` 且按范围聚合 |
-| `/api/projects/{id}/` | GET 详情；PATCH/PUT 设置；DELETE 项目 | `projects.view`；`projects.change`；`projects.delete` |
+| `/api/projects/{id}/` | GET 详情；PATCH/PUT 设置；DELETE 项目 | `projects.view`；`projects.change`；`projects.delete`。定开强制下 DELETE 带 `project_name` 时与当前项目名核对（不一致 `409 PROJECT_NAME_MISMATCH`，旧 envelope），项目有排队 / 运行 / 暂停中的 Job 时 `409 MAINTENANCE_LOCKED`，维护门闩持有期间同样拒绝；成功后写入 `project.delete` 审计 |
 | `/projects/{id}/settings[/…]`、`/projects/{id}/data[/…]` | GET 页面及深链 | `projects.view`，实际数据调用另行鉴权 |
 | `/api/projects/validate/`、`/api/projects/{id}/validate/` | POST XML 校验 | `projects.create` 或当前授权项目 `projects.change` |
 | `/api/projects/{id}/summary/`、`label-stream-history/`、`label-stream-counts/`、`sample-task/`、`model-versions/`、`annotators/` | GET 项目摘要/读数据 | `projects.view`，任务、标注与预测字段按对应权限过滤 |

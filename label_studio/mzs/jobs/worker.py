@@ -9,11 +9,19 @@ from django.db import transaction
 from django.utils import timezone
 from django.utils.module_loading import import_string
 
-from .models import LEASED, DispatchState, ItemState, State
+from .models import LEASED, DispatchState, ItemState, JobAudit, State
 from .service import actor_authorized, epoch, locked_job, touch, transition
 
 logger = logging.getLogger(__name__)
 _handlers = {}
+
+
+class _FenceLost(Exception):
+    """The lease or the generation moved while a publication was in flight.
+
+    Raising it inside the publication transaction rolls back the domain writes of that
+    publication as well, so a result that outlived its lease is never committed.
+    """
 
 
 @contextmanager
@@ -65,6 +73,23 @@ def renew(job):
     job.save(update_fields=['heartbeat_at', 'lease_until'])
 
 
+def fence_current(job, lease):
+    """Validate the fence of a job row this transaction already holds the lock on.
+
+    The row is locked by :func:`locked_job`, so the generation, the deployment epoch and the
+    lease deadline it carries are the committed values: no other worker can move them while this
+    transaction is open.
+    """
+    return (
+        job.generation == lease.generation
+        and job.deployment_epoch == lease.deployment_epoch
+        and job.deployment_epoch == epoch()
+        and job.state in LEASED
+        and job.lease_until is not None
+        and job.lease_until > timezone.now()
+    )
+
+
 @transaction.atomic
 def claim(job_id, generation, deployment_epoch):
     job = locked_job(job_id)
@@ -94,15 +119,7 @@ def settle_control(job):
 
 def guarded_job(lease):
     job = locked_job(lease.job_id)
-    if (
-        not job
-        or job.generation != lease.generation
-        or job.deployment_epoch != lease.deployment_epoch
-        or job.deployment_epoch != epoch()
-        or job.state not in LEASED
-        or job.lease_until is None
-        or job.lease_until <= timezone.now()
-    ):
+    if not job or not fence_current(job, lease):
         return None
     if job.state != State.RUNNING:
         settle_control(job)
@@ -122,8 +139,22 @@ def checkpoint(lease):
     return True
 
 
-@transaction.atomic
-def publish(
+def publish(lease, **kwargs):
+    """Publish at a fenced boundary. `commit` performs only transactional domain writes and live resource checks.
+
+    Callers stage external output outside this transaction and make it visible only through the committed DB reference.
+
+    A publication that outlives its lease is rolled back whole: the domain writes of `commit` and
+    the job counters go away together, and the caller sees a lost fence.
+    """
+    try:
+        with transaction.atomic():
+            return _publish(lease, **kwargs)
+    except _FenceLost:
+        return False
+
+
+def _publish(
     lease,
     *,
     item_id=None,
@@ -137,13 +168,11 @@ def publish(
     complete=False,
     complete_pending=False,
 ):
-    """Publish at a fenced boundary. `commit` performs only transactional domain writes and live resource checks.
-
-    Callers stage external output outside this transaction and make it visible only through the committed DB reference.
-    """
+    """Publish inside the caller's transaction; the fence check rolls the whole block back."""
     job = guarded_job(lease)
     if not job:
         return False
+    original_deadline = job.lease_until
     item = None
     if item_id is not None:
         if outcome not in (ItemState.SUCCEEDED, ItemState.FAILED, ItemState.SKIPPED):
@@ -163,6 +192,13 @@ def publish(
         raise ValueError('Only maintenance can enter an irreversible phase')
     if commit is not None:
         commit()
+    # The lease deadline is checked again after the domain writes ran: a publication that outlived
+    # its lease is rolled back instead of committing a result no worker owns any more. The job row
+    # is still locked, so the generation and the epoch cannot have moved meanwhile, and the fence
+    # values are re-read from that locked row instead of trusting the in-memory copy.
+    job.refresh_from_db(fields=['state', 'generation', 'deployment_epoch', 'lease_until'])
+    if not fence_current(job, lease):
+        raise _FenceLost
     fields = []
     if complete_pending:
         if job.kind != 'delivery' or not complete or item is not None:
@@ -184,13 +220,16 @@ def publish(
         if value is not None:
             setattr(job, name, value)
             fields.append(name)
-    renew(job)
     if fields:
         touch(job, *fields)
     if complete:
         if job.processed != job.total:
             raise ValueError('Cannot complete a job with pending items')
         finish_job(job)
+    else:
+        renew(job)
+    if original_deadline <= timezone.now() or lease.deployment_epoch != epoch():
+        raise _FenceLost
     return True
 
 
@@ -213,15 +252,49 @@ def finish_job(job):
     transition(job, state, 'finish')
 
 
+def auto_retry_budget():
+    """Automatic retries allowed per manual run."""
+    return max(0, int(getattr(settings, 'MZS_JOB_MAX_ATTEMPTS', 3)) - 1)
+
+
+def auto_attempts(job):
+    """Automatic retries of the current manual run.
+
+    The audit trail is append-only and records every automatic requeue as `temporary_retry` and
+    every manual restart as `retry` or `resume`, so the budget of a run is the number of automatic
+    retries recorded after its last manual restart. The budget therefore never accumulates across
+    manual runs and the backoff stays bounded.
+    """
+    last_manual = (
+        JobAudit.objects.filter(job_id=job.pk, operation__in=('retry', 'resume'))
+        .order_by('-pk')
+        .values_list('pk', flat=True)
+        .first()
+    )
+    audits = JobAudit.objects.filter(job_id=job.pk, operation='temporary_retry')
+    if last_manual is not None:
+        audits = audits.filter(pk__gt=last_manual)
+    return audits.count()
+
+
 @transaction.atomic
 def finish(lease, *, error_code='', temporary=False):
     job = guarded_job(lease)
     if not job:
         return False
-    if temporary and job.attempt < getattr(settings, 'MZS_JOB_MAX_ATTEMPTS', 3):
-        job.attempt += 1
-        job.save(update_fields=['attempt'])
-        transition(job, State.QUEUED, 'temporary_retry', requeue_at=timezone.now() + timedelta(seconds=2**job.attempt))
+    if temporary:
+        used = auto_attempts(job)
+        if used < auto_retry_budget():
+            job.attempt += 1
+            job.save(update_fields=['attempt'])
+            transition(
+                job,
+                State.QUEUED,
+                'temporary_retry',
+                requeue_at=timezone.now() + timedelta(seconds=2 ** (used + 1)),
+            )
+        else:
+            transition(job, State.FAILED, 'finish', error_code=error_code or 'UPSTREAM_TEMPORARY')
     elif error_code or job.processed < job.total:
         transition(job, State.FAILED, 'finish', error_code=error_code or 'INCOMPLETE_JOB')
     else:

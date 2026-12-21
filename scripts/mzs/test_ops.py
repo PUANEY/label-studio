@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 OPS = ROOT / 'scripts/mzs/ops'
-SERVICES = 'db redis app proxy worker dispatcher worker-interactive worker-batch worker-delivery worker-maintenance'
+SERVICES = 'db redis app proxy worker dispatcher model-checks import-sync-dispatcher worker-interactive worker-batch worker-delivery worker-maintenance'
 
 
 class OpsTest(unittest.TestCase):

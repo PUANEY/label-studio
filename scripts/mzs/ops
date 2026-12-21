@@ -71,7 +71,7 @@ case "$action" in
             "${compose[@]}" up -d --wait db redis
             "${compose[@]}" run --rm --no-deps migrate
             check_drift --release
-            "${compose[@]}" up -d --no-deps --wait app worker dispatcher worker-interactive worker-batch worker-delivery worker-maintenance proxy
+            "${compose[@]}" up -d --no-deps --wait app worker dispatcher model-checks import-sync-dispatcher worker-interactive worker-batch worker-delivery worker-maintenance proxy
         else echo 'Plan only; no containers or data changed.'; fi
         ;;
     migrate)
@@ -131,7 +131,7 @@ case "$action" in
             verify_archive
             "${compose[@]}" run --rm --no-deps migrate
             check_drift --release
-            "${compose[@]}" up -d --no-deps --force-recreate app worker dispatcher worker-interactive worker-batch worker-delivery worker-maintenance proxy
+            "${compose[@]}" up -d --no-deps --force-recreate app worker dispatcher model-checks import-sync-dispatcher worker-interactive worker-batch worker-delivery worker-maintenance proxy
         else echo 'Plan only; no containers or data changed.'; fi
         ;;
     rollback)
@@ -147,7 +147,7 @@ case "$action" in
             require_release
             [[ ${MZS_ROLLBACK_AUTHZ_VERIFIED:-} == YES ]] || { echo 'Refusing rollback: set MZS_ROLLBACK_AUTHZ_VERIFIED=YES only after verifying equivalent protections.' >&2; exit 2; }
             check_drift --release
-            "${compose[@]}" stop worker dispatcher worker-interactive worker-batch worker-delivery worker-maintenance
+            "${compose[@]}" stop worker dispatcher model-checks import-sync-dispatcher worker-interactive worker-batch worker-delivery worker-maintenance
             MZS_APP_IMAGE="$old_image" "${compose[@]}" up -d --no-deps --force-recreate app proxy
         else echo 'Plan only; no containers or data changed.'; fi
         ;;

@@ -49,6 +49,13 @@ status, data = response.status, response.data            # status_code 为别名
   `GET /health` + `GET /setup`（可选 `GET /versions`），能力缺失时保持 unknown（不可绑定）。
 - 网络 I/O 一律在写事务**之外**执行，事务内只落库探测结果。
 
+### `ls_ml`：只承诺健康
+
+`ls_ml` 目前**只承诺健康状态**：可以登记、可以探测、可以在列表与详情里看到 `healthy/unhealthy/stale`
+与耗时。`/setup` 未给出可用能力时能力保持 unknown（`health` 正常但 `capabilities` 为空），
+该端点**不可绑定**（`compatibility` 返回 `CAPABILITIES_UNKNOWN`）。只有 `native_v1` 报告了模态、
+控件类型与交互模式的模型才能通过兼容检查并用于启用预标注；不要对 `ls_ml` 宣称兼容性或预标注支持。
+
 ## HTTP 接口（`/api/mzs/v1`）
 
 | 方法与路径 | 权限 | 说明 |
@@ -63,6 +70,9 @@ status, data = response.status, response.data            # status_code 为别名
 
 `If-Match`：模型用自身 `version`；绑定用 `GET /projects/{id}` 的 `project.version`（`ProjectProfile.version`，
 绑定写入会递增）；策略用 `policy.version`。
+
+`GET /projects/{id}` 与 `POST /projects` 响应中的 `model_binding` 按 W0 契约返回 `BindingValue`：
+调用者没有 `models.view` 时恒为 `null`（不泄露绑定了哪个模型）。
 
 ### 相对 W0 契约的增量字段
 
@@ -84,7 +94,30 @@ status, data = response.status, response.data            # status_code 为别名
 python manage.py mzs_check_models [--organization <id>] [--include-disabled]
 ```
 
+## 标签映射与受控别名
+
+`propose_label_map` 只做**精确匹配**与运维受控别名表 `MZS_MODEL_LABEL_ALIASES`
+（`{alias: canonical}`，settings 或 JSON 环境变量）的匹配，不做自由翻译，也不改写项目标签。
+
+- 别名表**双向**读取：模型类别等于 `alias` 时补上 `canonical`，等于 `canonical` 时补上 `alias`；
+  只走一跳，链条不会把匹配扩大到未直接命名该类别的条目。
+- 一个模型类别命中**多个**项目标签（含「精确标签 + 别名标签」并存）即报 `AMBIGUOUS_LABEL`，
+  绝不自动二选一；只能由人工显式 `label_map` 决定。无法匹配的报 `UNMAPPED_LABEL`。
+
+## 项目创建（原子绑定）
+
+`POST /projects` 的 `prelabel` 可带 `model_id` / `label_map` / `expected_endpoint_revision`：
+
+- `enabled=true` 且没有 `model_id` 仍返回 `409 PRELABEL_UNAVAILABLE`，**不写伪绑定**（M1 行为保持）。
+- `enabled=false` 时提交任一绑定字段返回 `400`。
+- `enabled=true` 额外要求 `models.view` + `models.bind` + `prelabel.manage`，
+  `auto_accept=true` 另需 `prelabel.auto_accept`；缺权限返回 `403`。
+- 校验与 `PUT /projects/{id}/model-binding` 同一套门禁：同租户模型（否则 `404`）、可用性
+  （`MODEL_UNAVAILABLE`）、提交的 `expected_endpoint_revision`（`MODEL_REVISION_CHANGED`）、
+  提交的 XML 与能力（`INCOMPATIBLE_CONFIG` 422，含策略触发模式）。
+- 项目、profile、绑定、策略与审计同处一个事务：任何一步失败整体回滚，不留半个项目。
+
 ## M1 兼容
 
-B2 的项目创建路径未改动：没有兼容绑定时 `prelabel.enabled=true` 仍返回 `409 PRELABEL_UNAVAILABLE`，
-不写伪绑定。
+B2 的项目创建路径在未提交兼容模型时未改动：没有 `model_id` 的 `prelabel.enabled=true` 仍返回
+`409 PRELABEL_UNAVAILABLE`，不写伪绑定。

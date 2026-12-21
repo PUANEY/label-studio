@@ -14,7 +14,16 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
 from .models import TERMINAL, IdempotencyRecord, ItemState, Job, JobDismissal, Kind, State
-from .service import CONTROL_CODES, VIEW_CODES, audit, checked_key, replay_entry, request_hash, transition
+from .service import (
+    CONTROL_CODES,
+    VIEW_CODES,
+    admit_retry,
+    audit,
+    checked_key,
+    replay_entry,
+    request_hash,
+    transition,
+)
 
 BUSINESS_KINDS = (Kind.PRELABEL, Kind.DELIVERY)
 RETRYABLE = (State.CANCELED, State.FAILED, State.PARTIAL_FAILED)
@@ -44,6 +53,15 @@ def retry_error(job):
         return 'SNAPSHOT_EXPIRED'
     if job.error_code in ('SOURCE_CHANGED', 'ACCESS_REVOKED', 'HANDLER_UNAVAILABLE', 'INCOMPATIBLE_CONFIG'):
         return job.error_code
+    if job.kind == Kind.MAINTENANCE:
+        if job.items.filter(terminal_reason='INPUT_REVISION_CHANGED').exists():
+            return 'PURGE_CONFIRMATION_INVALID'
+        try:
+            admit_retry(job)
+        except AccessError as exc:
+            return exc.get_codes()
+        except PermissionDenied:
+            return 'PERMISSION_DENIED'
     return ''
 
 
@@ -201,6 +219,9 @@ class JobActions(JobView):
             elif action == 'cancel':
                 state = CANCEL[job.state]
             elif action == 'retry':
+                # A retry is admitted like a new run of the same kind: the shared limits and the
+                # scope checks of the kind (a maintenance retry must still own its latch).
+                admit_retry(job)
                 self.prepare_retry(job)
             transition(job, state, action, member_id=self.member.pk)
         return self.store_response(entry, serialize(job, self.codes), 202 if action == 'retry' else 200, job=job)

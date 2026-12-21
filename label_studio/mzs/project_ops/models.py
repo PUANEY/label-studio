@@ -48,6 +48,8 @@ class PurgeConfirmation(models.Model):
     kind = models.CharField(max_length=16)
     project_version = models.PositiveBigIntegerField()
     counts = models.JSONField(default=dict)
+    # SHA-256 of the frozen task/child scope at preview time; '' for rows written before it existed.
+    scope_digest = models.CharField(max_length=64, blank=True, default='')
     expires_at = models.DateTimeField()
     consumed_at = models.DateTimeField(null=True)
     created_at = models.DateTimeField(auto_now_add=True)

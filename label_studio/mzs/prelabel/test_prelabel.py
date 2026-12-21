@@ -80,6 +80,7 @@ class FakeInference:
         self.version = '1.0.0'
         self.label = 'red'
         self.faults = {}
+        self.scores = {}  # task ID -> item and region score (None: the model declares no score at all)
 
     def mount(self, prefix, adapter):
         pass
@@ -114,14 +115,15 @@ class FakeInference:
             elif self.mode == 'no_result':
                 items.append({'task_id': item['task_id'], 'status': 'no_result', 'result': []})
             else:
-                items.append(
-                    {
-                        'task_id': item['task_id'],
-                        'status': 'ok',
-                        'score': 0.9,
-                        'result': [region(self.label, 0.1 if self.mode == 'below_threshold' else 0.9)],
-                    }
-                )
+                score = self.scores.get(item['task_id'], 0.9)
+                entry = region(self.label, 0.9)
+                answer = {'task_id': item['task_id'], 'status': 'ok', 'result': [entry]}
+                if score is None:
+                    entry.pop('score')  # the model declares no score at all: not comparable
+                else:
+                    entry['score'] = 0.1 if self.mode == 'below_threshold' else score
+                    answer['score'] = score
+                items.append(answer)
         if self.mode == 'misaligned':
             items = items[::-1]
         if self.mode == 'echo':
@@ -318,9 +320,9 @@ def test_worker_publishes_predictions_only_and_replays(actor, inference):
         prediction = task.predictions.get()
         assert prediction.model_id is None, 'MZS output never attaches to a native ML backend'
         assert prediction.result[0]['value']['rectanglelabels'] == ['red']
-    assert Annotation.objects.count() == 0, 'formal annotations are never written'
-    assert auto_accept_supported() is False
-    assert PrelabelPolicy.objects.get(project=project).auto_accept is False
+    assert Annotation.objects.count() == 0, 'a project with the default policy only ever gets predictions'
+    assert auto_accept_supported() is True
+    assert PrelabelPolicy.objects.get(project=project).auto_accept is False, 'automatic acceptance is off by default'
     request = inference.calls[0]
     assert request['mode'] == 'batch' and request['label_map'] == LABEL_MAP
     assert request['options'] == {'min_score': 0.35, 'max_results': 100}

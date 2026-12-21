@@ -25,6 +25,22 @@ IMAGE_CONFIG = (
     '<Label value="red"/><Label value="green"/><Label value="blue"/></RectangleLabels></View>'
 )
 TEXT_CONFIG = '<View><Text name="text" value="$text"/><Choices name="choice" toName="text"><Choice value="A"/></Choices></View>'
+ENGLISH_CONFIG = (
+    '<View><Image name="image" value="$image"/>'
+    '<RectangleLabels name="bboxes" toName="image">'
+    '<Label value="car"/><Label value="person"/></RectangleLabels></View>'
+)
+CHINESE_CONFIG = (
+    '<View><Image name="image" value="$image"/>'
+    '<RectangleLabels name="bboxes" toName="image">'
+    '<Label value="汽车"/><Label value="行人"/></RectangleLabels></View>'
+)
+BILINGUAL_CONFIG = (
+    '<View><Image name="image" value="$image"/>'
+    '<RectangleLabels name="bboxes" toName="image">'
+    '<Label value="汽车"/><Label value="行人"/><Label value="car"/><Label value="person"/>'
+    '</RectangleLabels></View>'
+)
 
 
 class FakeResponse:
@@ -570,6 +586,115 @@ def test_m1_project_creation_still_refuses_an_enabled_policy(actor, routes):
     )
     assert response.status_code == 409
     assert response.json()['error']['code'] == 'PRELABEL_UNAVAILABLE'
+    # A disabled policy never binds a model either.
+    refused = client.post(
+        f'{BASE}/projects',
+        {'title': 'M1', 'label_config': IMAGE_CONFIG, 'prelabel': {'enabled': False, 'model_id': 1}},
+        format='json',
+        HTTP_IDEMPOTENCY_KEY='m1-disabled',
+    )
+    assert refused.status_code == 400
+    assert not ProjectModelBinding.objects.exists()
+
+
+def test_create_project_binds_and_enables_in_one_transaction(actor, routes):
+    org, user, client = actor
+    model_id = create_model(client).json()['id']
+    path = f'{BASE}/projects'
+    body = {
+        'title': 'Detection project',
+        'label_config': IMAGE_CONFIG,
+        'prelabel': {
+            'enabled': True,
+            'model_id': model_id,
+            'label_map': {'red': 'red', 'green': 'green', 'blue': 'blue'},
+            'expected_endpoint_revision': 1,
+        },
+    }
+    created = client.post(path, body, format='json', HTTP_IDEMPOTENCY_KEY='bound')
+    assert created.status_code == 201, created.content
+    data = created.json()
+    assert data['model_binding']['model_id'] == model_id
+    assert data['model_binding']['endpoint_revision'] == 1
+    assert data['model_binding']['requires_revalidation'] is False
+    assert data['prelabel_policy']['enabled'] is True
+    project = Project.objects.get(pk=data['project']['id'])
+    assert client.get(f'{BASE}/projects/{project.pk}').json() == data
+    assert client.get(f'{BASE}/projects/{project.pk}/model-binding').json() == data['model_binding']
+    assert runnable_binding(project, mode='batch').model_version == '1.0.0'
+
+    # A stale expected revision rejects the whole create: no project, no binding, no policy.
+    stale = client.post(
+        path,
+        {**body, 'title': 'Stale', 'prelabel': {**body['prelabel'], 'expected_endpoint_revision': 2}},
+        format='json',
+        HTTP_IDEMPOTENCY_KEY='stale',
+    )
+    assert stale.status_code == 409
+    assert stale.json()['error']['code'] == 'MODEL_REVISION_CHANGED'
+    assert not Project.objects.filter(title='Stale').exists()
+    assert ProjectModelBinding.objects.count() == 1
+    assert PrelabelPolicy.objects.count() == 1
+
+
+def compatibility_of(client, model_id, project):
+    return client.post(
+        f'{BASE}/models/{model_id}/compatibility', {'project_id': project.pk}, format='json'
+    ).json()
+
+
+def test_aliases_match_in_both_directions_and_ambiguity_is_never_proposed(actor, routes, settings):
+    org, user, client = actor
+    routes['routes'] = native_routes(classes=('car', 'person'))
+    model_id = create_model(client).json()['id']
+    chinese = make_project(org, user, label_config=CHINESE_CONFIG, title='Chinese labels')
+    english = make_project(org, user, label_config=ENGLISH_CONFIG, title='English labels')
+    bilingual = make_project(org, user, label_config=BILINGUAL_CONFIG, title='Both spellings')
+
+    # Without a table only exact matches count; nothing is translated.
+    settings.MZS_MODEL_LABEL_ALIASES = {}
+    plain = compatibility_of(client, model_id, chinese)
+    assert plain['proposed_label_map'] == {}
+    assert {issue['code'] for issue in plain['issues']} == {'UNMAPPED_LABEL'}
+
+    settings.MZS_MODEL_LABEL_ALIASES = {'汽车': 'car', '行人': 'person'}
+    # Canonical class in the model, alias in the project.
+    forward = compatibility_of(client, model_id, chinese)
+    assert forward['proposed_label_map'] == {'car': '汽车', 'person': '行人'}
+    assert forward['issues'] == []
+
+    # Alias in the model, canonical label in the project: the table is read both ways.
+    routes['routes'] = native_routes(classes=('汽车', '行人'))
+    client.post(f'{BASE}/models/{model_id}/checks', {}, format='json', HTTP_IDEMPOTENCY_KEY='zh')
+    reverse = compatibility_of(client, model_id, english)
+    assert reverse['proposed_label_map'] == {'汽车': 'car', '行人': 'person'}
+    assert reverse['issues'] == []
+
+    # A project carrying both spellings stays ambiguous and is never resolved silently.
+    ambiguous = compatibility_of(client, model_id, bilingual)
+    assert ambiguous['proposed_label_map'] == {}
+    assert {issue['code'] for issue in ambiguous['issues']} == {'AMBIGUOUS_LABEL'}
+    # Only an explicit human mapping decides.
+    assert bind(client, bilingual, model_id, {'汽车': '汽车', '行人': '行人'}, 1).status_code == 200
+
+
+def test_alias_table_disagreement_and_one_hop_limit(settings):
+    from mzs.model_registry.compatibility import propose_label_map
+
+    # Two aliases for one class that both exist as labels are ambiguous, not a coin flip.
+    settings.MZS_MODEL_LABEL_ALIASES = {'汽车': 'car', '轿车': 'car'}
+    assert propose_label_map(['car'], ['汽车', '轿车']) == ({}, ['car'], [])
+
+    # Canonical to alias is the reverse of the stored direction.
+    settings.MZS_MODEL_LABEL_ALIASES = {'car': 'vehicle'}
+    assert propose_label_map(['vehicle'], ['car']) == ({'vehicle': 'car'}, [], [])
+
+    # One hop only: a chain never widens a match beyond the entries naming the class.
+    settings.MZS_MODEL_LABEL_ALIASES = {'汽车': 'car', 'car': 'vehicle'}
+    assert propose_label_map(['vehicle'], ['汽车']) == ({}, [], ['vehicle'])
+    assert propose_label_map(['car'], ['汽车', 'vehicle']) == ({}, ['car'], [])
+    # An entry that does not name the class contributes nothing.
+    assert propose_label_map(['bus'], ['car']) == ({}, [], ['bus'])
 
 
 def test_periodic_check_command_reuses_the_check_queue(actor, routes):

@@ -6,6 +6,7 @@ order, and only then the ``Job`` fence inside :func:`mzs.jobs.worker.publish`.
 """
 
 import hashlib
+import json
 import secrets
 from datetime import timedelta
 
@@ -77,7 +78,56 @@ def require_open(project_id):
         raise AccessError('MAINTENANCE_LOCKED', 'Project maintenance is in progress.')
 
 
-def issue_confirmation(*, organization_id, actor, project, kind, project_version, counts):
+def locked_latch(org_id, project):
+    """Organization is already locked by the caller. Take the project latch and return the profile.
+
+    Preview and acceptance go through this same helper so the scope a confirmation freezes and the
+    scope it is compared against are both computed under identical locks.
+    """
+    ProjectProfile.objects.get_or_create(project=project)
+    return ProjectProfile.objects.select_for_update().get(project=project)
+
+
+def purge_scope(project_id, kind):
+    """Frozen purge scope of one kind: affected tasks with their revisions, row counts and a digest.
+
+    ``items`` is exactly what acceptance freezes into job items. Child identities and revisions
+    also participate in the digest, including drafts that do not touch ``Task.updated_at``.
+    """
+    if kind == 'tasks':
+        rows = Task.objects.filter(project_id=project_id).order_by('id').values_list('id', 'updated_at')
+    elif kind == 'annotations':
+        rows = (
+            Annotation.objects.filter(project_id=project_id)
+            .order_by('task_id')
+            .values_list('task_id', 'task__updated_at')
+            .distinct()
+        )
+    else:
+        rows = (
+            Prediction.objects.filter(project_id=project_id)
+            .order_by('task_id')
+            .values_list('task_id', 'task__updated_at')
+            .distinct()
+        )
+    items = {
+        task_id: updated_at.isoformat() if updated_at is not None else None
+        for task_id, updated_at in rows
+    }
+    task_ids = list(items)
+    frozen_children = {
+        key: list(model.objects.filter(task_id__in=task_ids).order_by('pk').values_list('pk', 'updated_at'))
+        for key, model in (('annotations', Annotation), ('predictions', Prediction), ('drafts', AnnotationDraft))
+    }
+    children = {'tasks': len(items), **{key: len(rows) for key, rows in frozen_children.items()}}
+    counts = {kind: len(items) if kind == 'tasks' else children[kind]}
+    digest = hashlib.sha256(
+        json.dumps([kind, sorted(items.items()), frozen_children], sort_keys=True, separators=(',', ':'), default=str).encode()
+    ).hexdigest()
+    return {'items': items, 'counts': counts, 'children': children, 'digest': digest}
+
+
+def issue_confirmation(*, organization_id, actor, project, kind, project_version, counts, scope_digest=''):
     token = secrets.token_urlsafe(32)
     confirmation = PurgeConfirmation.objects.create(
         token_hash=hashlib.sha256(token.encode()).hexdigest(),
@@ -87,6 +137,7 @@ def issue_confirmation(*, organization_id, actor, project, kind, project_version
         kind=kind,
         project_version=project_version,
         counts=counts,
+        scope_digest=scope_digest,
         expires_at=timezone.now() + timedelta(seconds=confirmation_ttl()),
     )
     return token, confirmation

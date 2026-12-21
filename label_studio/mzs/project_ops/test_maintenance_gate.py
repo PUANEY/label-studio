@@ -455,3 +455,129 @@ def test_create_policy_shape_and_disabled_state(actor):
     )
     assert thresholds.status_code == 400
     assert not Project.objects.filter(title='Policy 2').exists()
+
+
+def preview(client, project, kind):
+    response = client.post(f'{BASE}/projects/{project.pk}/purge-preview', {'kind': kind}, format='json')
+    assert response.status_code == 200, response.content
+    return response.json()
+
+
+def submit(client, project, ticket, key, version):
+    return client.post(
+        f'{BASE}/projects/{project.pk}/purges',
+        {'confirm_token': ticket['confirm_token'], 'project_name': project.title},
+        format='json',
+        HTTP_IDEMPOTENCY_KEY=key,
+        HTTP_IF_MATCH=version,
+    )
+
+
+@pytest.mark.parametrize('kind', ['tasks', 'annotations', 'predictions'])
+def test_preview_freezes_the_exact_scope_and_acceptance_queues_it(actor, kind):
+    from mzs.project_ops.maintenance import purge_scope
+
+    org, user, client = actor
+    project = Project.objects.create(title=f'Scope {kind}', organization=org, created_by=user)
+    purged = [Task.objects.create(project=project, data={}) for _ in range(2)]
+    kept = Task.objects.create(project=project, data={})
+    for task in purged:
+        Annotation.objects.create(project=project, task=task, result=[])
+        Prediction.objects.create(project=project, task=task, result=[])
+    ticket = preview(client, project, kind)
+    affected = purged + ([kept] if kind == 'tasks' else [])
+    expected = {'tasks': len(affected), 'annotations': 2, 'predictions': 2, 'drafts': 0}
+    assert ticket['counts'] == {kind: expected[kind]}
+    confirmation = PurgeConfirmation.objects.get()
+    scope = purge_scope(project.pk, kind)
+    assert confirmation.scope_digest == scope['digest']
+    assert sorted(scope['items']) == sorted(task.pk for task in affected)
+    assert scope['children'] == expected
+    assert (confirmation.project_version, confirmation.counts) == (1, {kind: expected[kind]})
+    accepted = submit(client, project, ticket, 'k', '"1"')
+    assert accepted.status_code == 202, accepted.content
+    job = Job.objects.get(pk=accepted.json()['id'])
+    assert sorted(job.items.values_list('task_id', flat=True)) == sorted(task.pk for task in affected)
+    assert job.config_snapshot['scope_digest'] == scope['digest']
+    assert job.config_snapshot['children'] == scope['children']
+    # Only the previewed scope is queued; acceptance itself deletes nothing.
+    assert job.total == len(affected)
+    assert (kept.pk in job.items.values_list('task_id', flat=True)) is (kind == 'tasks')
+    assert Task.objects.filter(project=project).count() == 3
+    audit = AccessAudit.objects.get(action='project.purge.accept')
+    assert audit.before == {kind: expected[kind]}
+
+
+@pytest.mark.parametrize('kind', ['tasks', 'annotations', 'predictions'])
+@pytest.mark.parametrize('change', ['import', 'annotate', 'predict', 'draft', 'swap'])
+def test_scope_changed_after_preview_is_rejected_even_with_a_fresh_version(actor, kind, change):
+    from tasks.models import AnnotationDraft
+
+    org, user, client = actor
+    project = Project.objects.create(title=f'Stale {kind} {change}', organization=org, created_by=user)
+    tasks = [Task.objects.create(project=project, data={}) for _ in range(2)]
+    for task in tasks:
+        Annotation.objects.create(project=project, task=task, result=[])
+        Prediction.objects.create(project=project, task=task, result=[])
+    ticket = preview(client, project, kind)
+    # None of these writes bump ProjectProfile.version, so the version comparison alone cannot see them.
+    if change == 'import':
+        Task.objects.create(project=project, data={})
+    elif change == 'annotate':
+        Annotation.objects.create(project=project, task=tasks[0], result=[])
+    elif change == 'predict':
+        Prediction.objects.create(project=project, task=tasks[0], result=[])
+    elif change == 'draft':
+        # Drafts never touch Task.updated_at; only the child scope sees them.
+        AnnotationDraft.objects.create(task=tasks[0], user=user, result=[])
+    else:
+        # Same counts as the preview, different scope: one row removed and one added elsewhere.
+        Annotation.objects.filter(task=tasks[0]).delete()
+        Annotation.objects.create(project=project, task=Task.objects.create(project=project, data={}), result=[])
+    assert ProjectProfile.objects.get(project=project).version == 1
+    rejected = submit(client, project, ticket, 'k', '"1"')
+    # An import only widens the tasks purge; annotations and predictions of the confirmed tasks are unchanged.
+    if change == 'import' and kind != 'tasks':
+        assert rejected.status_code == 202, rejected.content
+        assert Job.objects.get(pk=rejected.json()['id']).total == 2
+        return
+    assert rejected.status_code == 409, rejected.content
+    assert rejected.json()['error']['code'] == 'PURGE_CONFIRMATION_INVALID'
+    assert not Job.objects.exists()
+    confirmation = PurgeConfirmation.objects.get()
+    assert confirmation.consumed_at is None
+    assert Task.objects.filter(project=project).count() >= 2
+    fresh = preview(client, project, kind)
+    accepted = submit(client, project, fresh, 'k2', '"1"')
+    assert accepted.status_code == 202, accepted.content
+
+
+def test_confirmation_bound_to_an_older_version_is_rejected_with_a_current_if_match(actor):
+    org, user, client = actor
+    project = Project.objects.create(title='Old token', organization=org, created_by=user)
+    Task.objects.create(project=project, data={})
+    ticket = preview(client, project, 'tasks')
+    # Workbench start bumps the project version without changing the purge scope.
+    assert client.post(f'{BASE}/projects/{project.pk}/workbench/start', {}, format='json').status_code == 200
+    assert ProjectProfile.objects.get(project=project).version == 2
+    rejected = submit(client, project, ticket, 'k', '"2"')
+    assert rejected.status_code == 409, rejected.content
+    assert rejected.json()['error']['code'] == 'PURGE_CONFIRMATION_INVALID'
+    assert not Job.objects.exists()
+    assert PurgeConfirmation.objects.get().consumed_at is None
+    stale_if_match = submit(client, project, ticket, 'k3', '"1"')
+    assert stale_if_match.json()['error']['code'] == 'VERSION_CONFLICT'
+    accepted = submit(client, project, preview(client, project, 'tasks'), 'k4', '"2"')
+    assert accepted.status_code == 202, accepted.content
+    assert Job.objects.get(pk=accepted.json()['id']).total == 1
+
+
+def test_confirmation_without_a_digest_fails_closed(actor):
+    org, user, client = actor
+    project = Project.objects.create(title='Legacy token', organization=org, created_by=user)
+    Task.objects.create(project=project, data={})
+    ticket = preview(client, project, 'tasks')
+    PurgeConfirmation.objects.update(scope_digest='')
+    rejected = submit(client, project, ticket, 'k', '"1"')
+    assert (rejected.status_code, rejected.json()['error']['code']) == (409, 'PURGE_CONFIRMATION_INVALID')
+    assert not Job.objects.exists()

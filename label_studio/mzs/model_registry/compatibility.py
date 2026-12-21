@@ -110,6 +110,26 @@ def _load_aliases(raw):
     return value if isinstance(value, dict) else {}
 
 
+def alias_keys(model_class, aliases):
+    """Normalized keys a model class may match: itself plus every alias/canonical naming it.
+
+    The table is read in **both** directions — an entry whose alias names the class contributes its
+    canonical, and an entry whose canonical names the class contributes its alias — and only one hop,
+    so a chain never widens a match beyond the entries that literally name the class. Entries that
+    disagree about the same class widen the candidate set instead of picking a winner; the caller
+    reports more than one candidate as ambiguity and never proposes it.
+    """
+    target = normalize(model_class)
+    keys = {target}
+    for alias, canonical in aliases.items():
+        left, right = normalize(alias), normalize(canonical)
+        if not left or not right:
+            continue
+        if target in (left, right):
+            keys.update((left, right))
+    return keys
+
+
 def propose_label_map(model_classes, project_labels):
     """Exact and controlled-alias matching only. Ambiguous and unknown classes are reported."""
     index = {}
@@ -118,10 +138,7 @@ def propose_label_map(model_classes, project_labels):
     aliases = alias_table()
     proposal, ambiguous, unmapped = {}, [], []
     for model_class in model_classes:
-        keys = {normalize(model_class)}
-        for alias, canonical in aliases.items():
-            if normalize(alias) == normalize(model_class) or normalize(canonical) == normalize(model_class):
-                keys.add(normalize(canonical))
+        keys = alias_keys(model_class, aliases)
         candidates = []
         for key in keys:
             for label in index.get(key, []):

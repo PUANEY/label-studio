@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 PROBED = {'app', 'db', 'redis'}
-REQUIRED = PROBED | {'proxy', 'worker', 'dispatcher', 'worker-interactive', 'worker-batch',
+REQUIRED = PROBED | {'proxy', 'worker', 'dispatcher', 'model-checks', 'import-sync-dispatcher', 'worker-interactive', 'worker-batch',
                      'worker-delivery', 'worker-maintenance'}
 
 

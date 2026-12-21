@@ -127,7 +127,7 @@ def run_check(endpoint_id):
     probe = probe_of(endpoint)
     with transaction.atomic():
         locked = ModelEndpoint.objects.select_for_update().filter(pk=endpoint_id).first()
-        if locked is None:
+        if locked is None or locked.endpoint_revision != endpoint.endpoint_revision:
             return None
         return apply_probe(locked, probe)
 

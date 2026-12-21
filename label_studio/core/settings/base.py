@@ -404,6 +404,15 @@ MZS_PROJECT_PURGES_ENABLED = get_bool_env('MZS_PROJECT_PURGES_ENABLED', False)
 # Purge previews are short lived and bound to organization, actor, project, kind and resource version.
 MZS_PURGE_CONFIRMATION_TTL_SECONDS = int(os.environ.get('MZS_PURGE_CONFIRMATION_TTL_SECONDS', '900'))
 MZS_PURGE_CHUNK_SIZE = int(os.environ.get('MZS_PURGE_CHUNK_SIZE', '500'))
+# B5 delivery artifacts live in the private storage root shared by the app and the delivery worker.
+# Never fall back into the public media or static roots; mzs.delivery.storage enforces that at runtime.
+MZS_PRIVATE_STORAGE_ROOT = os.environ.get('MZS_PRIVATE_STORAGE_ROOT', '')
+MZS_DELIVERY_ROOT = os.environ.get(
+    'MZS_DELIVERY_ROOT',
+    os.path.join(MZS_PRIVATE_STORAGE_ROOT, 'deliveries')
+    if MZS_PRIVATE_STORAGE_ROOT
+    else os.path.join(BASE_DATA_DIR, 'mzs-delivery'),
+)
 # B3 domain handlers resolved by the worker entry point.
 MZS_JOB_HANDLERS = {
     'maintenance': 'mzs.project_ops.maintenance.run',

@@ -32,6 +32,8 @@
 
 `ops deploy` 包含原生 worker（`critical/high/default/low`）、dispatcher 和四个 MZS worker。Redis 有认证、AOF 和独立卷，仍应验证原生 RQ 恢复。app 与 worker 仅接内部网络，外部云存储、Webhook 和推理需另配受控出站。Dispatcher 每秒检查 PostgreSQL，恢复未认领消息及过期租约，Redis 恢复后自动补投。`manage.py mzs_dispatch_jobs --once` 执行一次检查和派发。检查 dispatcher 的 Redis 重试日志和 PostgreSQL 的 `mzs_job`、`mzs_job_outbox` 记录。RQ 面板只反映消息传递。
 
+`ops deploy` 还会启动 `model-checks` 和 `import-sync-dispatcher`。前者每轮间隔 300 秒，仅轮询已启用的已登记端点，出站受 `MZS_MODEL_ALLOWED_ORIGINS` 限制。对私有推理端点，按部署环境注入 `MZS_MODEL_CREDENTIAL_ENV` 中登记的凭证变量。后者从 PostgreSQL 补投已提交的导入同步事件。旧成员应先执行 `mzs_role_mapping --dry-run` 并审核、分配角色，再开放生产流量。
+
 应用、dispatcher 和 worker 使用同一个 `MZS_JOB_DEPLOYMENT_EPOCH`，默认为 `1`。需要隔离旧执行代码时，停止旧 dispatcher 和 MZS worker，调高此值后再启动这些进程和应用。保留 PostgreSQL 中的 Job 与 Outbox，dispatcher 会用新 epoch 重派可恢复工作。回滚镜像时也保持 epoch 单调递增。
 
 B2/B4/B5 通过 `mzs.jobs.service.submit` 提交已校验的任务集合，使用 Django 配置 `MZS_JOB_HANDLERS` 将 Job 类型映射到 handler 的导入路径。Handler 接收 `Lease`，在工作边界调用 `checkpoint()`，通过 `publish()` 事务提交业务更新或发布引用。涉及项目或任务门闩的操作应在发布事务中遵循组织 → 项目 → Task → Job 的锁顺序。B3 使用 fixture handler 验证执行路径，生产 handler 随对应业务包接入。

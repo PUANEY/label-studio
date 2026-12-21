@@ -15,7 +15,7 @@
 | `failed` | 失败 | retry → queued；dismiss | — |
 
 - `allowed_actions` 是当前用户的动作结果。执行时重新验证组织、资源范围、权限、版本及状态；进度轮询仅在页面可见时运行，活动/展开时建议 3–5 秒，自适应退避。
-- `retry` 按域复核并开启新 attempt，retry/resume 增长 generation。维护进入不可逆阶段后撤下 cancel，只恢复未完成分片。提交与成品发布检查当前 lease、generation、授权及维护门闩。永久错误不自动退避重发。
+- `retry` 按域复核并开启新 attempt，retry/resume 增长 generation。维护进入不可逆阶段后撤下 cancel，只恢复未完成分片。提交与成品发布检查当前 lease、generation、授权及维护门闩；发布在事务内于领域写入之后再次校验 lease 截止时间，超时则整笔回滚（含领域写入与计数），不会提交无人持有的结果。永久错误不自动退避重发。受理与 `retry` 共用同一准入检查（条目上限、预标注批处理互斥、清理门闩可用性）。自动重试按人工运行计数：单次人工运行内最多 `MZS_JOB_MAX_ATTEMPTS-1` 次自动重试且退避有界；人工 `retry`/`resume` 开启新的运行并重新给满自动重试预算。
 - `processed = succeeded + failed + skipped`。取消的剩余项单独记录终止原因，已提交结果保留。交付阶段为 `snapshot → convert → package → publish`，仅成功显示 100%。
 - `not_captured` 暂态首捕失败可重抓并更新时间；`available` 重试沿用原快照；`expired` 仅允许重新创建。`SOURCE_CHANGED` 需核查素材并新建交付。未发布、下架或到期的产物不可下载。
 - Redis 暂断时已受理 Job 保持 queued，Outbox 恢复派发。`dismiss` 及 `dismiss-terminal` 只隐藏当前用户视图。维护 Job 仅显式查询，模型连接检查走单独接口。`result_ref` 通过前端白名单解析为站内路由。
@@ -40,8 +40,10 @@ JSON 错误使用 `{ "error": { "code": "INVALID_PARAMETER", "message": "…", "
 | 409 | `PRELABEL_DISABLED` | 停止提交新运行，保留已提交结果 |
 | 409 | `POLICY_VERSION_CHANGED` | 重做预览或明确采用新配置 |
 | 409 | `MAINTENANCE_LOCKED` | 等待维护完成或活动工作收敛 |
+| 409 | `MAINTENANCE_LATCH_LOST` | 清理 Job 的项目门闩已被释放或已属于另一个 Job：重新 `purge-preview` → `purges` |
 | 409 | `PURGE_CONFIRMATION_INVALID` | 重新预览并核对项目名 |
 | 409 | `PURGE_CONFIRMATION_REQUIRED` | 旧 API 全项目清空迁移到 `/purge-preview` → `/purges` |
+| 409 | `PROJECT_NAME_MISMATCH` | 旧 API `DELETE /api/projects/{id}/` 在定开强制下收到 `project_name` 且与当前项目名不一致（含空值）：刷新后重新输入；未带 `project_name` 的 SDK 调用保留原生行为 |
 | 409 | `SNAPSHOT_EXPIRED` | 新建交付 |
 | 409 | `SOURCE_CHANGED` | 核查素材源后新建交付 |
 | 409 | `LAST_ADMIN_REQUIRED` | 保留至少一个有效组织管理员 |
@@ -68,5 +70,6 @@ Job `error_code` 可包含上述持久错误及执行原因。`UPSTREAM_TEMPORAR
 
 - **门闩只在 Job 完成的同一事务释放**。分片内只要有 failed 项，Job 以 `partial_failed` 或 `failed` 结束，不会显示成功；此时状态确定，门闩随 Job 完成释放，未删除的任务重新走 `purge-preview → purges`。
 - **失败即关闭**。分片异常（`JOB_EXECUTION_FAILED`）、worker 失去围栏、执行前关闭清理开关（`PURGE_DISABLED`）、快照无效（`INVALID_PURGE_SNAPSHOT`）以及不可逆前的取消，都不删除任何数据并保持门闩，直到运维确认 Job 已终态后执行 `mzs_clear_maintenance_gate`。
+- **重试准入**。受理与 `retry` 共用同一准入检查（`mzs.project_ops.admission.purge_admission`）：清理开关必须开启、门闩必须空闲（受理）或仍由该 Job 持有（重试）、项目内不得有其它活动 Job。门闩已被 `mzs_clear_maintenance_gate` 释放或已指向另一个 Job 时，`retry` 返回 `409 MAINTENANCE_LATCH_LOST`，不会排队一个注定失败的 worker。
 - **恢复**。`retry` 及重新投递只从最后一个已提交分片之后继续，已提交分片不重复执行且可通过 `project.purge.*` 审计核对；进入不可逆阶段后不再提供 cancel。重试不会重新冻结修订，`INPUT_REVISION_CHANGED` 的任务只能重新确认。
 - **默认关闭**。`MZS_PROJECT_PURGES_ENABLED` 默认 `false`，且需同时启用权限强制。原生写入口中仅经 `LegacyAccessMixin` 解析到单一对象的写请求会检查门闩，且检查是写入事务外的提前拒绝；导入、存储同步、DM 批量动作与视图写入、`/api/tasks/` 与 `/api/predictions/` 的创建、`/next/` 占锁、ML 与 webhook 预测以及后台任务尚未纳入同一事务的门闩检查，其中不更新 `Task.updated_at` 的路径（草稿、任务锁、批量更新、新建任务）也不会被修订复核识别。这些入口完成事务内挂钩前不开放破坏性清理。
