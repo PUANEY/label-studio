@@ -8,7 +8,7 @@ from core.label_config import replace_task_data_undefined_with_config_field
 from core.permissions import AllPermissions
 from core.redis import start_job_async_or_sync
 from data_manager.actions import DataManagerAction
-from data_manager.actions._worker_access import authorize_worker
+from data_manager.actions._worker_access import authorize_worker, transactional_worker_write
 from data_manager.actions.basic import _delete_tasks
 from io_storages.azure_blob.models import AzureBlobImportStorageLink
 from io_storages.gcs.models import GCSImportStorageLink
@@ -39,6 +39,7 @@ def remove_duplicates(project, queryset, **kwargs):
     return {'response_code': 200}
 
 
+@transactional_worker_write
 def remove_duplicates_job(project, queryset, **kwargs):
     """Job for start_job_async_or_sync"""
     if enforced():

@@ -7,7 +7,7 @@ from core.permissions import AllPermissions
 from core.redis import start_job_async_or_sync
 from core.utils.iterators import iterate_queryset
 from data_manager.actions import DataManagerAction
-from data_manager.actions._worker_access import authorize_worker
+from data_manager.actions._worker_access import authorize_worker, transactional_worker_write
 from django.db.models import F, QuerySet
 from django.db.models.functions import Greatest, Now
 from label_studio_sdk.label_interface import LabelInterface
@@ -23,6 +23,7 @@ CACHE_LABELS_BATCH_SIZE = 1000
 CACHE_LABELS_SOURCE_CHUNK_SIZE = 20
 
 
+@transactional_worker_write
 def cache_labels_job(project, task_ids, **kwargs):
     request_data = kwargs['request_data']
     source = request_data.get('source', 'annotations').lower()

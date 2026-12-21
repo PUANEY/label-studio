@@ -9,7 +9,7 @@ from core.redis import start_job_async_or_sync
 from core.utils.common import batched_iterator
 from core.utils.iterators import iterate_queryset
 from data_manager.actions import DataManagerAction
-from data_manager.actions._worker_access import authorize_worker
+from data_manager.actions._worker_access import authorize_worker, transactional_worker_write
 from data_manager.column_names import UNQUERYABLE_COLUMN_NAME_CHARACTERS, is_queryable_column_name
 from data_manager.prepare_params import PrepareParams
 from django.conf import settings
@@ -258,6 +258,7 @@ def _apply_column_mutation(project, queryset, size, mode, value_name, value, val
         _set_data_value(queryset, value_name, value)
 
 
+@transactional_worker_write
 def _complete_column_mutation_job(
     project_id, mode, value_name, value, value_type, mutation_scope, actor_id=None, organization_id=None
 ):

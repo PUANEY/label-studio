@@ -1,6 +1,8 @@
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 from django.conf import settings
+from django.db import transaction
 from django.http import Http404
 from rest_framework.exceptions import MethodNotAllowed, NotFound, PermissionDenied
 from rest_framework.generics import get_object_or_404
@@ -42,6 +44,19 @@ def require_worker_access(actor_id, organization_id, project_id, *codes):
         require_access(SimpleNamespace(user=user), *codes, project_id=project_id)
     except Http404 as exc:
         raise PermissionDenied() from exc
+
+
+@contextmanager
+def worker_project_write(actor_id, organization_id, project_id, *codes):
+    if not enforced():
+        yield
+        return
+    from mzs.project_ops.maintenance import lock_writable_project
+
+    with transaction.atomic():
+        lock_writable_project(project_id, organization_id)
+        require_worker_access(actor_id, organization_id, project_id, *codes)
+        yield
 
 
 class LegacyProjectAccessMixin:

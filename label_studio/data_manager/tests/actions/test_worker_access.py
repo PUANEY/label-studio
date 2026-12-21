@@ -5,6 +5,8 @@ import pytest
 from data_manager.actions import basic, cache_labels, data_columns, remove_duplicates
 from data_manager.prepare_params import PrepareParams
 from mzs.access.models import MemberAccess, Role
+from mzs.project_ops.maintenance import MaintenanceLocked
+from mzs.project_ops.models import ProjectProfile
 from organizations.tests.factories import OrganizationFactory
 from projects.tests.factories import ProjectFactory
 from rest_framework.exceptions import PermissionDenied
@@ -73,6 +75,13 @@ def test_queued_action_checks_current_grants(settings, module, action, code):
 
         role.permission_codes = grants
         role.save(update_fields=['permission_codes'])
+        profile, _ = ProjectProfile.objects.update_or_create(
+            project=project, defaults={'maintenance_state': 'purging'}
+        )
+        with pytest.raises(MaintenanceLocked):
+            worker(*args, **kwargs)
+        profile.maintenance_state = ''
+        profile.save(update_fields=['maintenance_state'])
         worker(*args, **kwargs)
 
     if action is basic.delete_tasks:

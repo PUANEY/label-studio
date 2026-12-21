@@ -9,7 +9,7 @@ from core.redis import start_job_async_or_sync
 from core.utils.common import load_func
 from core.utils.db import delete_annotations_queryset_with_retry
 from data_manager.actions import DataManagerAction, user_option_label
-from data_manager.actions._worker_access import authorize_worker
+from data_manager.actions._worker_access import authorize_worker, transactional_worker_write
 from data_manager.functions import evaluate_predictions
 from django.conf import settings
 from django.db import transaction
@@ -150,6 +150,7 @@ def _delete_tasks(project, queryset, *, run_sync=False):
     return {'processed_items': count, 'reload': reload, 'detail': 'Deleted ' + str(count) + ' tasks'}
 
 
+@transactional_worker_write
 def delete_tasks_annotations_job(project_id, task_ids, annotator_id, user_id, organization_id=None):
     if enforced():
         codes = ['annotations.delete']
