@@ -94,6 +94,17 @@ export const API_CONFIG = {
 
     // FSM
     fsmStateHistory: "GET:/fsm/entities/:entityType/:entityId/history",
+
+    // 迈智数定开域（/api/mzs/v1，契约见 docs/maizhishu/architecture-and-delivery.md §4）。
+    // 定开域走 src/mzs/api 的专用客户端（错误 envelope 不同，且需要 If-Match / Idempotency-Key），
+    // 这里只登记路径便于检索与后续 SDK 对齐。
+    mzsAccess: "GET:/mzs/v1/me/access",
+    mzsPreferences: "GET:/mzs/v1/me/preferences",
+    mzsUpdatePreferences: "PATCH:/mzs/v1/me/preferences",
+    mzsOverview: "GET:/mzs/v1/overview",
+    mzsSystemUsers: "GET:/mzs/v1/system/users",
+    mzsSystemRoles: "GET:/mzs/v1/system/roles",
+    mzsSystemMenus: "GET:/mzs/v1/system/menus",
   },
   alwaysExpectJSON: false,
 };

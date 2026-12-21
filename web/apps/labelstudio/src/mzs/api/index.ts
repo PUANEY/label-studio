@@ -1,0 +1,130 @@
+/**
+ * 定开域请求入口：真实后端与浏览器内 mock 的统一分发。
+ *
+ * 模式：
+ * - `real`  只打 /api/mzs/v1；
+ * - `mock`  只走浏览器内 mock（后端未接通时用于打通可见路径）；
+ * - `auto`（默认）先探测一次 `GET /me/access`，后端不存在（404/501/网络不可达）时整会话回落 mock。
+ *
+ * 覆盖优先级：URL `?mzs_api=` > localStorage `mzs.api.mode` > window.APP_SETTINGS.mzs_api > auto。
+ * 回落只发生在探测阶段：单条资源 404、403、409 等业务错误不会被当成「后端不存在」。
+ */
+
+import { MzsApiError, mzsFetch, type MzsRequestOptions, type MzsResponse } from "./client";
+import { mockServer, type MockScenario } from "./mock/store";
+
+export type MzsApiMode = "auto" | "mock" | "real";
+export type ResolvedMode = "mock" | "real";
+
+const MODE_STORAGE_KEY = "mzs.api.mode";
+const FALLBACK_KEY = "mzs.api.fallback";
+
+const readOverride = (): MzsApiMode | null => {
+  try {
+    const fromQuery = new URLSearchParams(window.location.search).get("mzs_api");
+    if (fromQuery === "mock" || fromQuery === "real" || fromQuery === "auto") return fromQuery;
+    const stored = window.localStorage.getItem(MODE_STORAGE_KEY);
+    if (stored === "mock" || stored === "real" || stored === "auto") return stored;
+  } catch {
+    /* ignore */
+  }
+  const fromSettings = (window.APP_SETTINGS as { mzs_api?: string } | undefined)?.mzs_api;
+  if (fromSettings === "mock" || fromSettings === "real" || fromSettings === "auto") return fromSettings;
+  return null;
+};
+
+let resolved: ResolvedMode | null = null;
+let resolving: Promise<ResolvedMode> | null = null;
+const listeners = new Set<() => void>();
+
+const notify = () => {
+  for (const listener of listeners) listener();
+};
+
+export const subscribeMode = (listener: () => void) => {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+};
+
+export const getResolvedMode = (): ResolvedMode | null => resolved;
+
+const setResolved = (mode: ResolvedMode) => {
+  if (resolved === mode) return;
+  resolved = mode;
+  try {
+    window.sessionStorage.setItem(FALLBACK_KEY, mode);
+  } catch {
+    /* ignore */
+  }
+  notify();
+};
+
+const probe = async (): Promise<ResolvedMode> => {
+  try {
+    await mzsFetch("/me/access");
+    return "real";
+  } catch (error) {
+    if (error instanceof MzsApiError) {
+      // 401/403/5xx 说明后端在，只是当前请求不可用：交给页面展示，不回落。
+      if (error.status === 404 || error.status === 501 || error.status === 0 || error.status === 405) return "mock";
+      if (error.status >= 500) return "real";
+      return "real";
+    }
+    return "mock";
+  }
+};
+
+export const resolveMode = async (): Promise<ResolvedMode> => {
+  const override = readOverride();
+  if (override === "mock" || override === "real") {
+    setResolved(override);
+    return override;
+  }
+  if (resolved) return resolved;
+  if (resolving) return resolving;
+
+  resolving = (async () => {
+    try {
+      const cached = window.sessionStorage.getItem(FALLBACK_KEY);
+      if (cached === "mock" || cached === "real") {
+        setResolved(cached);
+        return cached;
+      }
+    } catch {
+      /* ignore */
+    }
+    const mode = await probe();
+    setResolved(mode);
+    return mode;
+  })();
+
+  return resolving;
+};
+
+export const setMode = (mode: MzsApiMode) => {
+  try {
+    window.localStorage.setItem(MODE_STORAGE_KEY, mode);
+    window.sessionStorage.removeItem(FALLBACK_KEY);
+  } catch {
+    /* ignore */
+  }
+  resolved = null;
+  resolving = null;
+  notify();
+};
+
+export const mzsRequest = async <T>(
+  method: string,
+  path: string,
+  options: MzsRequestOptions = {},
+): Promise<MzsResponse<T>> => {
+  const mode = await resolveMode();
+  if (mode === "mock") {
+    return mockServer.handle<T>(method, path, options);
+  }
+  return mzsFetch<T>(path, { ...options, method: method as MzsRequestOptions["method"] });
+};
+
+export const setMockScenario = (scenario: MockScenario) => mockServer.setScenario(scenario);
+export const getMockScenario = (): MockScenario => mockServer.getScenario();
+export const resetMock = () => mockServer.reset();

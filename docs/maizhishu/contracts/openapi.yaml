@@ -1,0 +1,1480 @@
+openapi: 3.1.0
+info:
+  title: 迈智数 W0 Platform API
+  version: 0.1.0
+  description: |
+    Architecture §4 wire baseline. Active members with projects.view can see projects in their organization.
+    Annotators can write only their own annotations. Organization comes from authenticated context.
+    Filter collections and aggregates before lookup.
+    Authenticated callers missing an action code receive 403. Out-of-scope objects return 404.
+    Existing Session/CSRF and configured token policies apply. Account for existing login/403 handling.
+    Lists use stable ID tie-breaking. Writes are atomic. On an identical authorized idempotent replay,
+    return the original acceptance before checking the resource version. A different body with the same key is 409.
+    A 202 confirms acceptance. A committed Job remains queued during Redis unavailability.
+x-mzs-reference-defaults:
+  project_visibility: org
+  inference_runtime: onnxruntime_cpu
+  max_task_ids_per_batch: 10000
+  inference_batch_size: 16
+  max_concurrent_prelabel_batches_per_project: 1
+  retention_configurable: true
+servers:
+  - url: /api/mzs/v1
+security:
+  - session: []
+  - token: []
+  - jwt: []
+components:
+  securitySchemes:
+    session: {type: apiKey, in: cookie, name: sessionid, description: Unsafe methods require Django CSRF.}
+    token: {type: apiKey, in: header, name: Authorization, description: Existing Label Studio Token authorization.}
+    jwt: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    Idempotency: {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1}}
+    Version: {name: If-Match, in: header, required: true, description: Quoted resource version., schema: {type: string, pattern: '^"[0-9]+"$'}}
+    Page: {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+    Size: {name: page_size, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+    ProjectSize: {name: page_size, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 30}}
+    Search: {name: q, in: query, schema: {type: string}}
+  responses:
+    Error:
+      description: API error with stable code. See jobs-and-errors.md.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+  schemas:
+    ID: {type: integer, minimum: 1}
+    UUID: {type: string, format: uuid}
+    Count: {type: integer, minimum: 0}
+    Version: {type: integer, minimum: 1}
+    DateTime: {type: string, format: date-time}
+    Ratio: {type: number, minimum: 0, maximum: 1}
+    Codes: {type: array, uniqueItems: true, items: {type: string}}
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, request_id]
+          properties:
+            code: {type: string, pattern: '^[A-Z][A-Z0-9_]+$'}
+            message: {type: string}
+            fields: {type: object, additionalProperties: true}
+            request_id: {type: string}
+    Page:
+      type: object
+      required: [count, results, next, previous]
+      properties:
+        count: {$ref: '#/components/schemas/Count'}
+        results: {type: array}
+        next: {type: [string, 'null']}
+        previous: {type: [string, 'null']}
+    PreferencesPatch:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        theme: {type: string, enum: [light, dark, system]}
+        locale: {type: string, enum: [zh-CN, en-US], description: Omit in PATCH to preserve the saved locale.}
+    Preferences:
+      allOf:
+        - {$ref: '#/components/schemas/PreferencesPatch'}
+        - required: [theme, locale]
+          properties:
+            locale: {default: zh-CN, description: First visit without a cached preference uses zh-CN. Align with the saved account preference after loading.}
+    MenuInput:
+      type: object
+      properties:
+        type: {type: string, enum: [directory, page, button]}
+        key: {type: string}
+        parent_id: {type: [integer, 'null'], minimum: 1}
+        title_zh: {type: string}
+        title_en: {type: string}
+        route_key: {type: [string, 'null']}
+        permission: {type: [string, 'null']}
+        order: {type: integer}
+        enabled: {type: boolean}
+    MenuNode:
+      allOf:
+        - {$ref: '#/components/schemas/MenuInput'}
+        - type: object
+          required: [id, type, key, parent_id, title_zh, title_en, route_key, permission, order]
+          properties:
+            id: {$ref: '#/components/schemas/ID'}
+    ManagedMenu:
+      allOf:
+        - {$ref: '#/components/schemas/MenuNode'}
+        - type: object
+          required: [enabled, version, system]
+          properties:
+            version: {$ref: '#/components/schemas/Version'}
+            system: {type: boolean, readOnly: true, description: Built-in node. Disable delete and deactivate controls when true.}
+    Access:
+      type: object
+      required: [organization_id, user_id, permissions, menu_tree, access_version]
+      properties:
+        organization_id: {$ref: '#/components/schemas/ID'}
+        user_id: {$ref: '#/components/schemas/ID'}
+        permissions: {$ref: '#/components/schemas/Codes'}
+        menu_tree: {type: array, items: {$ref: '#/components/schemas/MenuNode'}, description: Visible nodes with parent_id links.}
+        access_version: {$ref: '#/components/schemas/Version'}
+    ProjectStatus: {type: string, enum: [pending, in_progress, completed]}
+    ProjectSummary:
+      type: object
+      required: [id, title, description, color, creator, created_at, total, finished, status, version]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        title: {type: string}
+        description: {type: string}
+        color: {type: [string, 'null']}
+        creator:
+          type: object
+          required: [id, display_name]
+          properties: {id: {$ref: '#/components/schemas/ID'}, display_name: {type: string}}
+        created_at: {$ref: '#/components/schemas/DateTime'}
+        total: {$ref: '#/components/schemas/Count'}
+        finished: {$ref: '#/components/schemas/Count'}
+        status: {$ref: '#/components/schemas/ProjectStatus'}
+        version: {$ref: '#/components/schemas/Version'}
+    Overview:
+      type: object
+      required: [project_count, active_project_count, task_count, finished_task_count, completion_rate, storage, recent_projects, trend, as_of, timezone]
+      properties:
+        project_count: {$ref: '#/components/schemas/Count'}
+        active_project_count: {$ref: '#/components/schemas/Count'}
+        task_count: {$ref: '#/components/schemas/Count'}
+        finished_task_count: {$ref: '#/components/schemas/Count'}
+        completion_rate: {type: [number, 'null'], minimum: 0, maximum: 1}
+        storage:
+          type: object
+          required: [bytes, file_count, as_of, coverage]
+          properties:
+            bytes: {type: [integer, 'null'], minimum: 0}
+            file_count: {type: [integer, 'null'], minimum: 0}
+            as_of: {type: [string, 'null'], format: date-time}
+            coverage: {type: string, enum: [managed_only, partial, unavailable]}
+        recent_projects: {type: array, items: {$ref: '#/components/schemas/ProjectSummary'}}
+        trend:
+          type: array
+          minItems: 14
+          maxItems: 14
+          items:
+            type: object
+            required: [date, task_count]
+            properties:
+              date: {type: string, format: date}
+              task_count: {$ref: '#/components/schemas/Count'}
+        as_of: {$ref: '#/components/schemas/DateTime'}
+        timezone: {type: string}
+    Trigger: {type: string, enum: [import_sync, manual, on_open]}
+    LabelMap: {type: object, additionalProperties: {type: string}}
+    PolicyInput:
+      type: object
+      properties:
+        enabled: {type: boolean}
+        trigger: {$ref: '#/components/schemas/Trigger'}
+        display_threshold: {$ref: '#/components/schemas/Ratio', default: 0.35}
+        auto_accept: {type: boolean, default: false}
+        accept_threshold: {$ref: '#/components/schemas/Ratio'}
+      description: Require display_threshold <= accept_threshold. Disable stops new runs and preserves configuration.
+    PolicyWrite:
+      allOf:
+        - {$ref: '#/components/schemas/PolicyInput'}
+        - {required: [enabled, trigger, display_threshold, auto_accept, accept_threshold]}
+    Policy:
+      allOf:
+        - {$ref: '#/components/schemas/PolicyWrite'}
+        - type: object
+          required: [version]
+          properties: {version: {$ref: '#/components/schemas/Version'}}
+    CreateProject:
+      type: object
+      required: [title, label_config]
+      properties:
+        title: {type: string, minLength: 1}
+        description: {type: string}
+        color: {type: string}
+        label_config: {type: string, minLength: 1}
+        prelabel:
+          allOf:
+            - {$ref: '#/components/schemas/PolicyInput'}
+            - type: object
+              required: [enabled]
+              properties:
+                model_id: {$ref: '#/components/schemas/ID'}
+                label_map: {$ref: '#/components/schemas/LabelMap'}
+                expected_endpoint_revision: {$ref: '#/components/schemas/Version'}
+              if: {properties: {enabled: {const: true}}}
+              then: {required: [model_id, expected_endpoint_revision]}
+              else: {not: {required: [model_id]}}
+    Binding:
+      type: object
+      required: [model_id, config_digest, endpoint_revision, model_version]
+      properties:
+        model_id: {$ref: '#/components/schemas/ID'}
+        config_digest: {type: string}
+        endpoint_revision: {$ref: '#/components/schemas/Version'}
+        model_version: {type: string}
+    BindingValue: {oneOf: [{$ref: '#/components/schemas/Binding'}, {type: 'null'}]}
+    BindingWrite:
+      type: object
+      required: [model_id]
+      properties:
+        model_id: {type: [integer, 'null'], minimum: 1}
+        label_map: {$ref: '#/components/schemas/LabelMap'}
+        expected_endpoint_revision: {$ref: '#/components/schemas/Version'}
+      if: {properties: {model_id: {type: integer}}}
+      then: {required: [label_map, expected_endpoint_revision]}
+    Project:
+      type: object
+      required: [project, model_binding, prelabel_policy]
+      properties:
+        project: {$ref: '#/components/schemas/ProjectSummary'}
+        model_binding: {$ref: '#/components/schemas/BindingValue'}
+        prelabel_policy: {$ref: '#/components/schemas/Policy'}
+    StartWorkbench:
+      type: object
+      properties: {view_id: {$ref: '#/components/schemas/ID'}, task_id: {$ref: '#/components/schemas/ID'}}
+    WorkbenchStarted:
+      type: object
+      required: [project_id, started_at]
+      properties: {project_id: {$ref: '#/components/schemas/ID'}, started_at: {$ref: '#/components/schemas/DateTime'}}
+    PurgeKind:
+      type: object
+      required: [kind]
+      properties: {kind: {type: string, enum: [tasks, annotations, predictions]}}
+    PurgePreview:
+      type: object
+      required: [counts, confirm_token, expires_at]
+      properties:
+        counts: {type: object, additionalProperties: {$ref: '#/components/schemas/Count'}}
+        confirm_token: {type: string}
+        expires_at: {$ref: '#/components/schemas/DateTime'}
+    PurgeSubmit:
+      type: object
+      required: [confirm_token, project_name]
+      properties: {confirm_token: {type: string}, project_name: {type: string}}
+    Adapter: {type: string, enum: [native_v1, ls_ml]}
+    Health: {type: string, enum: [unknown, healthy, unhealthy, stale]}
+    ModelStatus: {type: string, enum: [unknown, healthy, unhealthy, stale, disabled]}
+    Capabilities:
+      type: object
+      required: [modalities, control_types, modes]
+      properties:
+        modalities: {type: array, items: {type: string}}
+        control_types: {type: array, items: {type: string}}
+        modes: {type: array, items: {type: string, enum: [batch, interactive]}}
+    Runtime:
+      type: object
+      required: [provider, device, arch]
+      properties: {provider: {type: string}, device: {type: string}, arch: {type: string}}
+    ModelPatch:
+      type: object
+      minProperties: 1
+      properties:
+        name: {type: string}
+        endpoint: {type: string, format: uri}
+        adapter: {$ref: '#/components/schemas/Adapter'}
+        model_key: {type: string}
+        credential_ref: {type: [string, 'null'], writeOnly: true}
+        enabled: {type: boolean}
+    ModelCreate:
+      allOf:
+        - {$ref: '#/components/schemas/ModelPatch'}
+        - {required: [name, endpoint, adapter, model_key, enabled]}
+    Model:
+      type: object
+      additionalProperties: false
+      required: [id, name, adapter, model_key, model_version, runtime, capabilities, health, checked_at, latency_ms, bound_project_count, enabled, version]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        name: {type: string}
+        endpoint: {type: string, format: uri, description: Only returned with models.manage.}
+        adapter: {$ref: '#/components/schemas/Adapter'}
+        model_key: {type: string}
+        model_version: {type: [string, 'null']}
+        runtime: {oneOf: [{$ref: '#/components/schemas/Runtime'}, {type: 'null'}]}
+        capabilities: {$ref: '#/components/schemas/Capabilities'}
+        health: {$ref: '#/components/schemas/Health'}
+        checked_at: {type: [string, 'null'], format: date-time}
+        latency_ms: {type: [integer, 'null'], minimum: 0}
+        bound_project_count: {$ref: '#/components/schemas/Count'}
+        enabled: {type: boolean}
+        version: {$ref: '#/components/schemas/Version'}
+    CheckAccepted:
+      type: object
+      required: [check_id]
+      properties: {check_id: {$ref: '#/components/schemas/UUID'}}
+    CheckReport:
+      allOf:
+        - {$ref: '#/components/schemas/CheckAccepted'}
+        - type: object
+          required: [status, endpoint_revision]
+          properties:
+            status: {type: string, enum: [queued, running, succeeded, failed]}
+            endpoint_revision: {$ref: '#/components/schemas/Version'}
+            message: {type: string, description: Sanitized diagnostic.}
+    CompatibilityRequest:
+      type: object
+      properties:
+        project_id: {$ref: '#/components/schemas/ID'}
+        label_config: {type: string, minLength: 1}
+        label_map: {$ref: '#/components/schemas/LabelMap'}
+      oneOf: [{required: [project_id]}, {required: [label_config]}]
+    Compatibility:
+      type: object
+      required: [compatible, capabilities, issues, config_revision, endpoint_revision, model_version, proposed_label_map]
+      properties:
+        compatible: {type: boolean}
+        capabilities: {$ref: '#/components/schemas/Capabilities'}
+        issues:
+          type: array
+          items: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}
+        config_revision: {type: string}
+        endpoint_revision: {$ref: '#/components/schemas/Version'}
+        model_version: {type: [string, 'null']}
+        proposed_label_map: {$ref: '#/components/schemas/LabelMap'}
+    TaskIDs: {type: array, minItems: 1, uniqueItems: true, items: {$ref: '#/components/schemas/ID'}}
+    PrelabelSelection:
+      type: object
+      required: [overwrite]
+      properties:
+        scope: {type: string, enum: [unlabeled_without_prediction, selected, unlabeled, all], default: unlabeled_without_prediction}
+        task_ids: {$ref: '#/components/schemas/TaskIDs'}
+        overwrite: {type: boolean, default: false}
+      if: {required: [scope], properties: {scope: {const: selected}}}
+      then: {required: [task_ids]}
+      else: {not: {required: [task_ids]}}
+    PrelabelSubmit:
+      allOf:
+        - {$ref: '#/components/schemas/PrelabelSelection'}
+        - type: object
+          required: [policy_version]
+          properties: {policy_version: {$ref: '#/components/schemas/Version'}}
+    PrelabelPreview:
+      type: object
+      required: [total, unlabeled, unlabeled_without_prediction, selected, eligible, policy_version, model_version]
+      properties:
+        total: {$ref: '#/components/schemas/Count'}
+        unlabeled: {$ref: '#/components/schemas/Count'}
+        unlabeled_without_prediction: {$ref: '#/components/schemas/Count'}
+        selected: {$ref: '#/components/schemas/Count'}
+        eligible: {$ref: '#/components/schemas/Count'}
+        policy_version: {$ref: '#/components/schemas/Version'}
+        model_version: {type: string}
+    TaskPrelabel:
+      type: object
+      required: [reason]
+      properties: {reason: {type: string, enum: [manual, on_open]}}
+    JobKind: {type: string, enum: [prelabel, delivery, maintenance]}
+    JobState: {type: string, enum: [queued, running, pausing, paused, canceling, canceled, succeeded, partial_failed, failed]}
+    JobActionCode: {type: string, enum: [pause, resume, cancel, retry, dismiss]}
+    JobAction:
+      type: object
+      required: [action]
+      properties: {action: {$ref: '#/components/schemas/JobActionCode'}}
+    DismissResult:
+      type: object
+      required: [dismissed_count]
+      properties: {dismissed_count: {$ref: '#/components/schemas/Count'}}
+    SnapshotStatus: {type: string, enum: [not_captured, available, expired]}
+    Job:
+      type: object
+      required: [id, number, kind, project_id, title, state, progress, created_at, updated_at, version, allowed_actions]
+      properties:
+        id: {$ref: '#/components/schemas/UUID'}
+        number: {type: string, description: Unique display number, e.g. PL-001 or DL-001.}
+        kind: {$ref: '#/components/schemas/JobKind'}
+        project_id: {type: [integer, 'null'], minimum: 1}
+        title: {type: string}
+        state: {$ref: '#/components/schemas/JobState'}
+        progress:
+          type: object
+          required: [total, processed, succeeded, failed, skipped, phase]
+          properties:
+            total: {$ref: '#/components/schemas/Count'}
+            processed: {$ref: '#/components/schemas/Count'}
+            succeeded: {$ref: '#/components/schemas/Count'}
+            failed: {$ref: '#/components/schemas/Count'}
+            skipped: {$ref: '#/components/schemas/Count'}
+            phase: {type: string, description: Delivery uses snapshot, convert, package, publish.}
+        created_at: {$ref: '#/components/schemas/DateTime'}
+        updated_at: {$ref: '#/components/schemas/DateTime'}
+        version: {$ref: '#/components/schemas/Version'}
+        allowed_actions: {type: array, uniqueItems: true, items: {$ref: '#/components/schemas/JobActionCode'}}
+        result_ref:
+          type: object
+          required: [type, id]
+          properties:
+            type: {type: string, enum: [project, task, delivery]}
+            id: {oneOf: [{$ref: '#/components/schemas/ID'}, {$ref: '#/components/schemas/UUID'}]}
+        snapshot_status: {$ref: '#/components/schemas/SnapshotStatus'}
+        error_code: {type: string, pattern: '^[A-Z][A-Z0-9_]+$'}
+      if: {properties: {kind: {const: delivery}}}
+      then: {required: [snapshot_status]}
+      else: {not: {required: [snapshot_status]}}
+    DeliveryFormats:
+      type: object
+      required: [formats]
+      properties:
+        formats:
+          type: array
+          items:
+            type: object
+            required: [key, includes_media, enabled]
+            properties:
+              key: {type: string, examples: [JSON, CSV, YOLO, YOLO_WITH_IMAGES, ASR_MANIFEST]}
+              includes_media: {type: boolean}
+              enabled: {type: boolean}
+              reason: {type: string}
+    DeliveryCreate:
+      type: object
+      required: [project_id, name, format, scope]
+      properties:
+        project_id: {$ref: '#/components/schemas/ID'}
+        name: {type: string, minLength: 1}
+        format: {type: string}
+        scope:
+          type: object
+          required: [type]
+          properties:
+            type: {type: string, enum: [all, selected]}
+            task_ids: {$ref: '#/components/schemas/TaskIDs'}
+          if: {properties: {type: {const: selected}}}
+          then: {required: [task_ids]}
+          else: {not: {required: [task_ids]}}
+        include_media:
+          type: boolean
+          description: Omit to apply the format default. ASR_MANIFEST includes audio by default. Explicit values are validated against the format's supported media modes.
+    FileKind: {type: string, enum: [package, manifest]}
+    SHA256: {type: string, pattern: '^[a-f0-9]{64}$'}
+    FileMetadata:
+      type: object
+      required: [size_bytes, checksum, filename, download_path]
+      properties:
+        size_bytes: {$ref: '#/components/schemas/Count'}
+        checksum:
+          type: object
+          required: [algorithm, value]
+          properties: {algorithm: {const: sha256}, value: {$ref: '#/components/schemas/SHA256'}}
+        filename: {type: string}
+        download_path: {type: string, pattern: '^/api/mzs/v1/deliveries/[^/]+/files/(package|manifest)$'}
+    Delivery:
+      type: object
+      required: [id, number, name, project_id, format, task_count, status, snapshot_status, job_id, created_at]
+      properties:
+        id: {$ref: '#/components/schemas/UUID'}
+        number: {type: string, pattern: '^DL-'}
+        name: {type: string}
+        project_id: {$ref: '#/components/schemas/ID'}
+        format: {type: string}
+        task_count: {$ref: '#/components/schemas/Count'}
+        status: {$ref: '#/components/schemas/JobState'}
+        snapshot_status: {$ref: '#/components/schemas/SnapshotStatus'}
+        captured_at: {$ref: '#/components/schemas/DateTime'}
+        package: {$ref: '#/components/schemas/FileMetadata'}
+        manifest: {$ref: '#/components/schemas/FileMetadata'}
+        job_id: {$ref: '#/components/schemas/UUID'}
+        created_at: {$ref: '#/components/schemas/DateTime'}
+    DeliveryAccepted:
+      type: object
+      required: [delivery, job]
+      properties: {delivery: {$ref: '#/components/schemas/Delivery'}, job: {$ref: '#/components/schemas/Job'}}
+    DeliveryManifest:
+      type: object
+      required: [schema_version, delivery_id, project_id, format, captured_at, config_digest, task_count, package, files]
+      properties:
+        schema_version: {type: integer, const: 1}
+        delivery_id: {$ref: '#/components/schemas/UUID'}
+        project_id: {$ref: '#/components/schemas/ID'}
+        format: {type: string}
+        captured_at: {$ref: '#/components/schemas/DateTime'}
+        config_digest: {type: string}
+        task_count: {$ref: '#/components/schemas/Count'}
+        package:
+          type: object
+          required: [filename, size_bytes, sha256]
+          properties: {filename: {type: string}, size_bytes: {$ref: '#/components/schemas/Count'}, sha256: {$ref: '#/components/schemas/SHA256'}}
+        files:
+          type: array
+          items:
+            type: object
+            required: [relative_path, content_type, size_bytes, sha256]
+            properties: {relative_path: {type: string}, content_type: {type: string}, size_bytes: {$ref: '#/components/schemas/Count'}, sha256: {$ref: '#/components/schemas/SHA256'}}
+    MemberInput:
+      type: object
+      properties:
+        email: {type: string, format: email}
+        display_name: {type: string}
+        enabled: {type: boolean}
+        role_ids: {type: array, uniqueItems: true, items: {$ref: '#/components/schemas/ID'}}
+    Member:
+      allOf:
+        - {$ref: '#/components/schemas/MemberInput'}
+        - type: object
+          required: [member_id, email, display_name, enabled, role_ids, version]
+          properties: {member_id: {$ref: '#/components/schemas/ID'}, version: {$ref: '#/components/schemas/Version'}}
+    RoleInput:
+      type: object
+      properties: {key: {type: string}, name: {type: string}, description: {type: string}, enabled: {type: boolean}}
+    RolePermissions:
+      type: object
+      required: [permission_codes]
+      properties: {permission_codes: {$ref: '#/components/schemas/Codes'}}
+    Role:
+      allOf:
+        - {$ref: '#/components/schemas/RoleInput'}
+        - {$ref: '#/components/schemas/RolePermissions'}
+        - type: object
+          required: [id, key, name, description, enabled, member_count, system, version]
+          properties:
+            id: {$ref: '#/components/schemas/ID'}
+            member_count: {$ref: '#/components/schemas/Count'}
+            system: {type: boolean}
+            version: {$ref: '#/components/schemas/Version'}
+    MenuType: {type: string, enum: [directory, page, button]}
+    ProjectSummaryPage:
+      allOf: [{$ref: '#/components/schemas/Page'}, {properties: {results: {type: array, items: {$ref: '#/components/schemas/ProjectSummary'}}}}]
+    ModelPage:
+      allOf: [{$ref: '#/components/schemas/Page'}, {properties: {results: {type: array, items: {$ref: '#/components/schemas/Model'}}}}]
+    DeliveryPage:
+      allOf: [{$ref: '#/components/schemas/Page'}, {properties: {results: {type: array, items: {$ref: '#/components/schemas/Delivery'}}}}]
+    JobPage:
+      allOf: [{$ref: '#/components/schemas/Page'}, {properties: {results: {type: array, items: {$ref: '#/components/schemas/Job'}}}}]
+    MemberPage:
+      allOf: [{$ref: '#/components/schemas/Page'}, {properties: {results: {type: array, items: {$ref: '#/components/schemas/Member'}}}}]
+    RolePage:
+      allOf: [{$ref: '#/components/schemas/Page'}, {properties: {results: {type: array, items: {$ref: '#/components/schemas/Role'}}}}]
+    ManagedMenuPage:
+      allOf: [{$ref: '#/components/schemas/Page'}, {properties: {results: {type: array, items: {$ref: '#/components/schemas/ManagedMenu'}}}}]
+paths:
+  /me/access:
+    get:
+      operationId: getAccess
+      tags: [me]
+      x-permissions: [member]
+      description: Effective members without roles receive empty permissions and menu_tree.
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Access'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /me/preferences:
+    get:
+      operationId: getPreferences
+      tags: [me]
+      x-permissions: [member]
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Preferences'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+    patch:
+      operationId: updatePreferences
+      tags: [me]
+      x-permissions: [member]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PreferencesPatch'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Preferences'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /overview:
+    get:
+      operationId: getOverview
+      tags: [overview]
+      x-permissions: [dashboard.view]
+      description: Return authorized aggregates independent of pagination using Task.is_labeled. Only formal annotations, including human-confirmed or explicitly auto-accepted AI annotations, contribute to completion. Return 14 consecutive local dates including zeros.
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Overview'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /projects:
+    get:
+      operationId: listProjects
+      tags: [projects]
+      x-permissions: [projects.view]
+      parameters:
+        - {$ref: '#/components/parameters/Search'}
+        - {name: status, in: query, schema: {$ref: '#/components/schemas/ProjectStatus'}}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/ProjectSize'}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/ProjectSummaryPage'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createProject
+      tags: [projects]
+      x-permissions: [projects.create]
+      description: Create atomically using the native serializer. When enabled, require model and policy permissions, revalidate submitted XML and expected endpoint revision, and reject with PRELABEL_UNAVAILABLE in M1. Import happens afterward in DM.
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CreateProject'}}}}
+      responses:
+        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/Project'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /projects/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
+    get:
+      operationId: getProject
+      tags: [projects]
+      x-permissions: [projects.view]
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Project'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /projects/{id}/workbench/start:
+    parameters:
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
+    post:
+      operationId: startWorkbench
+      tags: [projects]
+      x-permissions: [tasks.view]
+      description: Sets started_at idempotently on actual entry. Navigation uses existing DM/next. An editing lock also requires annotations.create.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/StartWorkbench'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/WorkbenchStarted'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /projects/{id}/purge-preview:
+    parameters:
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
+    post:
+      operationId: previewPurge
+      tags: [projects]
+      x-permissions: [projects.purge]
+      description: Issue a short-lived token bound to organization, user, project, kind and version.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PurgeKind'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/PurgePreview'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /projects/{id}/purges:
+    parameters:
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
+    post:
+      operationId: submitPurge
+      tags: [projects]
+      x-permissions: [projects.purge]
+      description: Verify token, version and project name. Consume the token on acceptance.
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+        - {$ref: '#/components/parameters/Version'}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PurgeSubmit'}}}}
+      responses:
+        '202': {description: Accepted, content: {application/json: {schema: {$ref: '#/components/schemas/Job'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /models:
+    get:
+      operationId: listModels
+      tags: [models]
+      x-permissions: [models.view]
+      parameters:
+        - {$ref: '#/components/parameters/Search'}
+        - {name: adapter, in: query, schema: {$ref: '#/components/schemas/Adapter'}}
+        - {name: status, in: query, schema: {$ref: '#/components/schemas/ModelStatus'}}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Size'}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/ModelPage'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createModel
+      tags: [models]
+      x-permissions: [models.manage]
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ModelCreate'}}}}
+      responses:
+        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/Model'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /models/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
+    get:
+      operationId: getModel
+      tags: [models]
+      x-permissions: [models.view]
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Model'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+    patch:
+      operationId: updateModel
+      tags: [models]
+      x-permissions: [models.manage]
+      parameters:
+        - {$ref: '#/components/parameters/Version'}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ModelPatch'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Model'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: deleteModel
+      tags: [models]
+      x-permissions: [models.manage]
+      description: Bound models return MODEL_BOUND. Disabling blocks new runs and preserves history.
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+        - {$ref: '#/components/parameters/Version'}
+      responses:
+        '204': {description: Removed}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /models/{id}/checks:
+    parameters:
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
+    post:
+      operationId: startModelCheck
+      tags: [models]
+      x-permissions: [models.manage]
+      description: Queue against the current endpoint revision. Health checks are outside business Jobs.
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      responses:
+        '202': {description: Accepted, content: {application/json: {schema: {$ref: '#/components/schemas/CheckAccepted'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /models/{id}/checks/{check_id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
+      - {name: check_id, in: path, required: true, schema: {$ref: '#/components/schemas/UUID'}}
+    get:
+      operationId: getModelCheck
+      tags: [models]
+      x-permissions: [models.manage]
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/CheckReport'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /models/{id}/compatibility:
+    parameters:
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
+    post:
+      operationId: checkCompatibility
+      tags: [models]
+      x-permissions: [models.view]
+      description: Require projects.view and visibility for project_id. Compare modality, controls, targets, labels and modes.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CompatibilityRequest'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Compatibility'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /projects/{id}/model-binding:
+    parameters:
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
+    get:
+      operationId: getModelBinding
+      tags: [projects]
+      x-permissions: [projects.view, models.view]
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/BindingValue'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+    put:
+      operationId: updateModelBinding
+      tags: [projects]
+      x-permissions: [projects.change, models.view, models.bind]
+      description: Null model_id unbinds. Revalidate XML, same-tenant model, capability, health and endpoint revision.
+      parameters:
+        - {$ref: '#/components/parameters/Version'}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/BindingWrite'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/BindingValue'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /projects/{id}/prelabel-policy:
+    parameters:
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
+    get:
+      operationId: getPrelabelPolicy
+      tags: [projects]
+      x-permissions: [projects.view]
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Policy'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+    put:
+      operationId: updatePrelabelPolicy
+      tags: [projects]
+      x-permissions: [projects.change, prelabel.manage]
+      description: Automatic acceptance also requires prelabel.auto_accept. Disable stops new runs and converges accepted work at checkpoints.
+      parameters:
+        - {$ref: '#/components/parameters/Version'}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PolicyWrite'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Policy'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /projects/{id}/prelabels/preview:
+    parameters:
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
+    post:
+      operationId: previewPrelabels
+      tags: [projects]
+      x-permissions: [tasks.view, prelabel.run]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PrelabelSelection'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/PrelabelPreview'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /projects/{id}/prelabels:
+    parameters:
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
+    post:
+      operationId: createPrelabels
+      tags: [projects]
+      x-permissions: [tasks.view, prelabel.run]
+      description: Recompute and freeze eligible IDs. Reject invalid or cross-project selections. Overwrite only affects the current compatible model prediction.
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PrelabelSubmit'}}}}
+      responses:
+        '202': {description: Accepted, content: {application/json: {schema: {$ref: '#/components/schemas/Job'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /projects/{id}/tasks/{task_id}/prelabels:
+    parameters:
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
+      - {name: task_id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
+    post:
+      operationId: createTaskPrelabel
+      tags: [projects]
+      x-permissions: [tasks.view, prelabel.run]
+      description: Coalesce requests for the same in-flight input revision.
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TaskPrelabel'}}}}
+      responses:
+        '202': {description: Accepted, content: {application/json: {schema: {$ref: '#/components/schemas/Job'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /projects/{id}/delivery-formats:
+    parameters:
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
+    get:
+      operationId: listDeliveryFormats
+      tags: [projects]
+      x-permissions: [projects.view, deliveries.create]
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/DeliveryFormats'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /deliveries:
+    get:
+      operationId: listDeliveries
+      tags: [deliveries]
+      x-permissions: [deliveries.view]
+      parameters:
+        - {$ref: '#/components/parameters/Search'}
+        - {name: project_id, in: query, schema: {$ref: '#/components/schemas/ID'}}
+        - {name: format, in: query, schema: {type: string}}
+        - {name: status, in: query, schema: {$ref: '#/components/schemas/JobState'}}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Size'}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/DeliveryPage'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createDelivery
+      tags: [deliveries]
+      x-permissions: [projects.view, deliveries.create]
+      description: Freeze eligible task IDs for one project. Export valid formal annotations, including human-confirmed or explicitly auto-accepted AI annotations. Pure predictions are excluded. Validate the format and media mode.
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DeliveryCreate'}}}}
+      responses:
+        '202': {description: Accepted, content: {application/json: {schema: {$ref: '#/components/schemas/DeliveryAccepted'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /deliveries/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/UUID'}}
+    get:
+      operationId: getDelivery
+      tags: [deliveries]
+      x-permissions: [deliveries.view]
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Delivery'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: deleteDelivery
+      tags: [deliveries]
+      x-permissions: [deliveries.manage]
+      description: Terminal deliveries only. Logically withdraw before asynchronous artifact collection.
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      responses:
+        '204': {description: Removed}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /deliveries/{id}/files/{kind}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/UUID'}}
+      - {name: kind, in: path, required: true, schema: {$ref: '#/components/schemas/FileKind'}}
+    get:
+      operationId: downloadDelivery
+      tags: [deliveries]
+      x-permissions: [deliveries.download]
+      description: Authorize every request and stream current published files via same-origin private proxy.
+      responses:
+        '200':
+          description: Download the package or UTF-8 manifest as an attachment.
+          headers: {Content-Disposition: {schema: {type: string}}}
+          content:
+            application/octet-stream: {schema: {type: string, format: binary}}
+            application/json: {schema: {$ref: '#/components/schemas/DeliveryManifest'}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /jobs:
+    get:
+      operationId: listJobs
+      tags: [jobs]
+      x-permissions: [jobs.view]
+      description: Defaults to prelabel and delivery. Maintenance requires projects.purge. Hide jobs dismissed by the current user.
+      parameters:
+        - {name: kind, in: query, schema: {$ref: '#/components/schemas/JobKind'}}
+        - {name: state, in: query, schema: {type: array, items: {$ref: '#/components/schemas/JobState'}}}
+        - {name: project_id, in: query, schema: {$ref: '#/components/schemas/ID'}}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Size'}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/JobPage'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /jobs/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/UUID'}}
+    get:
+      operationId: getJob
+      tags: [jobs]
+      x-permissions: [jobs.view]
+      description: Require matching domain and object visibility. Maintenance requires projects.purge.
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Job'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /jobs/{id}/actions:
+    parameters:
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/UUID'}}
+    post:
+      operationId: actOnJob
+      tags: [jobs]
+      x-permissions: [jobs.view]
+      description: Apply domain permission and allowed_actions. Require Idempotency-Key for retry. A retry returns 202. Dismiss only affects the acting user.
+      parameters:
+        - {$ref: '#/components/parameters/Version'}
+        - {name: Idempotency-Key, in: header, description: Required for retry., schema: {type: string, minLength: 1}}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/JobAction'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Job'}}}}
+        '202': {description: Accepted, content: {application/json: {schema: {$ref: '#/components/schemas/Job'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /jobs/dismiss-terminal:
+    post:
+      operationId: dismissTerminalJobs
+      tags: [jobs]
+      x-permissions: [jobs.view]
+      description: Hide visible business terminal entries for the current user. Preserve audit and files.
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/DismissResult'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /system/users:
+    get:
+      operationId: listMembers
+      tags: [system]
+      x-permissions: [system.users.manage]
+      parameters:
+        - {$ref: '#/components/parameters/Search'}
+        - {name: enabled, in: query, schema: {type: boolean}}
+        - {name: role_id, in: query, schema: {$ref: '#/components/schemas/ID'}}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Size'}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/MemberPage'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createMember
+      tags: [system]
+      x-permissions: [system.users.manage]
+      description: Use the native invitation or account flow. Return no passwords.
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody: {required: true, content: {application/json: {schema: {allOf: [{$ref: '#/components/schemas/MemberInput'}, {required: [email]}]}}}}
+      responses:
+        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/Member'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /system/users/{member_id}:
+    parameters:
+      - {name: member_id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
+    get:
+      operationId: getMember
+      tags: [system]
+      x-permissions: [system.users.manage]
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Member'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+    patch:
+      operationId: updateMember
+      tags: [system]
+      x-permissions: [system.users.manage]
+      description: Changing role assignments also requires system.roles.manage. Preserve the last effective administrator.
+      parameters:
+        - {$ref: '#/components/parameters/Version'}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/MemberInput'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Member'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: revokeMember
+      tags: [system]
+      x-permissions: [system.users.manage]
+      description: Revoke membership and preserve the underlying User. Protect the last effective administrator.
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+        - {$ref: '#/components/parameters/Version'}
+      responses:
+        '204': {description: Removed}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /system/roles:
+    get:
+      operationId: listRoles
+      tags: [system]
+      x-permissions: [system.roles.manage]
+      parameters:
+        - {$ref: '#/components/parameters/Search'}
+        - {name: enabled, in: query, schema: {type: boolean}}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Size'}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/RolePage'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createRole
+      tags: [system]
+      x-permissions: [system.roles.manage]
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody: {required: true, content: {application/json: {schema: {allOf: [{$ref: '#/components/schemas/RoleInput'}, {required: [key,name]}]}}}}
+      responses:
+        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/Role'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /system/roles/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
+    get:
+      operationId: getRole
+      tags: [system]
+      x-permissions: [system.roles.manage]
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Role'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+    patch:
+      operationId: updateRole
+      tags: [system]
+      x-permissions: [system.roles.manage]
+      parameters:
+        - {$ref: '#/components/parameters/Version'}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RoleInput'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Role'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: deleteRole
+      tags: [system]
+      x-permissions: [system.roles.manage]
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+        - {$ref: '#/components/parameters/Version'}
+      responses:
+        '204': {description: Removed}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /system/roles/{id}/permissions:
+    parameters:
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
+    put:
+      operationId: replaceRolePermissions
+      tags: [system]
+      x-permissions: [system.roles.manage]
+      description: Accept only whitelisted permission codes independent of menu visibility.
+      parameters:
+        - {$ref: '#/components/parameters/Version'}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RolePermissions'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Role'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /system/menus:
+    get:
+      operationId: listMenus
+      tags: [system]
+      x-permissions: [system.menus.manage]
+      parameters:
+        - {$ref: '#/components/parameters/Search'}
+        - {name: type, in: query, schema: {$ref: '#/components/schemas/MenuType'}}
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Size'}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/ManagedMenuPage'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createMenu
+      tags: [system]
+      x-permissions: [system.menus.manage]
+      description: Validate static route and code, unique key, and same-organization parent.
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody: {required: true, content: {application/json: {schema: {allOf: [{$ref: '#/components/schemas/MenuInput'}, {required: [type,key,parent_id,title_zh,title_en,route_key,permission,order]}]}}}}
+      responses:
+        '201': {description: Created, content: {application/json: {schema: {$ref: '#/components/schemas/ManagedMenu'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /system/menus/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
+    patch:
+      operationId: updateMenu
+      tags: [system]
+      x-permissions: [system.menus.manage]
+      description: Apply creation validation and reject cycles. For a built-in node, setting enabled to false returns 409 SYSTEM_MENU_PROTECTED. The server sets system.
+      parameters:
+        - {$ref: '#/components/parameters/Version'}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/MenuInput'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/ManagedMenu'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: deleteMenu
+      tags: [system]
+      x-permissions: [system.menus.manage]
+      description: Built-in nodes return 409 SYSTEM_MENU_PROTECTED. Other nonempty parent nodes return 409 MENU_NOT_EMPTY.
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+        - {$ref: '#/components/parameters/Version'}
+      responses:
+        '204': {description: Removed}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}

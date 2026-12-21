@@ -1,0 +1,140 @@
+/*
+ * 迈智数品牌视觉：把语义主色从 grape 换成 blueberry 蓝，并定义壳层专用变量。
+ *
+ * 只改语义 token，不动具体色板（--color-grape-* / --color-blueberry-* 保持原值），
+ * 因此深浅两套主题、DM、编辑器与弹层会一起跟随；本文件必须在 tokens 之后加载（见 main.tsx）。
+ */
+
+:root {
+  /* 品牌主色（浅色） */
+  --color-primary-surface: var(--color-blueberry-500);
+  --color-primary-surface-raw: 50 135 226;
+  --color-primary-surface-hover: var(--color-blueberry-600);
+  --color-primary-surface-hover-raw: 43 120 202;
+  --color-primary-surface-active: var(--color-blueberry-700);
+  --color-primary-surface-active-raw: 43 105 171;
+  --color-primary-surface-content: var(--color-blueberry-000);
+  --color-primary-surface-content-raw: 240 247 254;
+  --color-primary-surface-content-subtle: var(--color-blueberry-100);
+  --color-primary-surface-content-subtle-raw: 212 231 251;
+  --color-primary-surface-icon: var(--color-blueberry-100);
+  --color-primary-surface-icon-raw: 212 231 251;
+
+  --color-primary-content: var(--color-blueberry-600);
+  --color-primary-content-raw: 43 120 202;
+  --color-primary-content-hover: var(--color-blueberry-500);
+  --color-primary-content-hover-raw: 50 135 226;
+  --color-primary-content-subtle: var(--color-blueberry-500);
+  --color-primary-content-subtle-raw: 50 135 226;
+  --color-primary-icon: var(--color-blueberry-500);
+  --color-primary-icon-raw: 50 135 226;
+
+  --color-primary-background: var(--color-blueberry-000);
+  --color-primary-background-raw: 240 247 254;
+  --color-primary-emphasis: var(--color-blueberry-100);
+  --color-primary-emphasis-raw: 212 231 251;
+  --color-primary-emphasis-subtle: var(--color-blueberry-000);
+  --color-primary-emphasis-subtle-raw: 240 247 254;
+
+  --color-primary-border: var(--color-blueberry-600);
+  --color-primary-border-raw: 43 120 202;
+  --color-primary-border-subtle: var(--color-blueberry-500);
+  --color-primary-border-subtle-raw: 50 135 226;
+  --color-primary-border-subtler: var(--color-blueberry-300);
+  --color-primary-border-subtler-raw: 153 197 245;
+  --color-primary-border-subtlest: var(--color-blueberry-200);
+  --color-primary-border-subtlest-raw: 182 214 248;
+  --color-primary-border-bold: var(--color-blueberry-700);
+  --color-primary-border-bold-raw: 43 105 171;
+
+  --color-primary-focus-outline: var(--color-blueberry-100);
+  --color-primary-focus-outline-raw: 212 231 251;
+  --color-primary-shadow: var(--color-blueberry-900);
+  --color-primary-shadow-raw: 28 60 95;
+
+  /* 旧组件（编辑器、DM、弹层）仍在读的 legacy 强调色 */
+  --accent_color-raw: 50 135 226;
+  --accent_color: rgb(var(--accent_color-raw));
+  --grape_400: var(--color-blueberry-400);
+  --grape_500: var(--color-blueberry-500);
+  --grape_500-raw: 50 135 226;
+  --grape_600: var(--color-blueberry-600);
+  --primary_link: var(--color-blueberry-600);
+
+  /* 壳层 */
+  --mzs-sidebar-width: 240px;
+  --mzs-sidebar-collapsed-width: 64px;
+  --mzs-topbar-height: 56px;
+  --mzs-brand: var(--color-blueberry-500);
+  --mzs-brand-ink: #ffffff;
+  --mzs-page-bg: #f5f7fa;
+  --mzs-sidebar-bg: #ffffff;
+  --mzs-topbar-bg: #ffffff;
+  --mzs-divider: var(--color-neutral-border-subtler);
+  --mzs-nav-active-bg: var(--color-blueberry-000);
+  --mzs-nav-active-fg: var(--color-blueberry-600);
+  --mzs-nav-hover-bg: var(--color-neutral-surface-hover);
+  --mzs-table-head-bg: #f7f9fc;
+}
+
+[data-color-scheme="dark"] {
+  --color-primary-surface: var(--color-blueberry-500);
+  --color-primary-surface-raw: 50 135 226;
+  --color-primary-surface-hover: var(--color-blueberry-400);
+  --color-primary-surface-hover-raw: 83 158 238;
+  --color-primary-surface-active: var(--color-blueberry-600);
+  --color-primary-surface-active-raw: 43 120 202;
+  --color-primary-surface-content: var(--color-blueberry-000);
+  --color-primary-surface-content-raw: 240 247 254;
+  --color-primary-surface-content-subtle: var(--color-blueberry-300);
+  --color-primary-surface-content-subtle-raw: 153 197 245;
+  --color-primary-surface-icon: var(--color-blueberry-100);
+  --color-primary-surface-icon-raw: 212 231 251;
+
+  --color-primary-content: var(--color-blueberry-400);
+  --color-primary-content-raw: 83 158 238;
+  --color-primary-content-hover: var(--color-blueberry-300);
+  --color-primary-content-hover-raw: 153 197 245;
+  --color-primary-content-subtle: var(--color-blueberry-500);
+  --color-primary-content-subtle-raw: 50 135 226;
+  --color-primary-icon: var(--color-blueberry-400);
+  --color-primary-icon-raw: 83 158 238;
+
+  --color-primary-background: var(--color-blueberry-950);
+  --color-primary-background-raw: 11 24 38;
+  --color-primary-emphasis: var(--color-blueberry-800);
+  --color-primary-emphasis-raw: 37 80 126;
+  --color-primary-emphasis-subtle: var(--color-blueberry-900);
+  --color-primary-emphasis-subtle-raw: 28 60 95;
+
+  --color-primary-border: var(--color-blueberry-600);
+  --color-primary-border-raw: 43 120 202;
+  --color-primary-border-subtle: var(--color-blueberry-700);
+  --color-primary-border-subtle-raw: 43 105 171;
+  --color-primary-border-subtler: var(--color-blueberry-800);
+  --color-primary-border-subtler-raw: 37 80 126;
+  --color-primary-border-subtlest: var(--color-blueberry-900);
+  --color-primary-border-subtlest-raw: 28 60 95;
+  --color-primary-border-bold: var(--color-blueberry-400);
+  --color-primary-border-bold-raw: 83 158 238;
+
+  --color-primary-focus-outline: var(--color-blueberry-700);
+  --color-primary-focus-outline-raw: 43 105 171;
+  --color-primary-shadow: var(--color-blueberry-950);
+  --color-primary-shadow-raw: 11 24 38;
+
+  --mzs-page-bg: var(--color-neutral-background);
+  --mzs-sidebar-bg: var(--color-neutral-surface);
+  --mzs-topbar-bg: var(--color-neutral-surface);
+  --mzs-divider: var(--color-neutral-border);
+  --mzs-nav-active-bg: var(--color-primary-background);
+  --mzs-nav-active-fg: var(--color-primary-content);
+  --mzs-nav-hover-bg: var(--color-neutral-surface-hover);
+  --mzs-table-head-bg: var(--color-neutral-surface-inset);
+}
+
+body {
+  /* 既有页面用 calc(100vh - var(--header-height)) 计算高度，跟随新顶栏高度。
+     只覆盖 body：DM 的 QuickView 从 documentElement 读该变量，保持原有行为不变。 */
+  --header-height: var(--mzs-topbar-height);
+}

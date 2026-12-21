@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+if [[ $# != 2 ]]; then
+    echo 'Usage: scripts/mzs/ops {config|preflight|deploy|migrate|rollback} <compose-env-file>' >&2
+    exit 2
+fi
+action=$1
+env_file=$2
+if [[ ! -r "$env_file" ]]; then
+    echo "Cannot read Compose environment file: $env_file" >&2
+    exit 2
+fi
+compose=(docker compose --env-file "$env_file" -f "$root/deploy/mzs/compose.yml" --profile ops --profile mzs-jobs)
+
+case "$action" in
+    config)
+        "${compose[@]}" config --format json | python3 "$root/scripts/mzs/check-config.py"
+        ;;
+    preflight)
+        "${compose[@]}" config --format json | python3 "$root/scripts/mzs/check-config.py" --files
+        ;;
+    deploy|migrate|rollback)
+        "$root/scripts/mzs/ops" preflight "$env_file"
+        case "$action" in
+            deploy)
+                printf '%s\n' 'Deploy plan: check offline image inventory, start db and redis and verify health, run the one-shot migration, then start app, native worker and proxy. Verify migration jobs and schema drift, then check an HTTPS route and a built frontend asset before opening traffic.'
+                ;;
+            migrate)
+                printf '%s\n' 'Migration plan: record the verified backup and compatibility window, appoint one operator, then use the ops profile migrate service. Check the migration record and app readiness before opening traffic.'
+                ;;
+            rollback)
+                printf '%s\n' 'Rollback plan: stop accepting new work and drain consumers. Verify the prior app digest and equivalent authorization, maintenance and purge protections before switching. Preserve the schema and files. If verification fails, isolate protected routes, downloads and consumers until recovery.'
+                ;;
+        esac
+        printf '%s\n' 'Plan only. No containers, data or traffic were changed.'
+        ;;
+    *)
+        echo "Unknown action: $action" >&2
+        exit 2
+        ;;
+esac

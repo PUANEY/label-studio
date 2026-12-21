@@ -1,0 +1,180 @@
+as_of: '2026-06-14T12:00:00Z'
+organization_id: 1
+actors:
+  admin: {user_id: 1, display_name: Admin}
+  manager: {user_id: 2, display_name: Manager}
+  annotator: {user_id: 3, display_name: Annotator}
+  no_role: {user_id: 4, display_name: No Role}
+preferences: {theme: system, locale: zh-CN}
+members:
+  - {member_id: 21, email: admin@example.test, display_name: Admin, enabled: true, role_ids: [1], version: 1}
+  - {member_id: 22, email: manager@example.test, display_name: Manager, enabled: true, role_ids: [2], version: 1}
+  - {member_id: 23, email: annotator@example.test, display_name: Annotator, enabled: true, role_ids: [3], version: 1}
+  - {member_id: 24, email: unassigned@example.test, display_name: Unassigned, enabled: true, role_ids: [], version: 1}
+  - {member_id: 25, email: inactive@example.test, display_name: Inactive, enabled: false, role_ids: [3], version: 2}
+menu:
+  - {id: 1, type: page, key: home, parent_id: null, title_zh: 首页, title_en: Home, route_key: home, permission: dashboard.view, order: 1}
+  - {id: 2, type: page, key: projects, parent_id: null, title_zh: 项目, title_en: Projects, route_key: projects, permission: projects.view, order: 2}
+  - {id: 3, type: page, key: models, parent_id: null, title_zh: 模型仓库, title_en: Models, route_key: models, permission: models.view, order: 3}
+  - {id: 4, type: page, key: deliveries, parent_id: null, title_zh: 交付中心, title_en: Deliveries, route_key: deliveries, permission: deliveries.view, order: 4}
+  - {id: 5, type: directory, key: system, parent_id: null, title_zh: 系统管理, title_en: System, route_key: null, permission: null, order: 5}
+  - {id: 6, type: page, key: system_users, parent_id: 5, title_zh: 用户, title_en: Users, route_key: system_users, permission: system.users.manage, order: 1}
+  - {id: 7, type: page, key: system_roles, parent_id: 5, title_zh: 角色, title_en: Roles, route_key: system_roles, permission: system.roles.manage, order: 2}
+  - {id: 8, type: page, key: system_menus, parent_id: 5, title_zh: 菜单, title_en: Menus, route_key: system_menus, permission: system.menus.manage, order: 3}
+  - {id: 9, type: button, key: projects_create, parent_id: 2, title_zh: 新建, title_en: Create, route_key: null, permission: projects.create, order: 1}
+  - {id: 10, type: button, key: models_manage, parent_id: 3, title_zh: 接入模型, title_en: Register model, route_key: null, permission: models.manage, order: 1}
+  - {id: 11, type: button, key: deliveries_create, parent_id: 4, title_zh: 创建交付, title_en: Create delivery, route_key: null, permission: deliveries.create, order: 1}
+projects:
+  - organization_id: 1
+    started: true
+    summary: &vision {id: 101, title: Vision QA, description: Image boxes, color: '#3355aa', creator: &creator {id: 2, display_name: Manager}, created_at: '2026-06-04T08:00:00Z', total: 7, finished: 0, status: in_progress, version: 4}
+    binding: {model_id: 11, config_digest: fixture-xml-v1, endpoint_revision: 2, model_version: demo-1}
+    policy: {enabled: true, trigger: manual, display_threshold: 0.35, auto_accept: false, accept_threshold: 0.9, version: 2}
+  - organization_id: 1
+    started: true
+    summary: {id: 102, title: Audio QA, description: Transcription, color: '#555577', creator: *creator, created_at: '2026-06-10T08:00:00Z', total: 2, finished: 2, status: completed, version: 1}
+    binding: null
+    policy: &disabled {enabled: false, trigger: manual, display_threshold: 0.35, auto_accept: false, accept_threshold: 0.9, version: 1}
+  - organization_id: 1
+    started: false
+    summary: {id: 103, title: Empty QA, description: Template only, color: null, creator: *creator, created_at: '2026-06-14T08:00:00Z', total: 0, finished: 0, status: pending, version: 1}
+    binding: null
+    policy: *disabled
+  - organization_id: 2
+    started: true
+    summary: {id: 201, title: Other tenant, description: Must stay hidden, color: null, creator: {id: 9, display_name: Other}, created_at: '2026-06-14T08:00:00Z', total: 1, finished: 1, status: completed, version: 1}
+    binding: null
+    policy: *disabled
+# Each task row is [id, project, created_date, is_labeled, has_displayable_prediction].
+tasks:
+  - [1001, 101, '2026-06-04', false, false]
+  - [1002, 101, '2026-06-04', false, true]
+  - [1003, 101, '2026-06-05', false, false]
+  - [1004, 101, '2026-06-05', false, false]
+  - [1005, 101, '2026-06-08', false, false]
+  - [1006, 101, '2026-06-08', false, false]
+  - [1007, 101, '2026-06-14', false, false]
+  - [2001, 102, '2026-06-10', true, false]
+  - [2002, 102, '2026-06-14', true, false]
+  - [9001, 201, '2026-06-14', true, false]
+assignments:
+  admin: {project: [101, 102, 103], task: [1001, 1002, 1003, 1004, 1005, 1006, 1007, 2001, 2002]}
+  manager: {project: [101, 102], task: [1001, 1002, 2001]}
+  annotator: {project: [101], task: [1001]}
+  no_role: {project: [], task: []}
+models:
+  - {id: 11, name: CPU box detector, endpoint: 'https://fixture.invalid', adapter: native_v1, model_key: demo-box, model_version: demo-1, runtime: {provider: onnxruntime, device: cpu, arch: arm64}, capabilities: &vision_cap {modalities: [image], control_types: [RectangleLabels], modes: [batch, interactive]}, health: healthy, checked_at: '2026-06-14T11:55:00Z', latency_ms: 18, bound_project_count: 1, enabled: true, version: 2}
+  - {id: 12, name: Stale classifier, endpoint: 'https://classifier.fixture.invalid', adapter: ls_ml, model_key: demo-classifier, model_version: demo-3, runtime: null, capabilities: {modalities: [image], control_types: [Choices], modes: [batch]}, health: stale, checked_at: '2026-06-12T11:55:00Z', latency_ms: null, bound_project_count: 0, enabled: false, version: 3}
+formats:
+  101:
+    - {key: JSON, includes_media: false, enabled: true}
+    - {key: CSV, includes_media: false, enabled: true}
+    - {key: YOLO, includes_media: false, enabled: true}
+    - {key: YOLO_WITH_IMAGES, includes_media: true, enabled: true}
+    - {key: ASR_MANIFEST, includes_media: false, enabled: false, reason: Incompatible XML}
+  102:
+    - {key: JSON, includes_media: false, enabled: true}
+    - {key: ASR_MANIFEST, includes_media: true, enabled: true}
+jobs:
+  - {id: '00000000-0000-4000-8000-000000000011', number: PL-011, kind: prelabel, project_id: 101, title: Broker recovery, state: queued, progress: {total: 2, processed: 0, succeeded: 0, failed: 0, skipped: 0, phase: inference}, created_at: &now '2026-06-14T12:00:00Z', updated_at: *now, version: 2, allowed_actions: [pause, cancel]}
+  - {id: '00000000-0000-4000-8000-000000000012', number: PL-012, kind: prelabel, project_id: 101, title: Partial result, state: partial_failed, progress: {total: 2, processed: 2, succeeded: 1, failed: 1, skipped: 0, phase: inference}, created_at: *now, updated_at: *now, version: 3, allowed_actions: [retry, dismiss], error_code: UPSTREAM_TEMPORARY, result_ref: {type: task, id: 1001}}
+  - {id: '00000000-0000-4000-8000-000000000013', number: PL-013, kind: prelabel, project_id: 101, title: Paused review, state: paused, progress: {total: 2, processed: 1, succeeded: 1, failed: 0, skipped: 0, phase: inference}, created_at: *now, updated_at: *now, version: 3, allowed_actions: [resume, cancel]}
+  - {id: '00000000-0000-4000-8000-000000000021', number: DL-021, kind: delivery, project_id: 102, title: Audio snapshot, state: succeeded, snapshot_status: available, progress: {total: 2, processed: 2, succeeded: 2, failed: 0, skipped: 0, phase: publish}, created_at: *now, updated_at: *now, version: 4, allowed_actions: [dismiss], result_ref: {type: delivery, id: '00000000-0000-4000-8000-000000000121'}}
+  - {id: '00000000-0000-4000-8000-000000000022', number: DL-022, kind: delivery, project_id: 102, title: Expired snapshot, state: failed, snapshot_status: expired, progress: {total: 2, processed: 0, succeeded: 0, failed: 0, skipped: 0, phase: snapshot}, created_at: *now, updated_at: *now, version: 4, allowed_actions: [dismiss], error_code: SNAPSHOT_EXPIRED}
+  - {id: '00000000-0000-4000-8000-000000000031', number: MT-031, kind: maintenance, project_id: 101, title: Purge predictions, state: running, progress: {total: 7, processed: 1, succeeded: 1, failed: 0, skipped: 0, phase: purge}, created_at: *now, updated_at: *now, version: 4, allowed_actions: []}
+job_tasks:
+  PL-011: [1001, 1002]
+  PL-012: [1001, 1002]
+  PL-013: [1003, 1004]
+  DL-021: [2001, 2002]
+  DL-022: [2001, 2002]
+  MT-031: [1001, 1002, 1003, 1004, 1005, 1006, 1007]
+deliveries:
+  - {id: '00000000-0000-4000-8000-000000000121', number: DL-021, name: Audio snapshot, project_id: 102, format: JSON, task_count: 2, status: succeeded, snapshot_status: available, captured_at: *now, job_id: '00000000-0000-4000-8000-000000000021', created_at: *now}
+  - {id: '00000000-0000-4000-8000-000000000122', number: DL-022, name: Expired snapshot, project_id: 102, format: ASR_MANIFEST, task_count: 2, status: failed, snapshot_status: expired, captured_at: *now, job_id: '00000000-0000-4000-8000-000000000022', created_at: *now}
+examples:
+  list_members: {operation: listMembers, status: 200, route: /system/users}
+  list_roles: {operation: listRoles, status: 200, route: /system/roles}
+  create_member:
+    operation: createMember
+    status: 201
+    body: {member_id: 26, email: new@example.test, display_name: New Annotator, enabled: true, role_ids: [3], version: 1}
+  update_member:
+    operation: updateMember
+    status: 200
+    body: {member_id: 23, email: annotator@example.test, display_name: Annotator, enabled: false, role_ids: [3], version: 2}
+  revoke_member: {operation: revokeMember, status: 204, body: null}
+  create_role:
+    operation: createRole
+    status: 201
+    body: {id: 5, key: qc_reader, name: 质检查看员, description: '', enabled: true, member_count: 0, system: false, permission_codes: [], version: 1}
+  update_role:
+    operation: updateRole
+    status: 200
+    body: {id: 4, key: review_reader, name: 复核查看员, description: '', enabled: true, member_count: 0, system: false, permission_codes: [projects.view], version: 2}
+  delete_role: {operation: deleteRole, status: 204, body: null}
+  replace_role_permissions:
+    operation: replaceRolePermissions
+    status: 200
+    body: {id: 4, key: review_reader, name: 复核查看员, description: '', enabled: false, member_count: 0, system: false, permission_codes: [projects.view, tasks.view], version: 2}
+  update_system_menu_protected:
+    operation: updateMenu
+    status: 409
+    body: {error: {code: SYSTEM_MENU_PROTECTED, message: Built-in menus cannot be disabled., request_id: fixture-menu-disable}}
+  delete_system_menu_protected:
+    operation: deleteMenu
+    status: 409
+    body: {error: {code: SYSTEM_MENU_PROTECTED, message: Built-in menus cannot be deleted., request_id: fixture-menu-delete}}
+  project_created:
+    operation: createProject
+    status: 201
+    body:
+      project: {id: 104, title: New image project, description: '', color: null, creator: *creator, created_at: *now, total: 0, finished: 0, status: pending, version: 1}
+      model_binding: null
+      prelabel_policy: *disabled
+  delivery_accepted:
+    operation: createDelivery
+    status: 202
+    body:
+      delivery: {id: '00000000-0000-4000-8000-000000000123', number: DL-023, name: New audio snapshot, project_id: 102, format: JSON, task_count: 2, status: queued, snapshot_status: not_captured, job_id: '00000000-0000-4000-8000-000000000023', created_at: *now}
+      job: {id: '00000000-0000-4000-8000-000000000023', number: DL-023, kind: delivery, project_id: 102, title: New audio snapshot, state: queued, snapshot_status: not_captured, progress: {total: 2, processed: 0, succeeded: 0, failed: 0, skipped: 0, phase: snapshot}, created_at: *now, updated_at: *now, version: 1, allowed_actions: [cancel]}
+  compatibility_ok:
+    operation: checkCompatibility
+    status: 200
+    body: {compatible: true, capabilities: *vision_cap, issues: [], config_revision: fixture-xml-v1, endpoint_revision: 2, model_version: demo-1, proposed_label_map: {car: 汽车}}
+  model_revision_changed:
+    operation: createProject
+    status: 409
+    body: {error: {code: MODEL_REVISION_CHANGED, message: Recheck model compatibility., request_id: fixture-revision}}
+  m1_enable_rejected:
+    operation: createProject
+    status: 409
+    body: {error: {code: PRELABEL_UNAVAILABLE, message: Early phase supports disabled only., request_id: fixture-m1}}
+  check_accepted:
+    operation: startModelCheck
+    status: 202
+    body: {check_id: '00000000-0000-4000-8000-000000000411'}
+  check_complete:
+    operation: getModelCheck
+    status: 200
+    body: {check_id: '00000000-0000-4000-8000-000000000411', status: succeeded, endpoint_revision: 2, message: CPU fixture reachable.}
+  preview_default:
+    operation: previewPrelabels
+    status: 200
+    body: {total: 7, unlabeled: 7, unlabeled_without_prediction: 6, selected: 0, eligible: 6, policy_version: 2, model_version: demo-1}
+  prelabel_accepted:
+    operation: createPrelabels
+    status: 202
+    job: PL-011
+  overview_empty:
+    operation: getOverview
+    status: 200
+    empty_overview: true
+  job_paused:
+    operation: actOnJob
+    status: 200
+    body: {id: '00000000-0000-4000-8000-000000000011', number: PL-011, kind: prelabel, project_id: 101, title: Broker recovery, state: paused, progress: {total: 2, processed: 0, succeeded: 0, failed: 0, skipped: 0, phase: inference}, created_at: *now, updated_at: *now, version: 3, allowed_actions: [resume, cancel]}
+  delivery_retry_expired:
+    operation: actOnJob
+    status: 409
+    body: {error: {code: SNAPSHOT_EXPIRED, message: Create a new delivery., request_id: fixture-expired}}

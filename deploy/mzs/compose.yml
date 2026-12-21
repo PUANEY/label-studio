@@ -1,0 +1,150 @@
+name: mzs
+
+x-label-studio: &label-studio
+  image: ${MZS_APP_IMAGE:?Set the reviewed app image digest}
+  pull_policy: never
+  entrypoint: ["/bin/sh", "/opt/mzs/app-entrypoint.sh"]
+  environment:
+    DJANGO_SETTINGS_MODULE: mzs_settings
+    PYTHONPATH: /opt/mzs:/label-studio/label_studio
+    DJANGO_DB: postgresql
+    POSTGRE_HOST: db
+    POSTGRE_NAME: labelstudio
+    POSTGRE_USER: labelstudio
+    LABEL_STUDIO_HOST: ${MZS_PUBLIC_ORIGIN:?Set the HTTPS origin}
+    LABEL_STUDIO_ALLOWED_HOSTS: localhost,${MZS_PUBLIC_HOST:?Set the proxy host name}
+    CSRF_TRUSTED_ORIGINS: ${MZS_PUBLIC_ORIGIN:?Set the HTTPS origin}
+    SECURE_PROXY_SSL_HEADER: HTTP_X_FORWARDED_PROTO,https
+    LABEL_STUDIO_LOCAL_FILES_SERVING_ENABLED: "false"
+    LABEL_STUDIO_DISABLE_SIGNUP_WITHOUT_LINK: "true"
+    SKIP_DB_MIGRATIONS: "true"
+    MZS_PRIVATE_STORAGE_ROOT: /var/lib/mzs/private
+  secrets: [db_app_password, redis_password, django_secret_key]
+  volumes:
+    - ./app-entrypoint.sh:/opt/mzs/app-entrypoint.sh:ro
+    - ./mzs_settings.py:/opt/mzs/mzs_settings.py:ro
+    - uploads:/label-studio/data
+    - type: bind
+      source: ${MZS_PRIVATE_STORAGE_DIR:?Set the pre-provisioned private storage directory}
+      target: /var/lib/mzs/private
+      bind:
+        create_host_path: false
+  networks: [backend]
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  stop_grace_period: 2m
+
+services:
+  db:
+    image: ${MZS_POSTGRES_IMAGE:?Set the reviewed PostgreSQL 16 image digest}
+    pull_policy: never
+    environment:
+      POSTGRES_USER: mzs_bootstrap
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_bootstrap_password
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=scram-sha-256
+    secrets: [db_bootstrap_password, db_app_password]
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./postgres-init.sh:/docker-entrypoint-initdb.d/10-mzs.sh:ro
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=$$(cat /run/secrets/db_app_password) psql -h 127.0.0.1 -U labelstudio -d labelstudio -Atqc 'SELECT 1' | grep -qx 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  redis:
+    image: ${MZS_REDIS_IMAGE:?Set the reviewed Redis image digest}
+    pull_policy: never
+    user: redis
+    command: ["/bin/sh", "/opt/mzs/redis-entrypoint.sh"]
+    secrets: [redis_password]
+    volumes:
+      - ./redis-entrypoint.sh:/opt/mzs/redis-entrypoint.sh:ro
+      - redis:/data
+    tmpfs: [/tmp]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(cat /run/secrets/redis_password) redis-cli --raw ping | grep -qx PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  app:
+    <<: *label-studio
+    command: ["uwsgi", "--ini", "/label-studio/deploy/uwsgi.ini"]
+    networks: [backend, app_ingress]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  proxy:
+    image: ${MZS_APP_IMAGE:?Set the reviewed app image digest}
+    pull_policy: never
+    command: [nginx]
+    environment:
+      APP_HOST: app
+      LABEL_STUDIO_HOST: ${MZS_PUBLIC_ORIGIN:?Set the HTTPS origin}
+    networks: [app_ingress, edge]
+    ports:
+      - "127.0.0.1:${MZS_APP_PORT:-18080}:8085"
+    depends_on:
+      app:
+        condition: service_healthy
+
+  worker:
+    <<: *label-studio
+    command: ["python3", "/label-studio/label_studio/manage.py", "rqworker", "critical", "high", "default", "low", "--with-scheduler"]
+
+  worker-interactive:
+    <<: *label-studio
+    profiles: [mzs-jobs]
+    command: ["python3", "/label-studio/label_studio/manage.py", "rqworker", "mzs_prelabel_interactive"]
+
+  worker-batch:
+    <<: *label-studio
+    profiles: [mzs-jobs]
+    command: ["python3", "/label-studio/label_studio/manage.py", "rqworker", "mzs_prelabel_batch"]
+
+  worker-delivery:
+    <<: *label-studio
+    profiles: [mzs-jobs]
+    command: ["python3", "/label-studio/label_studio/manage.py", "rqworker", "mzs_delivery"]
+
+  worker-maintenance:
+    <<: *label-studio
+    profiles: [mzs-jobs]
+    command: ["python3", "/label-studio/label_studio/manage.py", "rqworker", "mzs_maintenance"]
+
+  migrate:
+    <<: *label-studio
+    profiles: [ops]
+    command: ["./deploy/docker-entrypoint.sh", "label-studio-migrate"]
+
+networks:
+  backend:
+    internal: true
+  app_ingress:
+    internal: true
+  edge: {}
+
+volumes:
+  postgres:
+  redis:
+  uploads:
+
+secrets:
+  db_bootstrap_password:
+    file: ${MZS_SECRETS_DIR:?Set the external secrets directory}/db_bootstrap_password
+  db_app_password:
+    file: ${MZS_SECRETS_DIR:?Set the external secrets directory}/db_app_password
+  redis_password:
+    file: ${MZS_SECRETS_DIR:?Set the external secrets directory}/redis_password
+  django_secret_key:
+    file: ${MZS_SECRETS_DIR:?Set the external secrets directory}/django_secret_key

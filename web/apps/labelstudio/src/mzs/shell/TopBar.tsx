@@ -1,0 +1,90 @@
+/**
+ * 顶栏：窄屏导航开关、面包屑、页面上下文操作、任务中心入口（占位，F3 接管）、账号菜单。
+ */
+
+import { Button, Dropdown, Tooltip } from "@humansignal/ui";
+import { BellIcon, ListIcon } from "@phosphor-icons/react";
+import { Breadcrumbs } from "../../components/Breadcrumbs/Breadcrumbs";
+import { Menu } from "../components/Menu";
+import { usePermissions } from "../api/hooks";
+import { useI18n } from "../i18n";
+import type { ComponentType } from "react";
+import * as RoutesProviderModule from "../../providers/RoutesProvider";
+import { AccountMenu } from "./AccountMenu";
+
+/** RoutesProvider 是 JSX 模块，TS 侧只有部分声明；这里按运行时导出取用。 */
+const useContextComponent = (
+  RoutesProviderModule as unknown as {
+    useContextComponent: () => {
+      ContextComponent: ComponentType<Record<string, unknown>> | null;
+      contextProps: Record<string, unknown> | null;
+    };
+  }
+).useContextComponent;
+
+interface TopBarProps {
+  onOpenMobileNav: () => void;
+}
+
+export const TopBar = ({ onOpenMobileNav }: TopBarProps) => {
+  const { t } = useI18n();
+  const { has } = usePermissions();
+  const { ContextComponent, contextProps } = useContextComponent();
+
+  return (
+    <header
+      className="sticky top-0 z-30 flex items-center gap-tight h-[var(--mzs-topbar-height)] px-4 bg-[var(--mzs-topbar-bg)] border-b border-[var(--mzs-divider)]"
+      data-testid="mzs-topbar"
+    >
+      <div className="lg:hidden">
+        <Button
+          variant="neutral"
+          look="ghost"
+          size="small"
+          aria-label={t("shell.openMenu")}
+          onClick={onOpenMobileNav}
+          leading={<ListIcon className="w-5 h-5" />}
+          data-testid="mzs-mobile-nav-trigger"
+        />
+      </div>
+
+      <div className="flex-1 min-w-0 flex items-center">
+        <Breadcrumbs />
+      </div>
+
+      <div className="flex items-center gap-tight shrink-0">
+        {ContextComponent && (
+          <div className="hidden sm:flex items-center gap-tight" data-testid="mzs-context-slot">
+            <ContextComponent {...(contextProps ?? {})} />
+          </div>
+        )}
+
+        {has("jobs.view") && (
+          <Dropdown.Trigger
+            alignment="bottom-right"
+            content={
+              <Menu>
+                <Menu.Item data-testid="mzs-task-center-empty">{t("shell.taskCenterEmpty")}</Menu.Item>
+              </Menu>
+            }
+          >
+            <div>
+              <Tooltip title={t("shell.taskCenter")}>
+                <Button
+                  variant="neutral"
+                  look="ghost"
+                  size="small"
+                  aria-label={t("shell.taskCenter")}
+                  leading={<BellIcon className="w-5 h-5" />}
+                  data-testid="mzs-task-center-trigger"
+                />
+              </Tooltip>
+            </div>
+          </Dropdown.Trigger>
+        )}
+
+        <AccountMenu />
+      </div>
+    </header>
+  );
+};
