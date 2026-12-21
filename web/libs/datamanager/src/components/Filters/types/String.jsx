@@ -1,6 +1,7 @@
 import { observer } from "mobx-react";
 import { FilterInput } from "../FilterInput";
 import { ListInput } from "./ListInput";
+import { t } from "../../../i18n";
 
 const BaseInput = observer(({ value, onChange, placeholder, disabled, readOnly }) => {
   return (
@@ -18,13 +19,17 @@ const BaseInput = observer(({ value, onChange, placeholder, disabled, readOnly }
 export const StringFilter = [
   {
     key: "contains",
-    label: "contains",
+    get label() {
+      return t("dm.filters.op_contains");
+    },
     valueType: "single",
     input: (props) => <BaseInput {...props} />,
   },
   {
     key: "not_contains",
-    label: "not contains",
+    get label() {
+      return t("dm.filters.op_not_contains");
+    },
     valueType: "single",
     input: (props) => <BaseInput {...props} />,
   },
@@ -36,26 +41,34 @@ export const StringFilter = [
   },
   {
     key: "equal",
-    label: "equal",
+    get label() {
+      return t("dm.filters.op_equal");
+    },
     valueType: "single",
     input: (props) => <BaseInput {...props} />,
   },
   {
     key: "not_equal",
-    label: "not equal",
+    get label() {
+      return t("dm.filters.op_not_equal");
+    },
     valueType: "single",
     input: (props) => <BaseInput {...props} />,
   },
   // BROS-1203 — list membership. Gated per-column in FilterOperation.jsx.
   {
     key: "in_list",
-    label: "is any of",
+    get label() {
+      return t("dm.filters.op_is_any_of");
+    },
     valueType: "list",
     input: (props) => <ListInput {...props} type="string" />,
   },
   {
     key: "not_in_list",
-    label: "is none of",
+    get label() {
+      return t("dm.filters.op_is_none_of");
+    },
     valueType: "list",
     input: (props) => <ListInput {...props} type="string" />,
   },

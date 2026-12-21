@@ -14,6 +14,7 @@ import {
 import { useRecentFilters } from "../../hooks/useRecentFilters";
 import { type StoreView, useFiltersForm } from "./filters-form";
 import "./Filters.prefix.css";
+import { useI18n } from "../../i18n";
 
 type FilterLinesProps = {
   view: any;
@@ -41,6 +42,7 @@ export const FilterLines = observer(
     disabledTooltip,
     commitRef,
   }: FilterLinesProps) => {
+    const { t } = useI18n();
     const { form, commit } = useFiltersForm(view as StoreView);
     if (commitRef) commitRef.current = commit;
     const { rows } = useFormRows(form, "filters");
@@ -76,7 +78,7 @@ export const FilterLines = observer(
             })
           ) : (
             <Typography as="div" variant="body" size="small" className={cn("filters").elem("empty").toClassName()}>
-              No filters applied
+              {t("dm.filters.no_filters_applied")}
             </Typography>
           )}
         </div>
@@ -95,6 +97,7 @@ const injector = inject(({ store }: any) => ({
 }));
 
 export const Filters = injector(({ store, views, currentView, filters, projectId }: any) => {
+  const { t } = useI18n();
   const { sidebarEnabled } = views;
   const isLocked = currentView?.isLockedByManager;
   const lockedTooltip = currentView?.lockedUpdateMessage;
@@ -198,7 +201,7 @@ export const Filters = injector(({ store, views, currentView, filters, projectId
           className="p-tighter [&_em]:size-500"
           leading={<PlusIcon size={FILTER_CHROME_ICON_SIZE} className="shrink-0" aria-hidden="true" />}
         >
-          Add {filters.length ? "Another Filter" : "Filter"}
+          {filters.length ? t("dm.filters.add_another_filter") : t("dm.filters.add_filter")}
         </Button>
 
         <div className={cn("filters").elem("actions-right").toClassName()}>
@@ -206,9 +209,9 @@ export const Filters = injector(({ store, views, currentView, filters, projectId
             <Button
               size="small"
               look="ghost"
-              tooltip={copyFeedback ? "Copied!" : "Copy filters as JSON (SDK)"}
+              tooltip={copyFeedback ? t("dm.filters.copied") : t("dm.filters.copy_filters_json")}
               onClick={handleCopyFilters}
-              aria-label="Copy filters as JSON for SDK"
+              aria-label={t("dm.filters.copy_filters_json")}
               leading={<CopySimpleIcon size={FILTER_CHROME_ICON_SIZE} aria-hidden="true" />}
               data-testid="filters-copy"
             />
@@ -218,9 +221,11 @@ export const Filters = injector(({ store, views, currentView, filters, projectId
             size="small"
             look="ghost"
             disabled={isLocked}
-            tooltip={isLocked ? lockedTooltip : pasteFeedback ? "Pasted!" : "Paste filters from JSON"}
+            tooltip={
+              isLocked ? lockedTooltip : pasteFeedback ? t("dm.filters.pasted") : t("dm.filters.paste_filters_json")
+            }
             onClick={handlePasteFilters}
-            aria-label="Paste filters from JSON"
+            aria-label={t("dm.filters.paste_filters_json")}
             leading={<ClipboardTextIcon size={FILTER_CHROME_ICON_SIZE} aria-hidden="true" />}
             data-testid="filters-paste"
           />
@@ -230,9 +235,9 @@ export const Filters = injector(({ store, views, currentView, filters, projectId
               size="small"
               look="ghost"
               disabled={isLocked}
-              tooltip={isLocked ? lockedTooltip : "Undo paste — restore previous filters"}
+              tooltip={isLocked ? lockedTooltip : t("dm.filters.undo_paste")}
               onClick={handleUndoPaste}
-              aria-label="Undo paste"
+              aria-label={t("dm.filters.undo_paste")}
               leading={<ArrowCounterClockwiseIcon size={FILTER_CHROME_ICON_SIZE} aria-hidden="true" />}
               data-testid="filters-undo-paste"
             />
@@ -242,9 +247,9 @@ export const Filters = injector(({ store, views, currentView, filters, projectId
             <Button
               look="ghost"
               size="small"
-              tooltip="Pin filters to sidebar"
+              tooltip={t("dm.filters.pin_filters")}
               onClick={() => views.expandFilters()}
-              aria-label="Pin filters to sidebar"
+              aria-label={t("dm.filters.pin_filters")}
               leading={<SidebarSimpleIcon size={FILTER_CHROME_ICON_SIZE} className="rotate-180" aria-hidden="true" />}
               data-testid="filters-pin-sidebar"
             />

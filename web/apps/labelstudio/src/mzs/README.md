@@ -53,7 +53,8 @@ bun run build:dev                                         # 前端构建
 - P0-1 全局中英覆盖（第一阶段 A + D 已完成）：
   - A：locale 运行时下沉到 `web/libs/core/src/lib/i18n/`（`index.ts` 字典注册 + locale，`errors.ts` 稳定错误码与状态映射），`mzs/i18n` 改为注册字典并兼容导出；DM 工具条、行内操作列、DM 错误框与崩溃提示已接字典（`web/libs/datamanager/src/i18n/`）。
   - D：应用层 `providers/ApiProvider.tsx`、`app/ErrorBoundary.jsx`、`components/DraftGuard/DraftGuard.jsx` 走共享字典与 `translateErrorCode`；旧接口无稳定 code 时只按 HTTP 状态映射，不正则翻译服务端 message，技术信息保留。
-  - 未做：B（Django 登录/错误页与 `mzs_t` 标签）、C（编辑器与 DM 其余热点，验收需覆盖切换语言前后同一 store、未提交区域与撤销栈仍在）。
+  - B：已完成（`label_studio/core/mzs_i18n.py`、`core/templatetags/mzs_i18n.py`、`core/context_processors.py` 的 `mzs_locale`、base/simple 模板的 lang 与 `APP_SETTINGS.mzsLocale`、403/404/500 与新旧登录/注册模板）。
+  - C（进行中）：DM 标签页（dm.tabs）与筛选（dm.filters）已接字典并实机验证；未做 dm.tasks、dm.bulk_actions（服务端标题）与编辑器热点（BottomBar / SidePanels / tools / settings / task_summary / history / entities）。验收需覆盖切换语言前后同一 DM 实例与 store、未提交区域与撤销栈仍在。
 - 里程碑 A：DM 行内操作列（显式标注 / 单条删除，源数据沿用既有列），按钮级授权由宿主通过 `interfaces.mzsRowActions / mzsRowLabel / mzsRowDelete` 控制。
 - 第二轮评审修复：
   - P0-1 清理预览串单：凭证与类型原子保存 + 请求序号，关闭/换类型即作废在途请求，确认前校验项目版本。

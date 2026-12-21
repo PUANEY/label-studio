@@ -10,6 +10,7 @@ import { Common } from "../types/Common";
 import { FF_BROS_1203, isFF } from "../../../utils/feature-flags";
 import { LIST_MEMBERSHIP_OPS, supportsListMembership } from "./list-membership";
 import { changeOperator, type FiltersForm, plain } from "../filters-form";
+import { useI18n } from "../../../i18n";
 
 type FilterWidget = { key: string; label: string; input?: (props: any) => JSX.Element | null };
 
@@ -57,6 +58,7 @@ export const FilterOperation = observer(
     const formOperator = useFormValue(form, `${path}.operator` as never) as unknown as string | undefined;
     const formFollows = formOperator === filter.operator;
 
+    const { t } = useI18n();
     const availableOperators = filter.cellView?.filterOperators;
     const Input = selected?.input;
     const multiple = filter.schema?.multiple ?? false;
@@ -78,15 +80,15 @@ export const FilterOperation = observer(
     const operators = operatorList.map(({ key, label }) => {
       if (filter.filter.field.isAnnotationResultsFilterColumn) {
         if (multiple) {
-          if (key === "contains") label = "includes all";
-          if (key === "not_contains") label = "does not include all";
+          if (key === "contains") label = t("dm.filters.op_includes_all");
+          if (key === "not_contains") label = t("dm.filters.op_does_not_include_all");
         } else {
-          if (key === "contains") label = "is";
-          if (key === "not_contains") label = "is not";
+          if (key === "contains") label = t("dm.filters.op_is");
+          if (key === "not_contains") label = t("dm.filters.op_is_not");
         }
       } else if (multiple && filter.cellView?.customOperators) {
-        if (key === "contains") label = "is any of";
-        if (key === "not_contains") label = "is none of";
+        if (key === "contains") label = t("dm.filters.op_is_any_of");
+        if (key === "not_contains") label = t("dm.filters.op_is_none_of");
       }
       return { value: key, label };
     });
@@ -100,7 +102,7 @@ export const FilterOperation = observer(
           <FormControl form={form} name={`${path}.operator`}>
             {({ value }) => (
               <FilterDropdown
-                placeholder="Condition"
+                placeholder={t("dm.filters.condition")}
                 value={value}
                 disabled={types.length === 1 || disabled}
                 items={availableOperators ? operators.filter((op) => availableOperators.includes(op.value)) : operators}

@@ -11,6 +11,7 @@ import { ColumnPicker, ColumnPickerOptionContent, RECENT_COLUMN_PREFIX } from ".
 import { REVIEW_INDICATOR_CHILD_ALIASES } from "../../../stores/Tabs/tab_filter";
 import { findChildFilterType } from "../../../stores/Tabs/child_filter_types";
 import type { FiltersForm } from "../filters-form";
+import { t, useI18n } from "../../../i18n";
 
 const RECENTS_AUTOSAVE_DELAY_MS = 500;
 /** Chrome action icons in the Filters pane (remove, add child, pin/unpin). */
@@ -19,7 +20,8 @@ export const FILTER_CHROME_ICON_SIZE = 20;
 export const isFilterEditingDisabled = (field: any) => field?.disabled || field?.filter_available === false;
 
 /** Title-case label for the shared view conjunction ("and" | "or"). */
-export const formatConjunctionLabel = (conjunction: string) => (conjunction === "or" ? "Or" : "And");
+export const formatConjunctionLabel = (conjunction: string) =>
+  conjunction === "or" ? t("dm.filters.or") : t("dm.filters.and");
 
 export const UnavailableFilterNotice = ({ reason }: { reason: string }) => (
   <Typography
@@ -53,6 +55,7 @@ const ConjunctionLabel = ({ children }: { children: React.ReactNode }) => (
  * Rows 2+: static text matching the conjunction — avoids a disabled Select that looks broken.
  */
 const Conjunction = ({ index, form, disabled }: { index: number; form: FiltersForm; disabled: boolean }) => {
+  const { t } = useI18n();
   const conjunction = useFormValue(form, "conjunction");
 
   if (index > 1) {
@@ -64,8 +67,8 @@ const Conjunction = ({ index, form, disabled }: { index: number; form: FiltersFo
       {({ value, onChange }) => (
         <FilterDropdown
           items={[
-            { value: "and", label: "And" },
-            { value: "or", label: "Or" },
+            { value: "and", label: t("dm.filters.and") },
+            { value: "or", label: t("dm.filters.or") },
           ]}
           disabled={disabled}
           value={value}
@@ -125,7 +128,7 @@ const FilterColumnPicker = observer(
             recentEntries={recentEntries}
             value={value ?? null}
             onChange={handleChange}
-            placeholder={filter.field?.title || "Column"}
+            placeholder={filter.field?.title || t("dm.filters.column")}
             size="small"
             disabled={disabled || isFilterEditingDisabled(filter.field)}
             onOpen={onOpen}
@@ -271,7 +274,7 @@ export const FilterLine = observer(
       >
         <div className={cn("filterLine").elem("column").mix("conjunction").toClassName()}>
           {index === 0 ? (
-            <ConjunctionLabel>Where</ConjunctionLabel>
+            <ConjunctionLabel>{t("dm.filters.where")}</ConjunctionLabel>
           ) : (
             <Conjunction index={index} form={form} disabled={disabled} />
           )}
@@ -316,7 +319,7 @@ export const FilterLine = observer(
               event.stopPropagation();
               filter.delete();
             }}
-            aria-label="Remove filter"
+            aria-label={t("dm.filters.remove_filter")}
             data-testid="filter-line-remove"
             icon={<XIcon size={FILTER_CHROME_ICON_SIZE} aria-hidden="true" />}
           />
@@ -396,7 +399,7 @@ export const FilterLine = observer(
                         event.stopPropagation();
                         view.removeChildFilter(filter, childFilter);
                       }}
-                      aria-label="Remove child filter"
+                      aria-label={t("dm.filters.remove_child_filter")}
                       data-testid="filter-line-remove-child"
                       icon={<XIcon size={FILTER_CHROME_ICON_SIZE} aria-hidden="true" />}
                     />
@@ -420,7 +423,7 @@ export const FilterLine = observer(
                   className="text-neutral-content-subtle [&_em]:size-500"
                   leading={<PlusIcon size={FILTER_CHROME_ICON_SIZE} className="shrink-0" aria-hidden="true" />}
                 >
-                  Add Child Filter
+                  {t("dm.filters.add_child_filter")}
                 </Button>
               </div>
             )}

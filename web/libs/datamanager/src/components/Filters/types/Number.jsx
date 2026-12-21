@@ -3,6 +3,7 @@ import { Typography } from "@humansignal/ui";
 import { isDefined } from "../../../utils/utils";
 import { FilterInput } from "../FilterInput";
 import { ListInput } from "./ListInput";
+import { t } from "../../../i18n";
 
 const valueFilter = (value) => {
   if (isDefined(value)) {
@@ -42,7 +43,7 @@ export const RangeInput = observer(({ schema, value, onChange, disabled, readOnl
   return (
     <div className="flex w-full min-w-0 items-center gap-tighter">
       <NumberInput
-        placeholder="Min"
+        placeholder={t("dm.filters.min")}
         value={min}
         onChange={onChangeMin}
         schema={schema}
@@ -54,7 +55,7 @@ export const RangeInput = observer(({ schema, value, onChange, disabled, readOnl
         and
       </Typography>
       <NumberInput
-        placeholder="Max"
+        placeholder={t("dm.filters.max")}
         value={max}
         onChange={onChangeMax}
         schema={schema}
@@ -105,13 +106,17 @@ export const NumberFilter = [
   },
   {
     key: "in",
-    label: "is between",
+    get label() {
+      return t("dm.filters.op_is_between");
+    },
     valueType: "range",
     input: (props) => <RangeInput {...props} />,
   },
   {
     key: "not_in",
-    label: "not between",
+    get label() {
+      return t("dm.filters.op_not_between");
+    },
     valueType: "range",
     input: (props) => <RangeInput {...props} />,
   },

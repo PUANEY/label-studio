@@ -1,4 +1,5 @@
 import { FilterDropdown } from "../FilterDropdown";
+import { t } from "../../../i18n";
 
 const TRUE_ALIASES = new Set(["true", "yes", "on", "1"]);
 const FALSE_ALIASES = new Set(["false", "no", "not", "off", "0"]);
@@ -33,7 +34,9 @@ const YesNoInput = (props) => (
 export const BooleanFilter = [
   {
     key: "equal",
-    label: "is",
+    get label() {
+      return t("dm.filters.op_is");
+    },
     valueType: "single",
     input: YesNoInput,
   },

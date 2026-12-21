@@ -1,9 +1,12 @@
 import { FilterDropdown } from "../FilterDropdown";
+import { t } from "../../../i18n";
 
 export const Common = [
   {
     key: "empty",
-    label: "is empty",
+    get label() {
+      return t("dm.filters.op_is_empty");
+    },
     input: (props) => (
       <FilterDropdown
         value={props.value ?? false}

@@ -2,6 +2,7 @@ import { format, isValid } from "date-fns";
 import { observer } from "mobx-react";
 import React from "react";
 import { DateRangePicker, DateRangePickerTrigger, Input } from "@humansignal/ui";
+import { t } from "../../../i18n";
 
 /** An ISO string as the picker's numbers, in local time; without `time`, the day alone. */
 const toNumbers = (iso, time) => {
@@ -88,13 +89,17 @@ export const DateFields = (extraProps) => {
   return [
     {
       key: "less",
-      label: "is before",
+      get label() {
+        return t("dm.filters.op_is_before");
+      },
       valueType: "single",
       input: (props) => <DateTimeInput {...props} {...(extraProps ?? {})} />,
     },
     {
       key: "greater",
-      label: "is after",
+      get label() {
+        return t("dm.filters.op_is_after");
+      },
       valueType: "single",
       input: (props) => <DateTimeInput {...props} {...(extraProps ?? {})} />,
     },

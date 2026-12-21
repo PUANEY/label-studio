@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import { z } from "zod";
 import { Form, FormInput, requiredText, useAppForm } from "@humansignal/app-common/forms";
+import { useI18n } from "../../../i18n";
 
 const schema = z.object({ title: requiredText() });
 
@@ -12,6 +13,7 @@ type TabNameFormProps = {
 
 /** Renames a tab in place: Enter or leaving the field saves, Escape or an empty name keeps the old name. */
 export const TabNameForm = ({ title, onSave, onCancel }: TabNameFormProps) => {
+  const { t } = useI18n();
   // Enter saves and the field then loses focus: the name is saved once.
   const done = useRef(false);
   const form = useAppForm({
@@ -54,7 +56,7 @@ export const TabNameForm = ({ title, onSave, onCancel }: TabNameFormProps) => {
         name="title"
         size="smaller"
         autoFocus
-        aria-label="Tab name"
+        aria-label={t("dm.tabs.tab_name")}
         data-testid="dm-tab-name-input"
       />
     </Form>

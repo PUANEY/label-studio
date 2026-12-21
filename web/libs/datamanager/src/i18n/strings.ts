@@ -51,6 +51,8 @@ export const dmStrings: Record<string, StringEntry> = {
   "dm.tabs.save": { "zh-CN": "保存", "en-US": "Save" },
   "dm.tabs.close": { "zh-CN": "关闭", "en-US": "Close" },
   "dm.filters.filters": { "zh-CN": "筛选", "en-US": "Filters" },
+  "dm.filters.copied": { "zh-CN": "已复制", "en-US": "Copied!" },
+  "dm.filters.pasted": { "zh-CN": "已粘贴", "en-US": "Pasted!" },
   "dm.filters.add_filter": { "zh-CN": "添加筛选", "en-US": "Add Filter" },
   "dm.filters.add_another_filter": { "zh-CN": "再添加一个筛选", "en-US": "Add Another Filter" },
   "dm.filters.filter": { "zh-CN": "筛选", "en-US": "Filter" },

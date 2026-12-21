@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { Menu } from "../Menu/Menu";
+import { useI18n } from "../../../i18n";
 
 const lockedActionTooltip = (action) => `Unlock this tab before ${action}`;
 
@@ -12,11 +13,12 @@ export const TabsMenu = ({
   locked = false,
   virtual = false,
 }) => {
+  const { t } = useI18n();
   const items = useMemo(
     () => [
       {
         key: "edit",
-        title: "Rename",
+        title: t("dm.tabs.rename"),
         visible: editable && !virtual,
         disabled: locked,
         tooltip: locked ? lockedActionTooltip("renaming") : undefined,
@@ -24,7 +26,7 @@ export const TabsMenu = ({
       },
       {
         key: "duplicate",
-        title: "Duplicate",
+        title: t("dm.tabs.duplicate"),
         visible: !virtual && clonable,
         action: () => onClick("duplicate"),
         willLeave: true,
@@ -38,13 +40,13 @@ export const TabsMenu = ({
       },
       {
         key: "save",
-        title: "Save",
+        title: t("dm.tabs.save"),
         visible: virtual,
         action: () => onClick("save"),
         willLeave: true,
       },
     ],
-    [editable, clonable, lockable, locked, virtual, onClick],
+    [editable, clonable, lockable, locked, virtual, onClick, t],
   );
 
   const showDivider = useMemo(() => closable && items.some(({ visible }) => visible), [closable, items]);
@@ -74,7 +76,7 @@ export const TabsMenu = ({
             tooltip={locked ? lockedActionTooltip("closing") : undefined}
             data-leave
           >
-            Close
+            {t("dm.tabs.close")}
           </Menu.Item>
         </>
       ) : null}
