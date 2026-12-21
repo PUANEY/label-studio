@@ -39,7 +39,7 @@ JSON 错误使用 `{ "error": { "code": "INVALID_PARAMETER", "message": "…", "
 | 409 | `PRELABEL_UNAVAILABLE` | M1 创建项目只能保存关闭态 |
 | 409 | `PRELABEL_DISABLED` | 停止提交新运行，保留已提交结果 |
 | 409 | `POLICY_VERSION_CHANGED` | 重做预览或明确采用新配置 |
-| 409 | `MAINTENANCE_LOCKED` | 等待维护完成或活动工作收敛 |
+| 409 | `MAINTENANCE_LOCKED` | 等维护完成或活动 Job 结束后重新发起；系统不自动排队 |
 | 409 | `MAINTENANCE_LATCH_LOST` | 清理 Job 的项目门闩已被释放或已属于另一个 Job：重新 `purge-preview` → `purges` |
 | 409 | `PURGE_CONFIRMATION_INVALID` | 重新预览并核对项目名 |
 | 409 | `PURGE_CONFIRMATION_REQUIRED` | 旧 API 全项目清空迁移到 `/purge-preview` → `/purges` |
@@ -70,7 +70,7 @@ Job `error_code` 可包含上述持久错误及执行原因。`UPSTREAM_TEMPORAR
 | `CANCELED_BY_REQUEST` | canceled | 不可逆阶段前取消，剩余项不再执行 |
 
 - **门闩只在 Job 完成的同一事务释放**。分片内只要有 failed 项，Job 以 `partial_failed` 或 `failed` 结束，不会显示成功；此时状态确定，门闩随 Job 完成释放，未删除的任务重新走 `purge-preview → purges`。
-- **失败即关闭**。分片异常（`JOB_EXECUTION_FAILED`）、worker 失去围栏、执行前关闭清理开关（`PURGE_DISABLED`）、快照无效（`INVALID_PURGE_SNAPSHOT`）以及不可逆前的取消，都不删除任何数据并保持门闩，直到运维确认 Job 已终态后执行 `mzs_clear_maintenance_gate`。
-- **重试准入**。受理与 `retry` 共用同一准入检查（`mzs.project_ops.admission.purge_admission`）：清理开关必须开启、门闩必须空闲（受理）或仍由该 Job 持有（重试）、项目内不得有其它活动 Job。门闩已被 `mzs_clear_maintenance_gate` 释放或已指向另一个 Job 时，`retry` 返回 `409 MAINTENANCE_LATCH_LOST`，不会排队一个注定失败的 worker。
+- **失败即关闭，但只回滚失败的分片**。已提交的分片不会恢复：保持已删除，进度中的 `processed` / `succeeded` 记录已提交数量，可通过 `project.purge.*` 审计核对。分片异常（`JOB_EXECUTION_FAILED`）时当前分片整体回滚，不留下部分删除；worker 失去围栏同样回滚当前分片；执行前关闭清理开关（`PURGE_DISABLED`）、快照无效（`INVALID_PURGE_SNAPSHOT`）以及不可逆前的取消不进入删除。只有当该 Job 尚无任何已提交分片时，失败才等价于「不删除任何数据」。以上情形都保持门闩，直到运维确认 Job 已终态后执行 `mzs_clear_maintenance_gate`。
+- **重试准入**。受理与 `retry` 共用同一准入检查（`mzs.project_ops.admission.purge_admission`）：清理开关必须开启、门闩必须空闲（受理）或仍由该 Job 持有（重试）、项目内不得有其它活动 Job。门闩已被 `mzs_clear_maintenance_gate` 释放或已指向另一个 Job 时，`retry` 返回 `409 MAINTENANCE_LATCH_LOST`，不会排队一个注定失败的 worker；此时旧 Job 不得重试，未完成的范围需要重新 `purge-preview → purges` 预览并受理新 Job。
 - **恢复**。`retry` 及重新投递只从最后一个已提交分片之后继续，已提交分片不重复执行且可通过 `project.purge.*` 审计核对；进入不可逆阶段后不再提供 cancel。重试不会重新冻结修订，`INPUT_REVISION_CHANGED` 的任务只能重新确认。
 - **默认关闭**。`MZS_PROJECT_PURGES_ENABLED` 默认 `false`，且需同时启用权限强制。原生写入口中仅经 `LegacyAccessMixin` 解析到单一对象的写请求会检查门闩，且检查是写入事务外的提前拒绝；导入、存储同步、DM 批量动作与视图写入、`/api/tasks/` 与 `/api/predictions/` 的创建、`/next/` 占锁、ML 与 webhook 预测以及后台任务尚未纳入同一事务的门闩检查，其中不更新 `Task.updated_at` 的路径（草稿、任务锁、批量更新、新建任务）也不会被修订复核识别。这些入口完成事务内挂钩前不开放破坏性清理。
