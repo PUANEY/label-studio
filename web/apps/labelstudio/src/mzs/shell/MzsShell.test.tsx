@@ -22,6 +22,10 @@ const authState = {
   permissions: { can: () => true, canAny: () => true, canAll: () => true },
 };
 
+const I18nModule = await import("../i18n");
+/** 共享进程里跑多个测试文件：壳会把账户偏好写进全局 locale，用完恢复初始值。 */
+const initialLocale = I18nModule.getLocale();
+
 const renderShell = async () => {
   window.localStorage.setItem("mzs.api.mode", "mock");
 
@@ -63,6 +67,7 @@ describe("MzsShell", () => {
 
   afterEach(() => {
     window.localStorage.removeItem("mzs.api.mode");
+    I18nModule.setLocale(initialLocale);
   });
 
   it("renders the menu from /me/access and the account menu", async () => {

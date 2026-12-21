@@ -1,9 +1,12 @@
 import { formatBytes, getLocale, setLocale, t, translateErrorCode } from "./index";
+
+/** 共享进程里跑多个测试文件：每个用例结束后恢复初始 locale，避免污染原生英文断言。 */
+const initialLocale = getLocale();
 import { enUS, zhCN } from "./dictionary";
 
 describe("mzs i18n", () => {
   afterEach(() => {
-    setLocale("zh-CN");
+    setLocale(initialLocale);
   });
 
   it("keeps both dictionaries complete", () => {

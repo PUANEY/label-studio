@@ -1,6 +1,7 @@
 import { Badge, Select, cnm } from "@humansignal/ui";
 import { SparkleIcon } from "@humansignal/icons";
 import { useCallback, useMemo } from "react";
+import { t } from "../../i18n";
 
 // ── Adapters ─────────────────────────────────────────────────────────────────
 
@@ -65,7 +66,7 @@ export function columnsToPickerGroups(columns, filterFn) {
     result.push({ key: "__root__", title: null, items: rootItems });
   }
   if (agreementItems.length) {
-    result.push({ key: "__agreement__", title: "Agreement", items: agreementItems });
+    result.push({ key: "__agreement__", title: t("dm.tasks.columnpicker_agreement"), items: agreementItems });
   }
   result.push(...groups.values());
   return result;
@@ -154,14 +155,14 @@ export function filtersToPickerGroups(availableFilters, recentEntries = []) {
       .filter(Boolean);
 
     if (recentItems.length > 0) {
-      result.push({ key: "__recent__", title: "Recent", items: recentItems });
+      result.push({ key: "__recent__", title: t("dm.tasks.columnpicker_recent"), items: recentItems });
     }
   }
 
   // Ungrouped root filters are labelled "Task" so they have a visible section heading.
   // Sort within each semantic group A→Z by title. Recent stays in recency order.
   if (rootItems.length) {
-    result.push({ key: "__root__", title: "Task", items: sortPickerItemsByTitle(rootItems) });
+    result.push({ key: "__root__", title: t("dm.tasks.columnpicker_task"), items: sortPickerItemsByTitle(rootItems) });
   }
   if (agreementItems.length) {
     result.push({ key: "__agreement__", title: "Agreement", items: sortPickerItemsByTitle(agreementItems) });

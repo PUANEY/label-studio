@@ -3,6 +3,7 @@ import { JsonViewer, type FilterConfig, Toggle, Skeleton } from "@humansignal/ui
 import { CodeView } from "./CodeView";
 import styles from "./TaskSourceViewer.module.css";
 import { ViewToggle, type ViewMode } from "./ViewToggle";
+import { t, useI18n } from "../../../i18n";
 
 export type { ViewMode };
 
@@ -36,7 +37,9 @@ export interface TaskSourceViewerProps {
 const TASK_SOURCE_FILTERS: FilterConfig[] = [
   {
     id: "annotations",
-    label: "Annotations",
+    get label() {
+      return t("dm.tasks.source_annotations");
+    },
     filterFn: (nodeData) => {
       const path = nodeData.path;
       return path && path.includes("annotations");
@@ -44,7 +47,9 @@ const TASK_SOURCE_FILTERS: FilterConfig[] = [
   },
   {
     id: "predictions",
-    label: "Predictions",
+    get label() {
+      return t("dm.tasks.source_predictions");
+    },
     filterFn: (nodeData) => {
       const path = nodeData.path;
       return path && path.includes("predictions");
@@ -52,7 +57,9 @@ const TASK_SOURCE_FILTERS: FilterConfig[] = [
   },
   {
     id: "data",
-    label: "Data",
+    get label() {
+      return t("dm.tasks.source_data");
+    },
     filterFn: (nodeData) => {
       const path = nodeData.path;
       return path && path.includes("data");
@@ -67,6 +74,7 @@ const TASK_SOURCE_FILTERS: FilterConfig[] = [
  * Specific to the Data Manager and should not be part of the reusable UI library.
  */
 export const TaskSourceViewer: FC<TaskSourceViewerProps> = ({ content, onTaskLoad, storageKey, renderToggle }) => {
+  const { t } = useI18n();
   const [taskData, setTaskData] = useState(content);
   const [loading, setLoading] = useState(true);
 
@@ -195,7 +203,11 @@ export const TaskSourceViewer: FC<TaskSourceViewerProps> = ({ content, onTaskLoa
                   storageKey={storageKey}
                   toolbarExtra={
                     <div style={{ marginLeft: "auto" }}>
-                      <Toggle label="Resolve URIs" checked={resolveUrls} onChange={handleResolveUrlsChange} />
+                      <Toggle
+                        label={t("dm.tasks.resolve_uris")}
+                        checked={resolveUrls}
+                        onChange={handleResolveUrlsChange}
+                      />
                     </div>
                   }
                 />

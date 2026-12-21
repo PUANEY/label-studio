@@ -5,6 +5,7 @@ import { IconBraces, IconCopyOutline, IconUserStats, IntersectSquareIcon } from 
 import { Menu } from "../../Menu/Menu";
 // @ts-expect-error - utils is JS module
 import { getProperty } from "../utils";
+import { useI18n } from "../../../../i18n";
 
 const formatCellValueForClipboard = (value: unknown) => {
   if (typeof value === "string") return value;
@@ -46,6 +47,7 @@ export const RowContextMenu: FC<RowContextMenuProps> = ({
   onViewSource,
   onClose,
 }) => {
+  const { t } = useI18n();
   // Columns that should not have copy cell content option
   const excludedColumns = [
     "select",
@@ -214,23 +216,23 @@ export const RowContextMenu: FC<RowContextMenuProps> = ({
         data-testid="menu-item-compare-annotations"
         icon={<IntersectSquareIcon size="20" />}
       >
-        Compare All Annotations
+        {t("dm.tasks.compare_all_annotations")}
       </Menu.Item>
 
       <Menu.Divider />
 
       {canCopyCellContent && (
         <Menu.Item onClick={handleCopyCellContent} data-testid="menu-item-copy-cell" icon={<IconCopyOutline />}>
-          Copy Cell Contents
+          {t("dm.tasks.copy_cell_contents")}
         </Menu.Item>
       )}
 
       <Menu.Item onClick={handleCopyTaskId} data-testid="menu-item-copy-task-id" icon={<IconCopyOutline />}>
-        Copy Task ID
+        {t("dm.tasks.copy_task_id")}
       </Menu.Item>
 
       <Menu.Item onClick={handleViewTaskSource} data-testid="menu-item-view-source" icon={<IconBraces />}>
-        View Task Source
+        {t("dm.tasks.view_task_source")}
       </Menu.Item>
 
       {onViewAnalytics && hasAnnotators && (

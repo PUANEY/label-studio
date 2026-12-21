@@ -27,12 +27,30 @@ STRINGS: dict[str, dict[str, str]] = {
     'login.create_account_button': {'zh-CN': '创建账号', 'en-US': 'Create Account'},
     'login.have_account_prompt': {'zh-CN': '已有账号？', 'en-US': 'Already have an account?'},
     'login.log_in_link': {'zh-CN': '登录', 'en-US': 'Log in'},
+    # 登录页侧栏提示：定开环境用固定文案，不拉远程 Heidi tips
+    'login.tips_title': {'zh-CN': '提示', 'en-US': 'Did you know?'},
+    'login.tips_description': {
+        'zh-CN': '可在项目设置中配置云存储同步，自动收集新数据并回传标注结果。',
+        'en-US': 'You can sync data from cloud storage providers to collect new items for labeling as they are uploaded.',
+    },
     # 登录错误：按稳定 code 渲染（users/forms.py 提供 invalid_credentials / account_disabled）
     'login.invalid_credentials': {
         'zh-CN': '输入的邮箱和密码不匹配。',
         'en-US': "The email and password you entered don't match.",
     },
     'login.account_disabled': {'zh-CN': '该账号已被停用。', 'en-US': 'This account has been disabled.'},
+    # 数据管理批量操作标题（GET /api/dm/actions 按 action id 翻译）
+    'dm.bulk_actions.retrieve_predictions': {'zh-CN': '获取预测', 'en-US': 'Retrieve Predictions'},
+    'dm.bulk_actions.delete_tasks': {'zh-CN': '删除任务', 'en-US': 'Delete Tasks'},
+    'dm.bulk_actions.delete_annotations': {'zh-CN': '删除标注', 'en-US': 'Delete Annotations'},
+    'dm.bulk_actions.delete_predictions': {'zh-CN': '删除预测', 'en-US': 'Delete Predictions'},
+    'dm.bulk_actions.create_annotations_from_predictions': {
+        'zh-CN': '从预测创建标注',
+        'en-US': 'Create Annotations From Predictions',
+    },
+    'dm.bulk_actions.generate_next_task': {'zh-CN': '生成下一条任务', 'en-US': 'Generate Next Task'},
+    'dm.bulk_actions.remove_duplicated_tasks': {'zh-CN': '移除重复任务', 'en-US': 'Remove Duplicated Tasks'},
+    'dm.bulk_actions.cache_labels': {'zh-CN': '缓存标签', 'en-US': 'Cache Labels'},
     # 错误页
     'error_pages.forbidden_heading': {'zh-CN': '抱歉，没有权限执行此操作。', 'en-US': 'Uh oh, this is not permitted.'},
     'error_pages.try_following': {'zh-CN': '可以尝试以下操作：', 'en-US': 'Here’s a few things you can try:'},
@@ -66,3 +84,24 @@ def translate(key: str, locale: str | None = None, **kwargs: object) -> str:
         return template.format(**kwargs)
     except (KeyError, IndexError):
         return template
+
+
+# 数据管理批量操作：action id（entry_point 函数名）→ 文案 key。未登记的 action 不翻译。
+DM_ACTION_TITLE_KEYS: dict[str, str] = {
+    'retrieve_tasks_predictions': 'dm.bulk_actions.retrieve_predictions',
+    'delete_tasks': 'dm.bulk_actions.delete_tasks',
+    'delete_tasks_annotations': 'dm.bulk_actions.delete_annotations',
+    'delete_tasks_predictions': 'dm.bulk_actions.delete_predictions',
+    'predictions_to_annotations': 'dm.bulk_actions.create_annotations_from_predictions',
+    'next_task': 'dm.bulk_actions.generate_next_task',
+    'remove_duplicates': 'dm.bulk_actions.remove_duplicated_tasks',
+    'cache_labels': 'dm.bulk_actions.cache_labels',
+}
+
+
+def translate_dm_action_title(action_id: str | None, locale: str | None = None) -> str | None:
+    """按 action id 取本地化标题；未登记时返回 None，由调用方保留服务端英文 title。"""
+    key = DM_ACTION_TITLE_KEYS.get(action_id or '')
+    if key is None or not has(key):
+        return None
+    return translate(key, locale)

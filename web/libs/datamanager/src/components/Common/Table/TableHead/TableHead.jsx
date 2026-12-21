@@ -30,6 +30,7 @@ import { AgreementSelected } from "../../../CellViews/AgreementSelected";
 import { DotsSixVerticalIcon, IconChevronDown } from "@humansignal/icons";
 import { isActive, FF_UTC_428_CONSENSUS_CONTROL_TAG_AGREEMENT } from "@humansignal/core/lib/utils/feature-flags";
 import { isStarterCloudPlan } from "@humansignal/core";
+import { t } from "../../../../i18n";
 
 const tableHeadCN = cn("table-head");
 
@@ -58,7 +59,7 @@ const DropdownWrapper = observer(({ column, cellViews, children, onChange, disab
   return (
     <Dropdown.Trigger
       content={
-        <Menu title="Display as" size="compact" selectedKeys={[column.currentType]}>
+        <Menu title={t("dm.tasks.display_as")} size="compact" selectedKeys={[column.currentType]}>
           {types.map((type) => {
             return (
               <Menu.Item key={type} onClick={() => onChange?.(column, type)}>

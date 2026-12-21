@@ -10,11 +10,30 @@ import { Common } from "../../Filters/types";
 import { keepOverflowClickInCell } from "../avatarStackCell";
 import "./Annotators.prefix.css";
 import { UserSelect } from "../../Common/UserSelect";
+import { t } from "../../../i18n";
 
 export const REVIEW_BADGES = {
-  accepted: { variant: "kale", icon: <CheckIcon weight="bold" />, label: "Accepted review" },
-  rejected: { variant: "persimmon", icon: <XIcon weight="bold" />, label: "Rejected review" },
-  fixed: { variant: "grape", icon: <CheckIcon weight="bold" />, label: "Fixed review" },
+  accepted: {
+    variant: "kale",
+    icon: <CheckIcon weight="bold" />,
+    get label() {
+      return t("dm.tasks.review_accepted");
+    },
+  },
+  rejected: {
+    variant: "persimmon",
+    icon: <XIcon weight="bold" />,
+    get label() {
+      return t("dm.tasks.review_rejected");
+    },
+  },
+  fixed: {
+    variant: "grape",
+    icon: <CheckIcon weight="bold" />,
+    get label() {
+      return t("dm.tasks.review_fixed");
+    },
+  },
 };
 
 const COUNT_FIELDS = {

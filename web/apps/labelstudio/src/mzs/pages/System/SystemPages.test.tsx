@@ -20,6 +20,10 @@ const authState = {
   permissions: { can: () => true, canAny: () => true, canAll: () => true },
 };
 
+const I18nModule = await import("../../i18n");
+/** 共享进程里跑多个测试文件：用完恢复初始 locale，避免污染原生英文断言。 */
+const initialLocale = I18nModule.getLocale();
+
 const renderPage = async (node: React.ReactNode) => {
   window.localStorage.setItem("mzs.api.mode", "mock");
   const { resetMock } = await import("../../api");
@@ -50,6 +54,7 @@ describe("mzs pages", () => {
 
   afterEach(() => {
     window.localStorage.removeItem("mzs.api.mode");
+    I18nModule.setLocale(initialLocale);
   });
 
   it("renders the overview dashboard with four cards, recent projects and a 14 day trend", async () => {

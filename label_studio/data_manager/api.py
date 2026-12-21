@@ -9,6 +9,7 @@ from core.permissions import ViewClassPermission, all_permissions
 from core.utils.common import int_from_request, load_func
 from core.utils.params import bool_from_request, cast_bool_from_str
 from data_manager.actions import get_action_form, get_all_actions, perform_action
+from core.mzs_i18n import normalize_locale, translate_dm_action_title
 from data_manager.actions.data_columns import add_or_modify_columns_enabled, set_task_data_column_values
 from data_manager.functions import accessible_projects, evaluate_predictions, get_prepare_params
 from data_manager.managers import get_fields_for_evaluation, get_visible_data_column_keys
@@ -964,6 +965,12 @@ class ProjectActionsAPI(LegacyAccessMixin, APIView):
         actions = get_all_actions(request.user, project)
         if enforced():
             actions = [action for action in actions if permitted_dm_action(request, project, action['id'])]
+        # 定开：按 action id + mzs_locale cookie 翻译标题；未登记的 action 保留服务端英文 title。
+        locale = normalize_locale(request.COOKIES.get('mzs_locale'))
+        for action in actions:
+            localized = translate_dm_action_title(action.get('id'), locale)
+            if localized:
+                action['title'] = localized
         return Response(actions)
 
     def post(self, request):

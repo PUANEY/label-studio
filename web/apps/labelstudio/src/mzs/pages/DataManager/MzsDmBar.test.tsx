@@ -41,6 +41,10 @@ const makeView = (conjunction: string, others: number) => {
   };
 };
 
+const I18nModule = await import("../../i18n");
+/** 共享进程里跑多个测试文件：用完恢复初始 locale，避免污染原生英文断言。 */
+const initialLocale = I18nModule.getLocale();
+
 const renderBar = async (view: ReturnType<typeof makeView>) => {
   window.localStorage.setItem("mzs.api.mode", "mock");
   const { resetMock } = await import("../../api");
@@ -63,6 +67,7 @@ const renderBar = async (view: ReturnType<typeof makeView>) => {
 describe("MzsDmBar 快捷筛选", () => {
   afterEach(() => {
     window.localStorage.removeItem("mzs.api.mode");
+    I18nModule.setLocale(initialLocale);
   });
 
   it("refuses to append the status filter to an OR view that already has filters", async () => {

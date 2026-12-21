@@ -14,6 +14,7 @@ import {
 import { Button, Typography, Tooltip } from "@humansignal/ui";
 import { getDocsUrl } from "../../../../../../editor/src/utils/docs";
 import { ABILITY, useAuth } from "@humansignal/core/providers/AuthProvider";
+import { t } from "../../../../i18n";
 
 declare global {
   interface Window {
@@ -176,8 +177,8 @@ const DocumentationLink = () => {
         className="inline-flex items-center gap-tighter"
         data-testid="dm-docs-data-import-link"
       >
-        See docs on importing data
-        <span className="sr-only"> (opens in a new tab)</span>
+        {t("dm.tasks.see_import_docs")}
+        <span className="sr-only"> {t("dm.tasks.opens_in_new_tab")}</span>
         <IconExternal width={20} height={20} />
       </a>
     </Typography>
@@ -223,11 +224,11 @@ export const EmptyState: FC<EmptyStateProps> = ({
       icon: <IconSearch />,
       iconBackground: "bg-warning-background",
       iconColor: "text-warning-icon",
-      title: "No tasks found",
-      description: "Try adjusting or clearing the filters to see more results",
+      title: t("dm.tasks.empty_no_tasks_found"),
+      description: t("dm.tasks.empty_no_tasks_found_hint"),
       actions: (
         <Button variant="primary" look="outlined" onClick={onClearFilters} data-testid="dm-clear-filters-button">
-          Clear Filters
+          {t("dm.tasks.clear_filters")}
         </Button>
       ),
     });
@@ -241,8 +242,8 @@ export const EmptyState: FC<EmptyStateProps> = ({
     if (userRole === "REVIEWER") {
       return renderEmptyStateLayout({
         icon: <IconCheck />,
-        title: "No tasks available for review or labeling",
-        description: "Tasks imported to this project will appear here",
+        title: t("dm.tasks.empty_no_review_tasks"),
+        description: t("dm.tasks.empty_no_review_tasks_hint"),
       });
     }
 
@@ -254,8 +255,8 @@ export const EmptyState: FC<EmptyStateProps> = ({
       if (isAutoDistribution) {
         return renderEmptyStateLayout({
           icon: <IconLsLabeling />,
-          title: "Start labeling tasks",
-          description: "Tasks you've labeled will appear here",
+          title: t("dm.tasks.empty_start_labeling"),
+          description: t("dm.tasks.empty_start_labeling_hint"),
           actions: (
             <Button
               variant="primary"
@@ -273,8 +274,8 @@ export const EmptyState: FC<EmptyStateProps> = ({
       if (isManualDistribution) {
         return renderEmptyStateLayout({
           icon: <IconInbox />,
-          title: "No tasks available",
-          description: "Tasks assigned to you will appear here",
+          title: t("dm.tasks.empty_no_tasks_assigned"),
+          description: t("dm.tasks.empty_no_tasks_assigned_hint"),
         });
       }
 
@@ -282,7 +283,7 @@ export const EmptyState: FC<EmptyStateProps> = ({
       return renderEmptyStateLayout({
         icon: <IconInbox width={40} height={40} />,
         title: "No tasks available",
-        description: "Tasks will appear here when they become available",
+        description: t("dm.tasks.empty_no_tasks_hint"),
       });
     }
   }
@@ -290,8 +291,8 @@ export const EmptyState: FC<EmptyStateProps> = ({
   // Default case: show import functionality (existing behavior for Owners/Admins/Managers)
   return renderEmptyStateLayout({
     icon: <IconUpload />,
-    title: "Import data to get your project started",
-    description: "Connect your cloud storage or upload files from your computer",
+    title: t("dm.tasks.empty_import_data"),
+    description: t("dm.tasks.empty_import_data_hint"),
     testId: "empty-state-label",
     ariaLabelledBy: "dm-empty-title",
     ariaDescribedBy: "dm-empty-desc",
@@ -306,7 +307,7 @@ export const EmptyState: FC<EmptyStateProps> = ({
             onClick={onOpenSourceStorageModal}
             data-testid="dm-connect-source-storage-button"
           >
-            Connect Cloud Storage
+            {t("dm.tasks.connect_cloud_storage")}
           </Button>
         )}
 

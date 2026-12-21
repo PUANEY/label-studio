@@ -12,6 +12,9 @@ import { ToastProvider } from "@humansignal/ui";
 globalThis.location ??= window.location;
 
 const AuthProviderModule = await import("@humansignal/core/providers/AuthProvider");
+const I18nModule = await import("../../i18n");
+/** 共享进程里跑多个测试文件：用完恢复初始 locale，避免污染原生英文断言。 */
+const initialLocale = I18nModule.getLocale();
 const ApiProviderModule = await import("../../../providers/ApiProvider");
 const UIModule = await import("@humansignal/ui");
 
@@ -60,6 +63,7 @@ describe("mzs project pages", () => {
 
   afterEach(() => {
     window.localStorage.removeItem("mzs.api.mode");
+    I18nModule.setLocale(initialLocale);
   });
 
   it("lists projects and opens the settings modal with five tabs", async () => {

@@ -9,6 +9,7 @@ import { Tooltip } from "@humansignal/ui";
 import { ImagePreview } from "./ImagePreview";
 
 import styles from "./GridPreview.module.css";
+import { t } from "../../../i18n";
 
 type Task = {
   id: number;
@@ -89,11 +90,11 @@ const TaskModal = observer(({ view, tasks, imageField, currentTaskId, setCurrent
 
   const tooltip = (
     <div className={styles.tooltip}>
-      <p>Preview of the task image to quickly navigate through the tasks and select the ones you want to work on.</p>
-      <p>Use [arrow keys] to navigate.</p>
-      <p>[Escape] to close the modal.</p>
-      <p>[Space] to select/unselect the task.</p>
-      <p>Use [scroll] to zoom in/out and [drag] to pan around while image is zoomed in.</p>
+      <p>{t("dm.tasks.grid_preview_hint")}</p>
+      <p>{t("dm.tasks.grid_preview_arrows")}</p>
+      <p>{t("dm.tasks.grid_preview_escape")}</p>
+      <p>{t("dm.tasks.grid_preview_space")}</p>
+      <p>{t("dm.tasks.grid_preview_zoom")}</p>
     </div>
   );
 
@@ -157,7 +158,7 @@ export const GridViewProvider: React.FC<GridViewProviderProps> = ({ children, da
       <ModalWindow
         open={previewOpen}
         onOpenChange={(open) => !open && onClose()}
-        title="Task Preview"
+        title={t("dm.tasks.task_preview")}
         hideHeader
         size="large"
         bodyClassName="p-0"

@@ -58,7 +58,13 @@ export const readLocaleSnapshot = (): Locale => {
   return "zh-CN";
 };
 
-let locale: Locale = readLocaleSnapshot();
+/**
+ * 测试环境固定 en-US：原生 DM / 编辑器的既有单测断言的是英文文案，
+ * 而 preload 写 localStorage 的时机早于部分模块加载，不能作为唯一手段。产品默认仍是 zh-CN。
+ */
+const IS_TEST_ENV = typeof process !== "undefined" && process.env.NODE_ENV === "test";
+
+let locale: Locale = IS_TEST_ENV ? "en-US" : readLocaleSnapshot();
 const listeners = new Set<() => void>();
 
 const applyDocumentLang = (next: Locale) => {
