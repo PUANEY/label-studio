@@ -63,8 +63,10 @@ export const zhCN = {
   "error.PRELABEL_DISABLED": "预标注已停用，不再接受新的运行",
   "error.POLICY_VERSION_CHANGED": "预标注策略已变化，请重新预览",
   "error.MAINTENANCE_LOCKED": "项目正在维护，请等待维护完成",
+  "error.MAINTENANCE_LATCH_LOST": "该清理任务的项目维护锁已释放或已属于其它任务，请重新预览并确认",
   "error.PURGE_CONFIRMATION_INVALID": "清理确认已失效，请重新预览并核对项目名",
   "error.PURGE_CONFIRMATION_REQUIRED": "整项目清理必须走预览与确认流程",
+  "error.PROJECT_NAME_MISMATCH": "项目名称不一致，请刷新后重新输入",
   "error.SNAPSHOT_EXPIRED": "交付快照已过期，请新建交付",
   "error.SOURCE_CHANGED": "素材源已变化，请核查后新建交付",
   "error.INCOMPATIBLE_CONFIG": "配置与模型能力不兼容",
@@ -72,6 +74,15 @@ export const zhCN = {
   "error.INELIGIBLE_TASKS": "所选任务不可交付",
   "error.RATE_LIMITED": "操作过于频繁，请稍后再试",
   "error.PERSISTENCE_UNAVAILABLE": "服务暂时无法保存，请稍后重试",
+
+  /* 系统提示与 API 错误（方案 D） */
+  "system.connectionRefused": "连接被拒绝",
+  "system.serverNotResponding": "服务器没有响应，请确认服务是否仍在运行。",
+  "system.runtimeError": "运行时错误",
+  "system.notFoundRedirect": "你访问的页面或资源不存在。",
+  "system.draftSaved": "草稿已保存",
+  "system.draftSaveFailed": "草稿保存失败",
+  "system.requestFailed": "请求失败",
 
   /* 全局壳 */
   "shell.brand": "迈智数",
@@ -152,9 +163,10 @@ export const zhCN = {
   "dm.filter.labeled": "已标注",
   "dm.startLabeling": "开始标注",
   "dm.prelabel": "智能标注",
-  "dm.stats": "任务 {total} · 已提交标注 {annotations} · 预测 {predictions}",
+  "dm.stats": "任务 {finished}/{total} · 已提交标注 {annotations} · 预测 {predictions}",
   "dm.filterLocked": "当前视图已锁定，无法修改筛选",
   "dm.filterFailed": "筛选没有生效，请刷新后重试",
+  "dm.filterConflict": "当前视图的筛选条件是「或」，无法叠加状态快捷筛选；请先改为「且」或清空其它筛选。",
   "dm.bar": "数据管理工具条",
 
   /* 预标注触发 */
@@ -202,6 +214,7 @@ export const zhCN = {
   "projects.deleteTitle": "删除项目",
   "projects.deleteConfirm": "确认删除项目「{name}」？该项目下的任务、标注与预测会一并删除，操作不可撤销。",
   "projects.deleted": "已删除项目 {name}",
+  "projects.deleteFailed": "删除失败，请刷新后重试",
   "projects.entered": "已进入项目 {name}",
 
   /* 两步新建 */
@@ -244,6 +257,7 @@ export const zhCN = {
   "create.discardAction": "丢弃并离开",
   "create.keepEditing": "继续编辑",
   "create.created": "已创建项目 {name}",
+  "create.retrySafe": "上次提交结果未知；直接重试会复用同一幂等键，不会重复创建项目。",
   "create.error.titleRequired": "请填写项目名称",
   "create.error.configRequired": "请填写标注配置",
 
@@ -279,7 +293,10 @@ export const zhCN = {
   "settings.prelabel.on": "已开启",
   "settings.saved": "已保存设置",
   "settings.unsavedTitle": "放弃未保存的修改",
-  "settings.unsavedConfirm": "当前标签页有未保存的修改，确认关闭并丢弃吗？",
+  "settings.unsavedConfirm": "当前标签页有未保存的修改，请选择保存、放弃或继续编辑。",
+  "settings.unsavedSave": "保存并继续",
+  "settings.unsavedDiscard": "放弃修改",
+  "settings.unsavedKeep": "继续编辑",
   "settings.close": "关闭",
 
   /* 危险操作 */
@@ -296,6 +313,7 @@ export const zhCN = {
   "danger.previewCount": "将影响 {n} 条记录",
   "danger.confirmLabel": "输入项目名称以确认",
   "danger.confirmMismatch": "项目名称不一致",
+  "danger.stalePreview": "项目在预览之后已被修改，请重新预览再确认。",
   "danger.submit": "确认并开始清理",
   "danger.job": "清理任务已受理：{number}",
   "danger.jobState.queued": "排队中",
@@ -393,6 +411,7 @@ export const zhCN = {
   "system.menus.permissionNone": "不限制权限",
   "system.menus.routeHint": "只能选择站内路由白名单，页面不会加载外部链接或脚本。",
   "system.menus.builtin": "内置菜单不可删除或停用",
+  "system.menus.capNotice": "菜单按层级返回，单页上限 {size} 条；当前共 {count} 条，请用搜索或类型筛选缩小范围。",
   "system.menus.created": "已新增菜单 {name}",
   "system.menus.updated": "已更新菜单 {name}",
   "system.menus.deleted": "已删除菜单 {name}",
@@ -459,8 +478,11 @@ export const enUS: Record<I18nKey, string> = {
   "error.PRELABEL_DISABLED": "Prelabeling is disabled and accepts no new runs",
   "error.POLICY_VERSION_CHANGED": "The prelabeling policy changed; preview again",
   "error.MAINTENANCE_LOCKED": "The project is under maintenance; wait for it to finish",
+  "error.MAINTENANCE_LATCH_LOST":
+    "The maintenance latch of this job was released or belongs to another job; preview and confirm a new purge",
   "error.PURGE_CONFIRMATION_INVALID": "The purge confirmation expired; preview again and confirm the project name",
   "error.PURGE_CONFIRMATION_REQUIRED": "Whole-project cleanup must go through preview and confirmation",
+  "error.PROJECT_NAME_MISMATCH": "The project name does not match; refresh and type it again",
   "error.SNAPSHOT_EXPIRED": "The delivery snapshot expired; create a new delivery",
   "error.SOURCE_CHANGED": "The source changed; verify it and create a new delivery",
   "error.INCOMPATIBLE_CONFIG": "The configuration is not compatible with the model capabilities",
@@ -468,6 +490,14 @@ export const enUS: Record<I18nKey, string> = {
   "error.INELIGIBLE_TASKS": "The selected tasks are not deliverable",
   "error.RATE_LIMITED": "Too many requests, try again later",
   "error.PERSISTENCE_UNAVAILABLE": "The service could not persist this right now, try again later",
+
+  "system.connectionRefused": "Connection refused",
+  "system.serverNotResponding": "Server not responding. Is it still running?",
+  "system.runtimeError": "Runtime error",
+  "system.notFoundRedirect": "The page or resource you were looking for does not exist.",
+  "system.draftSaved": "Draft saved successfully",
+  "system.draftSaveFailed": "There was an error saving your draft",
+  "system.requestFailed": "Request failed",
 
   "shell.brand": "MZS Data",
   "shell.skipToContent": "Skip to main content",
@@ -547,9 +577,11 @@ export const enUS: Record<I18nKey, string> = {
   "dm.filter.labeled": "Labeled",
   "dm.startLabeling": "Start labeling",
   "dm.prelabel": "Smart labeling",
-  "dm.stats": "Tasks {total} · Submitted annotations {annotations} · Predictions {predictions}",
+  "dm.stats": "Tasks {finished}/{total} · Submitted annotations {annotations} · Predictions {predictions}",
   "dm.filterLocked": "This view is locked; filters cannot be changed",
   "dm.filterFailed": "The filter did not apply. Refresh and retry.",
+  "dm.filterConflict":
+    "This view uses OR filters, so the status quick filter cannot be added. Switch it to AND or clear the other filters first.",
   "dm.bar": "Data manager toolbar",
 
   /* Prelabel trigger */
@@ -599,6 +631,7 @@ export const enUS: Record<I18nKey, string> = {
   "projects.deleteConfirm":
     "Delete project “{name}”? Its tasks, annotations and predictions are deleted too. This cannot be undone.",
   "projects.deleted": "Project {name} deleted",
+  "projects.deleteFailed": "Delete failed. Refresh and retry.",
   "projects.entered": "Opened project {name}",
 
   /* Two-step creation */
@@ -643,6 +676,8 @@ export const enUS: Record<I18nKey, string> = {
   "create.discardAction": "Discard and leave",
   "create.keepEditing": "Keep editing",
   "create.created": "Project {name} created",
+  "create.retrySafe":
+    "The last submission outcome is unknown; retrying reuses the same idempotency key and will not create a duplicate.",
   "create.error.titleRequired": "Please enter a project name",
   "create.error.configRequired": "Please enter the labeling config",
 
@@ -681,7 +716,10 @@ export const enUS: Record<I18nKey, string> = {
   "settings.prelabel.on": "On",
   "settings.saved": "Settings saved",
   "settings.unsavedTitle": "Discard unsaved changes",
-  "settings.unsavedConfirm": "This tab has unsaved changes. Close and discard them?",
+  "settings.unsavedConfirm": "This tab has unsaved changes. Save, discard, or keep editing?",
+  "settings.unsavedSave": "Save and continue",
+  "settings.unsavedDiscard": "Discard changes",
+  "settings.unsavedKeep": "Keep editing",
   "settings.close": "Close",
 
   /* Danger zone */
@@ -700,6 +738,7 @@ export const enUS: Record<I18nKey, string> = {
   "danger.previewCount": "{n} records will be affected",
   "danger.confirmLabel": "Type the project name to confirm",
   "danger.confirmMismatch": "The project name does not match",
+  "danger.stalePreview": "The project changed after the preview. Preview again before confirming.",
   "danger.submit": "Confirm and start",
   "danger.job": "Cleanup accepted: {number}",
   "danger.jobState.queued": "Queued",
@@ -798,6 +837,8 @@ export const enUS: Record<I18nKey, string> = {
   "system.menus.permissionNone": "No permission required",
   "system.menus.routeHint": "Only whitelisted in-app routes; pages never load external links or scripts.",
   "system.menus.builtin": "Built-in menus cannot be deleted or disabled",
+  "system.menus.capNotice":
+    "Menus are returned as a tree with a page cap of {size}; {count} in total, narrow it down with search or the type filter.",
   "system.menus.created": "Menu {name} created",
   "system.menus.updated": "Menu {name} updated",
   "system.menus.deleted": "Menu {name} deleted",

@@ -6,13 +6,12 @@
  * - 危险操作：预览 → 输入项目名确认 → 维护 Job，Job 进度轮询到终态。
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   Card,
   ColorSwatchGroup,
-  ConfirmDialog,
   Input,
   ModalWindow,
   NumberInput,
@@ -67,11 +66,13 @@ interface TabProps {
   onDirty: (dirty: boolean) => void;
   saveProject: (patch: Record<string, unknown>) => Promise<boolean>;
   saving: boolean;
+  /** 把当前标签页的保存函数交给弹窗，用于「未保存修改」拦截里的「保存并继续」。 */
+  registerSave: (save: (() => Promise<boolean>) | null) => void;
 }
 
 /* ------------------------------------------------------------------ 常规 */
 
-const GeneralTab = ({ detail, onDirty, saveProject, saving }: TabProps) => {
+const GeneralTab = ({ detail, onDirty, saveProject, saving, registerSave }: TabProps) => {
   const { t } = useI18n();
   const project = detail.project;
   const [title, setTitle] = useState(project.title);
@@ -96,14 +97,19 @@ const GeneralTab = ({ detail, onDirty, saveProject, saving }: TabProps) => {
     if (patch.sampling !== undefined) setSampling(patch.sampling);
   };
 
-  const save = async () => {
+  const save = async (): Promise<boolean> => {
     if (!title.trim()) {
       setTitleError(t("create.error.titleRequired"));
-      return;
+      return false;
     }
     setTitleError(null);
-    await saveProject({ title: title.trim(), description, color: color || null, sampling });
+    return saveProject({ title: title.trim(), description, color: color || null, sampling });
   };
+
+  useEffect(() => {
+    registerSave(save);
+    return () => registerSave(null);
+  });
 
   return (
     <div className="flex flex-col gap-wide" data-testid="mzs-settings-general">
@@ -180,7 +186,7 @@ const GeneralTab = ({ detail, onDirty, saveProject, saving }: TabProps) => {
 
 /* ------------------------------------------------------------------ 标注配置 */
 
-const ConfigTab = ({ detail, onDirty, saveProject, saving }: TabProps) => {
+const ConfigTab = ({ detail, onDirty, saveProject, saving, registerSave }: TabProps) => {
   const { t } = useI18n();
   const [config, setConfig] = useState(detail.project.label_config ?? "");
   const [message, setMessage] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
@@ -202,6 +208,16 @@ const ConfigTab = ({ detail, onDirty, saveProject, saving }: TabProps) => {
     );
     return reason === null;
   };
+
+  const save = async (): Promise<boolean> => {
+    if (!validate()) return false;
+    return saveProject({ label_config: config });
+  };
+
+  useEffect(() => {
+    registerSave(save);
+    return () => registerSave(null);
+  });
 
   return (
     <div className="flex flex-col gap-wide" data-testid="mzs-settings-config">
@@ -266,7 +282,7 @@ const ConfigTab = ({ detail, onDirty, saveProject, saving }: TabProps) => {
 
 /* ------------------------------------------------------------------ 标注界面 */
 
-const InterfaceTab = ({ detail, onDirty, saveProject, saving }: TabProps) => {
+const InterfaceTab = ({ detail, onDirty, saveProject, saving, registerSave }: TabProps) => {
   const { t } = useI18n();
   const project = detail.project;
   const [showInstruction, setShowInstruction] = useState(project.show_instruction ?? false);
@@ -279,6 +295,18 @@ const InterfaceTab = ({ detail, onDirty, saveProject, saving }: TabProps) => {
     setCollabPredictions(project.show_collab_predictions ?? false);
     onDirty(false);
   }, [project.id, project.version]);
+
+  const save = async (): Promise<boolean> =>
+    saveProject({
+      show_instruction: showInstruction,
+      expert_instruction: expertInstruction,
+      show_collab_predictions: collabPredictions,
+    });
+
+  useEffect(() => {
+    registerSave(save);
+    return () => registerSave(null);
+  });
 
   return (
     <div className="flex flex-col gap-wide" data-testid="mzs-settings-interface">
@@ -338,7 +366,15 @@ const InterfaceTab = ({ detail, onDirty, saveProject, saving }: TabProps) => {
 
 /* ------------------------------------------------------------------ 智能标注 */
 
-const PrelabelTab = ({ detail, onDirty }: { detail: ProjectDetail; onDirty: (dirty: boolean) => void }) => {
+const PrelabelTab = ({
+  detail,
+  onDirty,
+  registerSave,
+}: {
+  detail: ProjectDetail;
+  onDirty: (dirty: boolean) => void;
+  registerSave: (save: (() => Promise<boolean>) | null) => void;
+}) => {
   const { t } = useI18n();
   const toast = useToast();
   const errorMessage = useErrorMessage();
@@ -364,7 +400,7 @@ const PrelabelTab = ({ detail, onDirty }: { detail: ProjectDetail; onDirty: (dir
 
   const models = modelsQuery.data?.results ?? [];
 
-  const save = async () => {
+  const save = async (): Promise<boolean> => {
     try {
       await updatePolicy.mutateAsync({
         id: projectId,
@@ -380,10 +416,17 @@ const PrelabelTab = ({ detail, onDirty }: { detail: ProjectDetail; onDirty: (dir
       });
       toast?.show({ message: t("settings.saved"), type: ToastType.info });
       onDirty(false);
+      return true;
     } catch (error) {
       toast?.show({ message: errorMessage(error), type: ToastType.error });
+      return false;
     }
   };
+
+  useEffect(() => {
+    registerSave(save);
+    return () => registerSave(null);
+  });
 
   return (
     <div className="flex flex-col gap-wide" data-testid="mzs-settings-prelabel">
@@ -499,7 +542,13 @@ const PrelabelTab = ({ detail, onDirty }: { detail: ProjectDetail; onDirty: (dir
 
 /* ------------------------------------------------------------------ 危险操作 */
 
-const DangerTab = ({ detail }: { detail: ProjectDetail }) => {
+const DangerTab = ({
+  detail,
+  registerSave,
+}: {
+  detail: ProjectDetail;
+  registerSave: (save: (() => Promise<boolean>) | null) => void;
+}) => {
   const { t } = useI18n();
   const toast = useToast();
   const errorMessage = useErrorMessage();
@@ -509,35 +558,59 @@ const DangerTab = ({ detail }: { detail: ProjectDetail }) => {
   const preview = usePurgePreview();
   const submitPurge = useSubmitPurge();
 
-  const [kind, setKind] = useState<PurgeKind | null>(null);
-  const [ticket, setTicket] = useState<PurgePreview | null>(null);
+  /**
+   * 预览凭证与清理类型原子保存：旧请求晚到不会覆盖新请求的凭证（评审 P0-1）。
+   * version 记录预览时的项目版本，确认前再校验一次。
+   */
+  const [pending, setPending] = useState<{ kind: PurgeKind; ticket: PurgePreview | null; version: number } | null>(
+    null,
+  );
+  const requestSeq = useRef(0);
   const [nameInput, setNameInput] = useState("");
   const [jobId, setJobId] = useState<string | null>(null);
   const jobQuery = useJob(jobId ?? undefined, { enabled: !!jobId });
 
+  const closeDialog = () => {
+    // 关闭即作废在途请求。
+    requestSeq.current += 1;
+    setPending(null);
+    setNameInput("");
+  };
+
   const openPreview = async (target: PurgeKind) => {
-    setKind(target);
+    const seq = ++requestSeq.current;
+    setPending({ kind: target, ticket: null, version: project.version });
     setNameInput("");
     try {
-      setTicket(await preview.mutateAsync({ id: project.id, kind: target }));
+      const ticket = await preview.mutateAsync({ id: project.id, kind: target });
+      // 期间已关闭或换了类型：丢弃这个过期响应。
+      if (seq !== requestSeq.current) return;
+      setPending({ kind: target, ticket, version: project.version });
     } catch (error) {
-      setKind(null);
+      if (seq !== requestSeq.current) return;
+      setPending(null);
       toast?.show({ message: errorMessage(error), type: ToastType.error });
     }
   };
 
   const confirm = async () => {
-    if (!kind || !ticket) return;
+    const current = pending;
+    if (!current?.ticket) return;
+    if (current.version !== project.version) {
+      // 项目在预览之后被改过：凭证失效，要求重新预览。
+      toast?.show({ message: t("danger.stalePreview"), type: ToastType.error });
+      closeDialog();
+      return;
+    }
     try {
       const job = await submitPurge.mutateAsync({
         id: project.id,
         version: project.version,
-        confirmToken: ticket.confirm_token,
+        confirmToken: current.ticket.confirm_token,
         projectName: nameInput.trim(),
       });
       setJobId(job.id);
-      setKind(null);
-      setTicket(null);
+      closeDialog();
       toast?.show({ message: t("danger.job", { number: job.number }), type: ToastType.info });
     } catch (error) {
       toast?.show({ message: errorMessage(error), type: ToastType.error });
@@ -545,6 +618,10 @@ const DangerTab = ({ detail }: { detail: ProjectDetail }) => {
   };
 
   const job = jobQuery.data;
+
+  useEffect(() => {
+    registerSave(null);
+  }, [registerSave]);
 
   return (
     <div className="flex flex-col gap-wide" data-testid="mzs-settings-danger">
@@ -590,31 +667,21 @@ const DangerTab = ({ detail }: { detail: ProjectDetail }) => {
       )}
 
       <ModalWindow
-        open={kind !== null}
+        open={pending !== null}
         onOpenChange={(open) => {
-          if (!open) {
-            setKind(null);
-            setTicket(null);
-          }
+          if (!open) closeDialog();
         }}
         title={t("danger.previewTitle")}
         size="small"
         dataTestId="mzs-danger-dialog"
         footer={
           <div className="flex justify-end gap-tight">
-            <Button
-              look="outlined"
-              variant="neutral"
-              onClick={() => {
-                setKind(null);
-                setTicket(null);
-              }}
-            >
+            <Button look="outlined" variant="neutral" onClick={closeDialog}>
               {t("common.cancel")}
             </Button>
             <Button
               variant="negative"
-              disabled={!ticket || nameInput.trim() !== project.title}
+              disabled={!pending?.ticket || nameInput.trim() !== project.title}
               onClick={confirm}
               waiting={submitPurge.isPending}
               data-testid="mzs-danger-submit"
@@ -624,11 +691,11 @@ const DangerTab = ({ detail }: { detail: ProjectDetail }) => {
           </div>
         }
       >
-        {ticket ? (
+        {pending?.ticket ? (
           <div className="flex flex-col gap-wide">
             <p className="text-sm">
-              {t("danger.previewCount", { n: kind ? (ticket.counts[kind] ?? 0) : 0 })} ·{" "}
-              {t(`danger.${kind}` as I18nKey)}
+              {t("danger.previewCount", { n: pending.ticket.counts[pending.kind] ?? 0 })} ·{" "}
+              {t(`danger.${pending.kind}` as I18nKey)}
             </p>
             <label className="flex flex-col gap-tightest text-sm">
               <span>
@@ -666,8 +733,14 @@ export const ProjectSettingsModal = ({ projectId, onClose }: { projectId: number
 
   const [tab, setTab] = useState<TabKey>("general");
   const [dirty, setDirty] = useState(false);
-  const [closeOpen, setCloseOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  /** 未保存修改时待执行的动作：切标签页或关闭（评审 P1-4，二者共用同一拦截）。 */
+  const [pendingAction, setPendingAction] = useState<{ kind: "tab"; tab: TabKey } | { kind: "close" } | null>(null);
+  const saveRef = useRef<(() => Promise<boolean>) | null>(null);
+
+  const registerSave = useCallback((save: (() => Promise<boolean>) | null) => {
+    saveRef.current = save;
+  }, []);
 
   const detail = detailQuery.data;
 
@@ -693,9 +766,28 @@ export const ProjectSettingsModal = ({ projectId, onClose }: { projectId: number
     }
   };
 
-  const requestClose = () => {
-    if (dirty) setCloseOpen(true);
+  const proceed = (action: { kind: "tab"; tab: TabKey } | { kind: "close" }) => {
+    setPendingAction(null);
+    setDirty(false);
+    if (action.kind === "tab") setTab(action.tab);
     else onClose();
+  };
+
+  const requestTab = (next: TabKey) => {
+    if (next === tab) return;
+    if (dirty) setPendingAction({ kind: "tab", tab: next });
+    else setTab(next);
+  };
+
+  const requestClose = () => {
+    if (dirty) setPendingAction({ kind: "close" });
+    else onClose();
+  };
+
+  const saveAndProceed = async () => {
+    if (!pendingAction) return;
+    const ok = (await saveRef.current?.()) ?? false;
+    if (ok) proceed(pendingAction);
   };
 
   return (
@@ -731,7 +823,7 @@ export const ProjectSettingsModal = ({ projectId, onClose }: { projectId: number
                   className={`rounded-b-none border-b-2 ${tab === key ? "border-[var(--mzs-brand)]" : "border-transparent"}`}
                   role="tab"
                   aria-selected={tab === key}
-                  onClick={() => setTab(key)}
+                  onClick={() => requestTab(key)}
                   data-testid={`mzs-settings-tab-${key}`}
                 >
                   {t(`settings.tab.${key}` as I18nKey)}
@@ -741,37 +833,75 @@ export const ProjectSettingsModal = ({ projectId, onClose }: { projectId: number
 
             <div className="p-wide">
               {tab === "general" && (
-                <GeneralTab detail={detail} onDirty={setDirty} saveProject={saveProject} saving={saving} />
+                <GeneralTab
+                  detail={detail}
+                  onDirty={setDirty}
+                  saveProject={saveProject}
+                  saving={saving}
+                  registerSave={registerSave}
+                />
               )}
               {tab === "config" && (
-                <ConfigTab detail={detail} onDirty={setDirty} saveProject={saveProject} saving={saving} />
+                <ConfigTab
+                  detail={detail}
+                  onDirty={setDirty}
+                  saveProject={saveProject}
+                  saving={saving}
+                  registerSave={registerSave}
+                />
               )}
               {tab === "interface" && (
-                <InterfaceTab detail={detail} onDirty={setDirty} saveProject={saveProject} saving={saving} />
+                <InterfaceTab
+                  detail={detail}
+                  onDirty={setDirty}
+                  saveProject={saveProject}
+                  saving={saving}
+                  registerSave={registerSave}
+                />
               )}
-              {tab === "prelabel" && <PrelabelTab detail={detail} onDirty={setDirty} />}
-              {tab === "danger" && <DangerTab detail={detail} />}
+              {tab === "prelabel" && <PrelabelTab detail={detail} onDirty={setDirty} registerSave={registerSave} />}
+              {tab === "danger" && <DangerTab detail={detail} registerSave={registerSave} />}
             </div>
           </div>
         )}
       </ModalWindow>
 
-      <ConfirmDialog
-        open={closeOpen}
-        onOpenChange={setCloseOpen}
-        title={t("settings.unsavedTitle")}
-        okText={t("create.discardAction")}
-        cancelText={t("create.keepEditing")}
-        buttonLook="negative"
-        onOk={() => {
-          setCloseOpen(false);
-          setDirty(false);
-          onClose();
+      <ModalWindow
+        open={pendingAction !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingAction(null);
         }}
+        title={t("settings.unsavedTitle")}
+        description={t("settings.unsavedConfirm")}
+        size="small"
+        placement="center"
         dataTestId="mzs-settings-unsaved"
+        footer={
+          <div className="flex justify-end gap-tight">
+            <Button
+              look="outlined"
+              variant="neutral"
+              onClick={() => setPendingAction(null)}
+              data-testid="mzs-unsaved-keep"
+            >
+              {t("settings.unsavedKeep")}
+            </Button>
+            <Button
+              look="outlined"
+              variant="negative"
+              onClick={() => pendingAction && proceed(pendingAction)}
+              data-testid="mzs-unsaved-discard"
+            >
+              {t("settings.unsavedDiscard")}
+            </Button>
+            <Button onClick={saveAndProceed} waiting={saving} data-testid="mzs-unsaved-save">
+              {t("settings.unsavedSave")}
+            </Button>
+          </div>
+        }
       >
-        {t("settings.unsavedConfirm")}
-      </ConfirmDialog>
+        <span className="sr-only">{t("settings.unsavedConfirm")}</span>
+      </ModalWindow>
     </>
   );
 };

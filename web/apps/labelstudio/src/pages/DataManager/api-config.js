@@ -71,5 +71,8 @@ export const APIConfig = {
 
     /** Invoke a particular action */
     invokeAction: "POST:/actions",
+
+    /** 单条删除任务（定开行内操作列；契约保留的原生单条删除） */
+    deleteTask: "DELETE:/../tasks/:taskID",
   },
 };

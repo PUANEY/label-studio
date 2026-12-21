@@ -7,7 +7,7 @@
  * - 未保存离开需要确认。
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useHistory } from "react-router-dom";
 import {
   Button,
@@ -25,6 +25,7 @@ import {
   ToastType,
 } from "@humansignal/ui";
 import { ArrowLeftIcon } from "@phosphor-icons/react";
+import { MzsApiError } from "../../api/client";
 import { useCreateProject, useModels, usePermissions } from "../../api/hooks";
 import { useErrorMessage } from "../../components/StateViews";
 import { useI18n, type I18nKey } from "../../i18n";
@@ -80,6 +81,12 @@ export const CreateProjectPage = () => {
   const [configError, setConfigError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [discardOpen, setDiscardOpen] = useState(false);
+  const [retryNote, setRetryNote] = useState<string | null>(null);
+  /**
+   * 幂等键跟随「提交内容」：内容不变就复用同一个键，
+   * 只有内容变更、明确成功或被服务端明确拒绝时才换新键（评审 P0-3）。
+   */
+  const submission = useRef<{ key: string; signature: string } | null>(null);
 
   const dirty = draft.title.trim() !== "" || draft.description.trim() !== "";
 
@@ -145,30 +152,50 @@ export const CreateProjectPage = () => {
     }
 
     setSubmitError(null);
+
+    const input = {
+      title: draft.title.trim(),
+      description: draft.description.trim(),
+      label_config: draft.labelConfig,
+      // M1 只能保存关闭态；开启由服务端以 PRELABEL_UNAVAILABLE 拒绝。
+      prelabel: {
+        enabled: false,
+        trigger: draft.trigger,
+        display_threshold: draft.displayThreshold,
+        auto_accept: false,
+        accept_threshold: draft.acceptThreshold,
+      },
+    };
+    const signature = JSON.stringify(input);
+    if (!submission.current || submission.current.signature !== signature) {
+      submission.current = { key: crypto.randomUUID(), signature };
+    }
+
     try {
-      const result = await createProject.mutateAsync({
-        title: draft.title.trim(),
-        description: draft.description.trim(),
-        label_config: draft.labelConfig,
-        // M1 只能保存关闭态；开启由服务端以 PRELABEL_UNAVAILABLE 拒绝。
-        prelabel: {
-          enabled: false,
-          trigger: draft.trigger,
-          display_threshold: draft.displayThreshold,
-          auto_accept: false,
-          accept_threshold: draft.acceptThreshold,
-        },
-      });
+      const result = await createProject.mutateAsync({ input, idempotencyKey: submission.current.key });
       try {
         window.sessionStorage.removeItem(DRAFT_KEY);
       } catch {
         /* ignore */
       }
+      // 明确成功：下一次提交是新的操作，换新键。
+      submission.current = null;
+      setRetryNote(null);
       toast?.show({ message: t("create.created", { name: result.project.title }), type: ToastType.info });
       history.push(`/projects/${result.project.id}/data`);
     } catch (error) {
       // 失败留在当前步骤，输入保持不变。
       setSubmitError(errorMessage(error));
+      const status = error instanceof MzsApiError ? error.status : 0;
+      const definitelyRejected = status >= 400 && status < 500 && status !== 408 && status !== 429;
+      if (definitelyRejected) {
+        // 服务端明确拒绝、没有创建任何东西：换新键。
+        submission.current = null;
+        setRetryNote(null);
+      } else {
+        // 结果未知（超时/网络/5xx）：保留同一个键，重试不会重复创建。
+        setRetryNote(t("create.retrySafe"));
+      }
     }
   };
 
@@ -396,6 +423,11 @@ export const CreateProjectPage = () => {
               {submitError && (
                 <p className="text-sm text-negative-content" role="alert" data-testid="mzs-create-error">
                   {submitError}
+                </p>
+              )}
+              {retryNote && (
+                <p className="text-sm text-neutral-content-subtler" role="note" data-testid="mzs-create-retry-note">
+                  {retryNote}
                 </p>
               )}
             </div>

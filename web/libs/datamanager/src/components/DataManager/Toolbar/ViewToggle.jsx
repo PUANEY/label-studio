@@ -1,4 +1,5 @@
 import { inject, observer } from "mobx-react";
+import { useI18n } from "../../../i18n";
 import { SquaresFourIcon, ListIcon } from "@humansignal/icons";
 import { SegmentedControl, Tooltip } from "@humansignal/ui";
 
@@ -8,12 +9,13 @@ const viewInjector = inject(({ store }) => ({
 
 export const ViewToggle = viewInjector(
   observer(({ view, size }) => {
+    const { t } = useI18n();
     const isLocked = view?.isLockedByManager;
 
     const control = (
       <SegmentedControl
         size={size}
-        aria-label="View"
+        aria-label={t("dm.toolbar.view")}
         data-testid="dm-view-toggle"
         selectedOption={view.type}
         onChange={(type) => view.setType(type)}

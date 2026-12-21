@@ -1,5 +1,6 @@
 import React, { Component } from "react";
 import { ErrorDialog } from "../components/Error/ErrorDialog";
+import { t } from "../mzs/i18n";
 import { captureException } from "../config/Sentry";
 
 export const ErrorContext = React.createContext();
@@ -49,7 +50,12 @@ export default class ErrorBoundary extends Component {
       // It is not actionable to the user, let's not show it
       return (
         <ErrorDialog
-          error={{ title: "Runtime error", message: error, onGoBack: goBack, onReload: () => location.reload() }}
+          error={{
+            title: t("system.runtimeError"),
+            message: error,
+            onGoBack: goBack,
+            onReload: () => location.reload(),
+          }}
           onClose={() => location.reload()}
           dataTestId="runtime-error-dialog"
         />

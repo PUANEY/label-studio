@@ -38,6 +38,7 @@ import type {
   UserPreferences,
 } from "../../types";
 import { MzsApiError, type MzsRequestOptions, type QueryParams } from "../client";
+import { validateLabelConfig } from "../../utils/labelConfig";
 import {
   DEFAULT_LABEL_CONFIG,
   defaultPolicy,
@@ -474,7 +475,11 @@ class MockServer {
         const title = String(input.title ?? "").trim();
         const labelConfig = String(input.label_config ?? "").trim();
         if (!title) fields.title = ["项目名称必填"];
-        if (!labelConfig) fields.label_config = ["标注配置必填"];
+        // 与前端同一套结构校验：非空但非法的 XML 同样拒绝，避免 mock 比真实后端宽松。
+        const configError = validateLabelConfig(labelConfig);
+        if (configError === "empty") fields.label_config = ["标注配置必填"];
+        else if (configError === "missing-view") fields.label_config = ["标注配置必须是包含 <View>…</View> 的 XML"];
+        else if (configError === "missing-control") fields.label_config = ["标注配置缺少可用的标注控件"];
 
         const prelabel = input.prelabel;
         if (prelabel?.enabled) {
@@ -738,7 +743,12 @@ class MockServer {
 
       const fields: Record<string, string[]> = {};
       if (body.title !== undefined && !String(body.title).trim()) fields.title = ["项目名称必填"];
-      if (body.label_config !== undefined && !String(body.label_config).trim()) fields.label_config = ["标注配置必填"];
+      if (body.label_config !== undefined) {
+        const configError = validateLabelConfig(String(body.label_config));
+        if (configError === "empty") fields.label_config = ["标注配置必填"];
+        else if (configError === "missing-view") fields.label_config = ["标注配置必须是包含 <View>…</View> 的 XML"];
+        else if (configError === "missing-control") fields.label_config = ["标注配置缺少可用的标注控件"];
+      }
       if (Object.keys(fields).length) fail(400, "INVALID_PARAMETER", "invalid project", fields);
 
       if (body.title !== undefined) project.title = String(body.title).trim();
@@ -755,8 +765,11 @@ class MockServer {
     }
 
     if (method === "DELETE") {
-      // 前端 mock 扩展：契约里删除项目仍走原生接口。
+      // 前端 mock 扩展：契约里删除项目仍走原生接口。与后端一致：带了 project_name 就必须与当前项目名一致。
       this.requirePermission("projects.delete");
+      if ("project_name" in body && body.project_name !== project.title) {
+        fail(409, "PROJECT_NAME_MISMATCH", "project name does not match");
+      }
       this.state.deletedProjects.add(project.id);
       this.state.projects = this.state.projects.filter((item) => item.id !== project.id);
       delete this.state.policies[project.id];

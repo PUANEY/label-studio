@@ -13,6 +13,7 @@ globalThis.location ??= window.location;
 
 const AuthProviderModule = await import("@humansignal/core/providers/AuthProvider");
 const ApiProviderModule = await import("../../../providers/ApiProvider");
+const UIModule = await import("@humansignal/ui");
 
 const authState = {
   user: { id: 3, email: "admin@mzs.local", first_name: "王", last_name: "十九" },
@@ -22,14 +23,21 @@ const authState = {
   permissions: { can: () => true, canAny: () => true, canAll: () => true },
 };
 
-const renderPage = async (node: React.ReactNode, path = "/") => {
-  window.localStorage.setItem("mzs.api.mode", "mock");
-  const { resetMock } = await import("../../api");
+const renderPage = async (
+  node: React.ReactNode,
+  path = "/",
+  mode = "mock",
+  prepare?: (queryClient: QueryClient) => void,
+) => {
+  // setMode 同时重置模块级解析缓存：否则上一个用例解析出的 mock 会残留到 real 用例。
+  const { resetMock, setMode } = await import("../../api");
+  setMode(mode);
   resetMock();
   const { setLocale } = await import("../../i18n");
   setLocale("zh-CN");
 
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  prepare?.(queryClient);
   return {
     queryClient,
     ...render(
@@ -89,6 +97,95 @@ describe("mzs project pages", () => {
 
     await userEvent.click(screen.getByTestId("mzs-danger-submit"));
     expect(await screen.findByTestId("mzs-danger-job")).toBeTruthy();
+  });
+
+  it("deletes a project only after the typed name matches (AC-03-09)", async () => {
+    const { ProjectsListPage } = await import("./ProjectsListPage");
+    await renderPage(<ProjectsListPage />, "/projects");
+    await screen.findByTestId("mzs-projects-table");
+
+    await userEvent.click(screen.getByTestId("mzs-project-delete-44"));
+    const confirm = await screen.findByTestId("mzs-project-delete-confirm");
+    expect(confirm.hasAttribute("disabled")).toBe(true);
+
+    // 错误名称：提示不一致，不能确认。
+    const input = screen.getByTestId("mzs-project-delete-name");
+    await userEvent.type(input, "错误名称");
+    expect(screen.getByText("项目名称不一致")).toBeTruthy();
+    expect(confirm.hasAttribute("disabled")).toBe(true);
+
+    // 正确名称：mock 与后端一致，按 project_name 校验后删除。
+    await userEvent.clear(input);
+    await userEvent.type(input, "导入功能自动化测试");
+    await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
+    await userEvent.click(confirm);
+    await waitFor(() => expect(screen.queryByTestId("mzs-project-delete-44")).toBeNull());
+  });
+
+  it("sends the typed name to the native delete and keeps the dialog open on a mismatch", async () => {
+    const calls: Array<[string, Record<string, unknown> | undefined]> = [];
+    let outcome: unknown = {
+      status: 409,
+      error: "Conflict",
+      response: { detail: "The project name does not match.", code: "PROJECT_NAME_MISMATCH" },
+    };
+    spyOn(ApiProviderModule, "useAPI").mockReturnValue({
+      callApi: mock(async (name: string, options?: Record<string, unknown>) => {
+        calls.push([name, options]);
+        return outcome;
+      }),
+    } as never);
+    // Radix Toast 在 happy-dom 里不渲染文本，直接记录 show 调用。
+    const shown: Array<{ message: string; type?: string }> = [];
+    const toastSpy = spyOn(UIModule, "useToast").mockReturnValue({
+      show: mock((toast: { message: string; type?: string }) => {
+        shown.push(toast);
+        return "toast";
+      }),
+      dismiss: mock(() => undefined),
+    } as never);
+    const { ProjectsListPage } = await import("./ProjectsListPage");
+    const { MOCK_ALL_PROJECTS } = await import("../../api/mock/seed");
+    const { mzsKeys } = await import("../../api/hooks");
+    await renderPage(<ProjectsListPage />, "/projects", "real", (client) => {
+      // real 模式下没有后端：渲染前用种子数据填充权限与列表，且不重新拉取。
+      client.setQueryDefaults(["mzs"], { staleTime: Number.POSITIVE_INFINITY, retry: false });
+      client.setQueryData(mzsKeys.access, {
+        organization_id: 1,
+        user_id: 3,
+        permissions: ["projects.view", "projects.change", "projects.delete"],
+        menu_tree: [],
+        access_version: 1,
+      });
+      client.setQueryData(mzsKeys.projects({ q: undefined, status: undefined, page: 1, page_size: 30 }), {
+        count: MOCK_ALL_PROJECTS.length,
+        results: MOCK_ALL_PROJECTS,
+        next: null,
+        previous: null,
+      });
+    });
+    await screen.findByTestId("mzs-projects-table");
+
+    await userEvent.click(screen.getByTestId("mzs-project-delete-44"));
+    await userEvent.type(await screen.findByTestId("mzs-project-delete-name"), "导入功能自动化测试");
+    const confirm = screen.getByTestId("mzs-project-delete-confirm");
+    await waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
+
+    // 后端拒绝（如弹窗打开后项目被改名）：不提示成功，弹窗保留并显示可翻译的错误。
+    await userEvent.click(confirm);
+    await waitFor(() => expect(shown).toHaveLength(1));
+    expect(shown[0]).toEqual({ message: "项目名称不一致，请刷新后重新输入", type: "error" });
+    expect(screen.getByTestId("mzs-project-delete-dialog")).toBeTruthy();
+    expect(calls).toEqual([
+      ["deleteProject", { params: { pk: 44 }, body: { project_name: "导入功能自动化测试" }, suppressError: true }],
+    ]);
+
+    outcome = { $meta: { ok: true } };
+    await userEvent.click(confirm);
+    await waitFor(() => expect(screen.queryByTestId("mzs-project-delete-dialog")).toBeNull());
+    expect(calls).toHaveLength(2);
+    expect(shown[1]).toEqual({ message: "已删除项目 导入功能自动化测试", type: "info" });
+    toastSpy.mockRestore();
   });
 
   it("keeps the two-step form input and guards unsaved navigation", async () => {

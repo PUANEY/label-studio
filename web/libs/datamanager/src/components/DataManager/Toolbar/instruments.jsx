@@ -1,4 +1,5 @@
 import { isStarterCloudPlan } from "@humansignal/core";
+import { useI18n } from "../../../i18n";
 import { cn } from "../../../utils/bem";
 import { ErrorBox } from "../../Common/ErrorBox";
 import { FieldsButton } from "../../Common/FieldsButton";
@@ -26,7 +27,8 @@ const style = {
  * If expired it renders disabled Import button with a tooltip.
  */
 const ImportButtonWithChecks = ({ size }) => {
-  const simpleButton = <ImportButton size={size}>Import</ImportButton>;
+  const { t } = useI18n();
+  const simpleButton = <ImportButton size={size}>{t("dm.toolbar.import")}</ImportButton>;
   const isOpenSource = !window.APP_SETTINGS.billing;
   // Check if user is on Starter Cloud plan
   const isStarterCloud = isStarterCloudPlan();
@@ -58,11 +60,30 @@ const ImportButtonWithChecks = ({ size }) => {
     >
       <div className={cn("button-wrapper").toClassName()}>
         <ImportButton disabled size={size}>
-          Import
+          {t("dm.toolbar.import")}
         </ImportButton>
       </div>
     </Tooltip>
   );
+};
+
+const ColumnsInstrument = ({ size }) => {
+  const { t } = useI18n();
+  return (
+    <FieldsButton
+      multiSelect={true}
+      title={t("dm.toolbar.columns")}
+      size={size}
+      style={style}
+      openUpwardForShortViewport={false}
+      showProjectDefaultsFooter
+    />
+  );
+};
+
+const ExportLabel = () => {
+  const { t } = useI18n();
+  return t("dm.toolbar.export");
 };
 
 export const instruments = {
@@ -73,16 +94,7 @@ export const instruments = {
     return <DensityToggle size={size} />;
   },
   columns: ({ size }) => {
-    return (
-      <FieldsButton
-        multiSelect={true}
-        title={"Columns"}
-        size={size}
-        style={style}
-        openUpwardForShortViewport={false}
-        showProjectDefaultsFooter
-      />
-    );
+    return <ColumnsInstrument size={size} />;
   },
   filters: ({ size }) => {
     return <FiltersPane size={size} style={style} />;
@@ -121,7 +133,9 @@ export const instruments = {
   "export-button": ({ size }) => {
     return (
       <Interface name="export">
-        <ExportButton size={size}>Export</ExportButton>
+        <ExportButton size={size}>
+          <ExportLabel />
+        </ExportButton>
       </Interface>
     );
   },

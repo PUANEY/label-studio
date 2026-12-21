@@ -11,6 +11,8 @@ import { ErrorDialog, type ErrorDialogContent } from "../components/Error/ErrorD
 import { API_CONFIG } from "../config/ApiConfig";
 import { absoluteURL, isDefined } from "../utils/helpers";
 import { ToastType, useToast } from "@humansignal/ui";
+import { statusToErrorCode, translateErrorCode } from "@humansignal/core/lib/i18n/errors";
+import { t } from "../mzs/i18n";
 import { captureException } from "../config/Sentry";
 
 // Duration for toast errors
@@ -44,7 +46,7 @@ const apiErrorDialog = (
   const { isShutdown, title, message, stacktrace, ...formattedError } = errorDetails;
   if (isShutdown) {
     return {
-      error: { possum: false, title: "Connection refused", message: "Server not responding. Is it still running?" },
+      error: { possum: false, title: t("system.connectionRefused"), message: t("system.serverNotResponding") },
       closable: false,
     };
   }
@@ -86,8 +88,12 @@ export const ApiProvider = forwardRef<ApiContextType, PropsWithChildren<Record<s
 
       // Show toast for 4xx without validation errors
       if (is4xx && !containsValidationErrors) {
+        // 优先按稳定 code 翻译；旧接口没有 code 时按状态映射，技术信息保留在括号里。
+        const responseCode = (result.response as { error?: { code?: string } } | undefined)?.error?.code;
+        const code = responseCode ?? statusToErrorCode(Number(status));
+        const localized = translateErrorCode(code, errorDetails.title);
         toast?.show({
-          message: `${errorDetails.title}: ${errorDetails.message}`,
+          message: `${localized}（${errorDetails.message}）`,
           type: ToastType.error,
           duration: API_ERROR_TOAST_DURATION,
         });
@@ -124,7 +130,7 @@ export const ApiProvider = forwardRef<ApiContextType, PropsWithChildren<Record<s
         redirectUrl = absoluteURL("/projects");
       }
 
-      sessionStorage.setItem("redirectMessage", "The page or resource you were looking for does not exist.");
+      sessionStorage.setItem("redirectMessage", t("system.notFoundRedirect"));
       location.href = redirectUrl;
     }
   }, []);

@@ -7,10 +7,11 @@
  * - 开始标注复用 DM 既有的 startLabelStream；智能标注打开预标注触发弹窗。
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { observer } from "mobx-react";
 import { Button, useToast, ToastType } from "@humansignal/ui";
 import { PlayIcon, SparkleIcon } from "@phosphor-icons/react";
+import { usePermissions } from "../../api/hooks";
 import { useI18n } from "../../i18n";
 import { PrelabelTriggerModal } from "./PrelabelTriggerModal";
 import "./DmBar.css";
@@ -25,6 +26,8 @@ type QuickFilter = "all" | "unlabeled" | "labeled";
 
 interface DmView {
   id: string | number;
+  /** 视图筛选的连接方式：and / or。 */
+  conjunction?: string;
   filters: Array<{
     filter?: { id?: string };
     setFilter: (type: unknown, save?: boolean) => void;
@@ -39,15 +42,32 @@ interface DmView {
   selected?: { snapshot?: { all?: boolean; included?: number[] } };
 }
 
+/** DM store 里的项目与任务计数（原生 DM 接口返回的精简字段）。 */
+interface DmProject {
+  task_count?: number;
+  queue_total?: number;
+  queue_done?: number;
+  annotation_count?: number;
+}
+
+interface DmTaskStore {
+  total?: number;
+  totalAnnotations?: number;
+  totalPredictions?: number;
+}
+
 interface DmStore {
   mode?: string;
   currentView?: DmView;
-  taskStore?: { total?: number };
+  taskStore?: DmTaskStore;
+  project?: DmProject;
   startLabelStream?: (options?: { pushState?: boolean }) => void;
 }
 
 export interface DmInstance {
   store?: DmStore;
+  on?: (event: string, handler: () => void) => void;
+  off?: (event: string, handler: () => void) => void;
 }
 
 interface MzsDmBarProps {
@@ -59,12 +79,27 @@ interface MzsDmBarProps {
 export const MzsDmBar = observer(({ dm, projectId, projectTitle }: MzsDmBarProps) => {
   const { t } = useI18n();
   const toast = useToast();
+  const { has } = usePermissions();
+  const canRunPrelabel = has("prelabel.run");
   const [quick, setQuick] = useState<QuickFilter>("all");
   const [prelabelOpen, setPrelabelOpen] = useState(false);
   /** 进行中的筛选操作：只用于忽略连点，不阻塞界面。 */
   const inFlight = useRef(false);
+  /** 项目与任务计数在 DM 里是冻结 JSON，不会触发 observer：监听数据事件强制重读。 */
+  const [, forceRefresh] = useReducer((value: number) => value + 1, 0);
+
+  useEffect(() => {
+    const handler = () => forceRefresh();
+    dm.on?.("dataFetched", handler);
+    dm.on?.("modeChanged", handler);
+    return () => {
+      dm.off?.("dataFetched", handler);
+      dm.off?.("modeChanged", handler);
+    };
+  }, [dm]);
 
   const store = dm.store;
+  const project = store?.project;
   const view = store?.currentView;
   const mode = store?.mode ?? "explorer";
   const total = store?.taskStore?.total ?? 0;
@@ -87,6 +122,15 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle }: MzsDmBarProps
 
     try {
       const matching = currentView.filters.filter((item) => item.filter?.id === QUICK_FILTER_ID);
+
+      // 快捷状态必须作独立 AND：视图是「或」且已有其它条件时拒绝叠加，
+      // 否则会变成「有预测 OR 已完成」这类静默放宽（评审 P0-2）。
+      const others = currentView.filters.filter((item) => item.filter?.id !== QUICK_FILTER_ID);
+      if (next !== "all" && currentView.conjunction === "or" && others.length > 0) {
+        toast?.show({ message: t("dm.filterConflict"), type: ToastType.error });
+        setQuick("all");
+        return;
+      }
       // 只保留一行，避免历史残留叠加成 AND。
       matching.slice(1).forEach((item) => item.delete());
       let filter = matching[0];
@@ -154,20 +198,27 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle }: MzsDmBarProps
           >
             {t("dm.startLabeling")}
           </Button>
-          <Button
-            size="small"
-            look="outlined"
-            variant="neutral"
-            onClick={() => setPrelabelOpen(true)}
-            leading={<SparkleIcon />}
-            data-testid="mzs-dm-prelabel"
-          >
-            {t("dm.prelabel")}
-          </Button>
+          {canRunPrelabel && (
+            <Button
+              size="small"
+              look="outlined"
+              variant="neutral"
+              onClick={() => setPrelabelOpen(true)}
+              leading={<SparkleIcon />}
+              data-testid="mzs-dm-prelabel"
+            >
+              {t("dm.prelabel")}
+            </Button>
+          )}
         </div>
 
         <span className="mzs-dm-bar__stats" data-testid="mzs-dm-stats">
-          {t("dm.stats", { total, annotations: 0, predictions: 0 })}
+          {t("dm.stats", {
+            total: project?.task_count ?? total,
+            finished: project?.queue_done ?? 0,
+            annotations: store?.taskStore?.totalAnnotations ?? project?.annotation_count ?? 0,
+            predictions: store?.taskStore?.totalPredictions ?? 0,
+          })}
         </span>
       </div>
 

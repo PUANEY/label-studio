@@ -14,6 +14,8 @@ import { ExportPage } from "../ExportPage/ExportPage";
 import { clearProjectHotkeysRuntime } from "@humansignal/app-common/pages/AccountSettings/hooks/useHotkeys";
 import { initializeDataManager } from "./initializeDataManager";
 import { MzsDmBar } from "../../mzs/pages/DataManager/MzsDmBar";
+import { ProjectSettingsModal } from "../../mzs/pages/Projects/ProjectSettingsModal";
+import { usePermissions } from "../../mzs/api/hooks";
 import { useReloadDataManagerOnProjectChange } from "./useReloadDataManagerOnProjectChange";
 import { sanitizeHtml } from "../../../../../libs/editor/src/utils/sanitizeHtml";
 
@@ -35,10 +37,12 @@ export const DataManagerPage = ({ ...props }) => {
   const history = useHistory();
   const api = useAPI();
   const { project } = useProject();
+  const { has } = usePermissions();
   const setContextProps = useContextProps();
   const [crashed, _setCrashed] = useState(false);
   const [dmInstance, setDmInstance] = useState(null);
   const [dmMode, setDmMode] = useState("explorer");
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [loading, setLoading] = useState(!window.DataManager || !window.LabelStudio);
   const dataManagerRef = useRef();
   /** Bumped in destroyDM so in-flight init after unmount cannot construct a detached DM. */
@@ -66,7 +70,16 @@ export const DataManagerPage = ({ ...props }) => {
 
     const created = await initializeDataManager(
       root.current,
-      props,
+      {
+        ...props,
+        // 行内操作列的按钮级授权（审计 P1-4）：只进入标注 / 可删除。
+        interfaces: {
+          ...(props?.interfaces ?? {}),
+          mzsRowActions: true,
+          mzsRowLabel: has("annotations.create"),
+          mzsRowDelete: has("tasks.delete"),
+        },
+      },
       {
         ...params,
         project,
@@ -111,8 +124,9 @@ export const DataManagerPage = ({ ...props }) => {
       }
     });
 
+    // 设置入口复用统一弹窗（审计 P1-4）；旧深链 /projects/:id/settings 仍可直接访问。
     dataManager.on("settingsClicked", () => {
-      history.push(buildLink("/settings/labeling", { id: params?.id ?? project?.id }));
+      setSettingsOpen(true);
     });
 
     dataManager.on("importClicked", () => {
@@ -237,6 +251,10 @@ export const DataManagerPage = ({ ...props }) => {
         {/* Allow this to exist before the DataManager is initialized as the async app.fetchData call eventually calls startLabeling, and that requires the root element to exist */}
         <div ref={root} className={cn("datamanager").toClassName()} />
       </div>
+
+      {settingsOpen && projectId !== undefined && (
+        <ProjectSettingsModal projectId={projectId} onClose={() => setSettingsOpen(false)} />
+      )}
     </>
   );
 };

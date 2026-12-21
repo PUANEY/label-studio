@@ -1,103 +1,59 @@
 /**
- * 轻量 i18n：模块级 locale store + useSyncExternalStore。
- *
- * 首屏用同源 cookie / localStorage 快照快读（不闪回），账户偏好加载完成后再对齐；
- * 非 React 调用方（面包屑标题、document.title）也能直接用 `t()`。
+ * 定开域 i18n：字典与格式化在此，locale 运行时复用 `@humansignal/core/lib/i18n`，
+ * 让原生 DM / 编辑器与定开页面共用同一份 locale（方案 A）。
  */
 
 import { useCallback, useSyncExternalStore } from "react";
-import type { Locale } from "../types";
+import { translateErrorCode as coreTranslateErrorCode } from "@humansignal/core/lib/i18n/errors";
+import {
+  getLocale as getCoreLocale,
+  readLocaleSnapshot as readCoreSnapshot,
+  registerStrings,
+  setLocale as setCoreLocale,
+  subscribeLocale as subscribeCoreLocale,
+  t as coreT,
+  type Locale,
+} from "@humansignal/core/lib/i18n";
 import { dictionaries, type I18nKey } from "./dictionary";
 
 export type { I18nKey };
+export type { Locale } from "@humansignal/core/lib/i18n";
 
-const STORAGE_KEY = "mzs.locale";
-const COOKIE_KEY = "mzs_locale";
+// 定开字典以 `mzs.` 前缀注册，避免与原生模块的 key 冲突。
+const MZS_PREFIX = "mzs.";
 
-const isLocale = (value: unknown): value is Locale => value === "zh-CN" || value === "en-US";
+const mzsStrings = Object.fromEntries(
+  Object.entries(dictionaries["zh-CN"]).map(([key, zh]) => [
+    `${MZS_PREFIX}${key}`,
+    { "zh-CN": zh, "en-US": dictionaries["en-US"][key as I18nKey] ?? zh },
+  ]),
+);
 
-const readCookie = (name: string): string | null => {
-  const match = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]*)`));
-  return match ? decodeURIComponent(match[1]) : null;
-};
+registerStrings(mzsStrings);
 
-const writeCookie = (name: string, value: string) => {
-  // 同源首屏快照：服务端模板也会读这个 cookie，写入必须同步且兼容旧浏览器。
-  // biome-ignore lint/suspicious/noDocumentCookie: 快照 cookie 需要同步写入，Cookie Store API 不可用时无法降级
-  document.cookie = `${name}=${encodeURIComponent(value)}; path=/; max-age=31536000; SameSite=Lax`;
-};
-
-/**
- * 首屏快照：cookie > localStorage > zh-CN。
- * 面向迈智数客户，首次访问默认中文；账户偏好加载完成后对齐。浏览器语言不参与首屏判断。
- */
-export const readLocaleSnapshot = (): Locale => {
-  try {
-    const fromCookie = readCookie(COOKIE_KEY);
-    if (isLocale(fromCookie)) return fromCookie;
-    const stored = window.localStorage.getItem(STORAGE_KEY);
-    if (isLocale(stored)) return stored;
-  } catch {
-    /* ignore */
-  }
-  return "zh-CN";
-};
-
-let locale: Locale = typeof document === "undefined" ? "zh-CN" : readLocaleSnapshot();
-const listeners = new Set<() => void>();
-
-const applyDocumentLang = (next: Locale) => {
-  if (typeof document === "undefined") return;
-  document.documentElement.setAttribute("lang", next);
-};
-
-applyDocumentLang(locale);
-
-export const getLocale = () => locale;
-
-export const subscribeLocale = (listener: () => void) => {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-};
-
-/** 切换语言并写入本地快照；是否同步到账户由调用方决定（PATCH /me/preferences）。 */
-export const setLocale = (next: Locale) => {
-  if (next === locale) return;
-  locale = next;
-  applyDocumentLang(next);
-  try {
-    window.localStorage.setItem(STORAGE_KEY, next);
-    writeCookie(COOKIE_KEY, next);
-  } catch {
-    /* ignore */
-  }
-  for (const listener of listeners) listener();
-};
+export const readLocaleSnapshot = readCoreSnapshot;
+export const getLocale = getCoreLocale;
+export const setLocale = setCoreLocale;
+export const subscribeLocale = subscribeCoreLocale;
 
 export type TranslateVars = Record<string, string | number>;
 
-export const t = (key: I18nKey, vars?: TranslateVars): string => {
-  const template = dictionaries[locale][key] ?? dictionaries["zh-CN"][key] ?? key;
-  if (!vars) return template;
-  return template.replace(/\{(\w+)\}/g, (match, name: string) => (name in vars ? String(vars[name]) : match));
-};
+/** 定开字典的 key 不带前缀；原生模块请直接用 core 的 `t()`。 */
+export const t = (key: I18nKey, vars?: TranslateVars): string => coreT(`${MZS_PREFIX}${key}`, vars);
 
-/** 稳定错误码 → 本地化文案；未知 code 回落到服务端 message。 */
-export const translateErrorCode = (code: string | undefined, fallback: string): string => {
-  if (!code) return fallback;
-  const key = `error.${code}` as I18nKey;
-  return key in dictionaries["zh-CN"] ? t(key) : fallback;
-};
+/** 稳定错误码 → 本地化文案；未知 code 回落到服务端 message。字典以 core 为准（方案 D）。 */
+export const translateErrorCode = (code: string | undefined, fallback: string): string =>
+  coreTranslateErrorCode(code, fallback);
 
 export const useI18n = () => {
-  const current = useSyncExternalStore(subscribeLocale, getLocale, getLocale);
+  const current = useSyncExternalStore(subscribeCoreLocale, getCoreLocale, getCoreLocale);
   const translate = useCallback((key: I18nKey, vars?: TranslateVars) => t(key, vars), [current]);
 
-  return { locale: current, t: translate, setLocale, isZh: current === "zh-CN" };
+  return { locale: current, t: translate, setLocale: setCoreLocale, isZh: current === "zh-CN" };
 };
 
 /** 菜单/项目等业务对象的双语字段。 */
-export const pickTitle = (item: { title_zh?: string; title_en?: string }, current: Locale = locale): string =>
+export const pickTitle = (item: { title_zh?: string; title_en?: string }, current: Locale = getCoreLocale()): string =>
   (current === "zh-CN" ? item.title_zh : item.title_en) || item.title_zh || item.title_en || "";
 
 const dateTimeFormatters = new Map<string, Intl.DateTimeFormat>();
@@ -107,9 +63,10 @@ export const formatDateTime = (iso: string | null | undefined): string => {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
 
-  let formatter = dateTimeFormatters.get(locale);
+  const activeLocale = getCoreLocale();
+  let formatter = dateTimeFormatters.get(activeLocale);
   if (!formatter) {
-    formatter = new Intl.DateTimeFormat(locale, {
+    formatter = new Intl.DateTimeFormat(activeLocale, {
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
@@ -117,12 +74,12 @@ export const formatDateTime = (iso: string | null | undefined): string => {
       minute: "2-digit",
       hour12: false,
     });
-    dateTimeFormatters.set(locale, formatter);
+    dateTimeFormatters.set(activeLocale, formatter);
   }
   return formatter.format(date);
 };
 
-export const formatNumber = (value: number): string => new Intl.NumberFormat(locale).format(value);
+export const formatNumber = (value: number): string => new Intl.NumberFormat(getCoreLocale()).format(value);
 
 /** 字节数格式化；未知（null）时由调用方决定文案，不冒充 0。 */
 export const formatBytes = (bytes: number): string => {

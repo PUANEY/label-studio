@@ -307,11 +307,15 @@ export const useProject = (id: number | undefined, options: { enabled?: boolean 
     retry: false,
   });
 
+/**
+ * 创建项目。幂等键由调用方按「提交草稿」持有：同一份内容重试必须复用同一个键，
+ * 只有内容变更或明确成功/被拒绝后才换新键，避免超时重试造成重复创建（评审 P0-3）。
+ */
 export const useCreateProject = () => {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (input: CreateProjectInput) =>
-      request<ProjectDetail>("POST", "/projects", { body: input, idempotencyKey: crypto.randomUUID() }),
+    mutationFn: ({ input, idempotencyKey }: { input: CreateProjectInput; idempotencyKey: string }) =>
+      request<ProjectDetail>("POST", "/projects", { body: input, idempotencyKey }),
     onSuccess: () => invalidateProject(queryClient),
   });
 };

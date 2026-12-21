@@ -89,6 +89,30 @@ describe("mzs mock projects", () => {
     );
   });
 
+  it("rejects an invalid label config without creating anything", async () => {
+    const before = await call<{ count: number }>("GET", "/projects", { params: { page: 1, page_size: 100 } });
+
+    await expectApiError(
+      call("POST", "/projects", {
+        body: { title: "非法配置", label_config: "not xml at all" },
+        idempotencyKey: "bad-config-1",
+      }),
+      400,
+      "INVALID_PARAMETER",
+    );
+    await expectApiError(
+      call("POST", "/projects", {
+        body: { title: "没有控件", label_config: "<View></View>" },
+        idempotencyKey: "bad-config-2",
+      }),
+      400,
+      "INVALID_PARAMETER",
+    );
+
+    const after = await call<{ count: number }>("GET", "/projects", { params: { page: 1, page_size: 100 } });
+    expect(after.data.count).toBe(before.data.count);
+  });
+
   it("records workbench start idempotently and moves a pending project to in progress", async () => {
     const first = await call<{ started_at: string }>("POST", "/projects/45/workbench/start", { body: {} });
     const second = await call<{ started_at: string }>("POST", "/projects/45/workbench/start", { body: {} });

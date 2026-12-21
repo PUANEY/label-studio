@@ -1,4 +1,5 @@
 import { inject } from "mobx-react";
+import { useI18n } from "../../../i18n";
 import { Button, ButtonGroup } from "@humansignal/ui";
 import { Interface } from "../../Common/Interface";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -21,6 +22,7 @@ const injector = inject(({ store }) => {
 });
 
 export const LabelButton = injector(({ store, canLabel, size, target, selectedCount }) => {
+  const { t } = useI18n();
   const disabled = target === "annotations";
   const triggerRef = useRef();
   const [isOpen, setIsOpen] = useState(false);
@@ -94,14 +96,13 @@ export const LabelButton = injector(({ store, canLabel, size, target, selectedCo
             style={primaryStyle}
             onClick={onLabelAll}
           >
-            Label {selectedCount ? selectedCount : "All"} Task
-            {!selectedCount || selectedCount > 1 ? "s" : ""}
+            {selectedCount ? t("dm.toolbar.label_n_tasks", { count: selectedCount }) : t("dm.toolbar.label_all_tasks")}
           </Button>
           <Dropdown.Trigger
             alignment="bottom-right"
             content={
               <Menu size="compact">
-                <Menu.Item onClick={onLabelVisible}>Label Tasks As Displayed</Menu.Item>
+                <Menu.Item onClick={onLabelVisible}>{t("dm.toolbar.label_tasks_as_displayed")}</Menu.Item>
               </Menu>
             }
           >

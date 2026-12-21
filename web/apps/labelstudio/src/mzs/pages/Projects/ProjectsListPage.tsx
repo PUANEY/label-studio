@@ -3,13 +3,14 @@
  * 数据来自 GET /api/mzs/v1/projects（q / status / page / page_size，默认 30）。
  */
 
-import { useMemo, useState } from "react";
-import { Link, useHistory } from "react-router-dom";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useHistory, useLocation } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Button,
-  ConfirmDialog,
   DataTable,
+  Input,
+  ModalWindow,
   SearchInput,
   Select,
   Typography,
@@ -20,6 +21,7 @@ import {
 import { FolderSimplePlusIcon } from "@phosphor-icons/react";
 import { useAPI } from "../../../providers/ApiProvider";
 import { mzsRequest } from "../../api";
+import { MzsApiError } from "../../api/client";
 import { mzsKeys, useMzsMode, usePermissions, useProjects, useStartWorkbench } from "../../api/hooks";
 import { ErrorState, LoadingState, NoPermissionState, useErrorMessage } from "../../components/StateViews";
 import { ProgressCell, StatusBadge } from "../../components/ProjectBits";
@@ -29,6 +31,14 @@ import { RowAction, TableFooter } from "../System/shared";
 import { ProjectSettingsModal } from "./ProjectSettingsModal";
 
 const PAGE_SIZE_DEFAULT = 30;
+
+/** 原生接口的错误结果（旧 envelope：{detail, code}）转成可按 code 翻译的 MzsApiError。 */
+const nativeRejection = (result: { status?: number; error?: string; response?: Record<string, unknown> }) =>
+  new MzsApiError({
+    status: result.status ?? 0,
+    code: String(result.response?.code ?? ""),
+    message: String(result.response?.detail ?? result.error ?? ""),
+  });
 
 export const ProjectsListPage = () => {
   const { t } = useI18n();
@@ -44,13 +54,36 @@ export const ProjectsListPage = () => {
   const canChange = has("projects.change");
   const canDelete = has("projects.delete");
 
-  const [query, setQuery] = useState("");
-  const [status, setStatus] = useState<ProjectStatus | "">("");
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(PAGE_SIZE_DEFAULT);
+  // 筛选与分页写进 URL：刷新、返回、分享都保留（审计 P1-4）。
+  const location = useLocation();
+  const initial = useMemo(() => new URLSearchParams(location.search), []);
+  const [query, setQuery] = useState(() => initial.get("q") ?? "");
+  const [status, setStatus] = useState<ProjectStatus | "">(() => {
+    const value = initial.get("status");
+    return value === "pending" || value === "in_progress" || value === "completed" ? value : "";
+  });
+  const [page, setPage] = useState(() => Math.max(1, Number(initial.get("page") ?? 1) || 1));
+  const [pageSize, setPageSize] = useState(() =>
+    Math.min(100, Math.max(1, Number(initial.get("page_size") ?? PAGE_SIZE_DEFAULT) || PAGE_SIZE_DEFAULT)),
+  );
   const [settingsProjectId, setSettingsProjectId] = useState<number | null>(null);
   const [deleting, setDeleting] = useState<ProjectSummary | null>(null);
+  const [deleteName, setDeleteName] = useState("");
   const [deleteBusy, setDeleteBusy] = useState(false);
+  /** 删除被后端拒绝时的可翻译错误，直接显示在弹窗里（弹窗保持打开）。 */
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const next = new URLSearchParams();
+    if (query.trim()) next.set("q", query.trim());
+    if (status) next.set("status", status);
+    if (page > 1) next.set("page", String(page));
+    if (pageSize !== PAGE_SIZE_DEFAULT) next.set("page_size", String(pageSize));
+    const search = next.toString();
+    if (search !== location.search.replace(/^\?/, "")) {
+      history.replace({ pathname: location.pathname, search });
+    }
+  }, [query, status, page, pageSize]);
 
   const params = useMemo(
     () => ({
@@ -76,20 +109,30 @@ export const ProjectsListPage = () => {
   };
 
   const confirmDelete = async () => {
-    if (!deleting) return;
+    // AC-03-09：删除项目必须输入项目名确认；后端在定开强制模式下按 project_name 与当前项目名校验。
+    if (!deleting || deleteName.trim() !== deleting.title) return;
     setDeleteBusy(true);
+    setDeleteError(null);
     try {
+      const body = { project_name: deleteName.trim() };
       if (isMock) {
-        await mzsRequest("DELETE", `/projects/${deleting.id}`);
+        await mzsRequest("DELETE", `/projects/${deleting.id}`, { body });
       } else {
-        // 契约里删除项目仍走原生接口。
-        await api.callApi("deleteProject", { params: { pk: deleting.id } });
+        // 契约里删除项目仍走原生接口；callApi 不抛错，失败结果在这里转成错误。
+        const result = await api.callApi("deleteProject", { params: { pk: deleting.id }, body, suppressError: true });
+        if (!result || result.error) throw nativeRejection(result ?? {});
       }
       toast?.show({ message: t("projects.deleted", { name: deleting.title }), type: ToastType.info });
       setDeleting(null);
+      setDeleteName("");
+      setDeleteError(null);
       queryClient.invalidateQueries({ queryKey: ["mzs", "projects"] });
       queryClient.invalidateQueries({ queryKey: mzsKeys.overview });
     } catch (error) {
+      // 名称不一致或项目仍在维护：列表可能已过期（如项目被改名），刷新后由用户重新确认。
+      queryClient.invalidateQueries({ queryKey: ["mzs", "projects"] });
+      // 弹窗保持打开，把可翻译的错误显示在弹窗里（测试环境没有 toast）。
+      setDeleteError(errorMessage(error));
       toast?.show({ message: errorMessage(error), type: ToastType.error });
     } finally {
       setDeleteBusy(false);
@@ -181,21 +224,27 @@ export const ProjectsListPage = () => {
             <RowAction onClick={() => enterProject(row.original)} testId={`mzs-project-enter-${row.original.id}`}>
               {t("projects.enter")}
             </RowAction>
-            <RowAction
-              disabled={!canChange}
-              onClick={() => setSettingsProjectId(row.original.id)}
-              testId={`mzs-project-settings-${row.original.id}`}
-            >
-              {t("projects.settings")}
-            </RowAction>
-            <RowAction
-              danger
-              disabled={!canDelete}
-              onClick={() => setDeleting(row.original)}
-              testId={`mzs-project-delete-${row.original.id}`}
-            >
-              {t("common.delete")}
-            </RowAction>
+            {/* 无权限的操作不渲染（标注员只看到「进入项目」）。 */}
+            {canChange && (
+              <RowAction
+                onClick={() => setSettingsProjectId(row.original.id)}
+                testId={`mzs-project-settings-${row.original.id}`}
+              >
+                {t("projects.settings")}
+              </RowAction>
+            )}
+            {canDelete && (
+              <RowAction
+                danger
+                onClick={() => {
+                  setDeleting(row.original);
+                  setDeleteName("");
+                }}
+                testId={`mzs-project-delete-${row.original.id}`}
+              >
+                {t("common.delete")}
+              </RowAction>
+            )}
           </div>
         ),
       },
@@ -295,21 +344,65 @@ export const ProjectsListPage = () => {
         <ProjectSettingsModal projectId={settingsProjectId} onClose={() => setSettingsProjectId(null)} />
       )}
 
-      <ConfirmDialog
+      <ModalWindow
         open={deleting !== null}
         onOpenChange={(open) => {
-          if (!open) setDeleting(null);
+          if (!open) {
+            setDeleting(null);
+            setDeleteName("");
+          }
         }}
         title={t("projects.deleteTitle")}
-        okText={t("common.delete")}
-        cancelText={t("common.cancel")}
-        buttonLook="negative"
-        onOk={confirmDelete}
+        size="small"
         dataTestId="mzs-project-delete-dialog"
+        footer={
+          <div className="flex justify-end gap-tight">
+            <Button
+              look="outlined"
+              variant="neutral"
+              onClick={() => {
+                setDeleting(null);
+                setDeleteName("");
+              }}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="negative"
+              disabled={!deleting || deleteName.trim() !== deleting.title}
+              onClick={confirmDelete}
+              waiting={deleteBusy}
+              data-testid="mzs-project-delete-confirm"
+            >
+              {t("common.delete")}
+            </Button>
+          </div>
+        }
       >
-        {deleting ? t("projects.deleteConfirm", { name: deleting.title }) : ""}
-        {deleteBusy && <span className="sr-only">{t("common.loading")}</span>}
-      </ConfirmDialog>
+        {deleting && (
+          <div className="flex flex-col gap-wide">
+            <p className="text-sm">{t("projects.deleteConfirm", { name: deleting.title })}</p>
+            <label className="flex flex-col gap-tightest text-sm">
+              <span>
+                {t("danger.confirmLabel")}：<strong>{deleting.title}</strong>
+              </span>
+              <Input
+                value={deleteName}
+                onChange={(event) => setDeleteName(event.target.value)}
+                data-testid="mzs-project-delete-name"
+              />
+              {deleteName.trim() !== "" && deleteName.trim() !== deleting.title && (
+                <span className="text-xs text-negative-content">{t("danger.confirmMismatch")}</span>
+              )}
+              {deleteError && (
+                <span className="text-xs text-negative-content" role="alert" data-testid="mzs-project-delete-error">
+                  {deleteError}
+                </span>
+              )}
+            </label>
+          </div>
+        )}
+      </ModalWindow>
     </div>
   );
 };

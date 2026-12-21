@@ -3,6 +3,7 @@ import { Button } from "@humansignal/ui";
 import { Dropdown } from "@humansignal/ui";
 import { Menu } from "./Menu/Menu";
 import { IconInfo } from "@humansignal/icons";
+import { t } from "../../i18n";
 
 const ErrorRenderer = (error, i) => {
   return (
@@ -22,7 +23,7 @@ export const ErrorBox = injector(({ errors }) => {
   return errors?.size > 0 ? (
     <Dropdown.Trigger content={<Menu>{Array.from(errors.values()).map(ErrorRenderer)}</Menu>}>
       <Button type="text" leading={<IconInfo />}>
-        Errors occurred
+        {t("dm.system.errors_occurred")}
       </Button>
     </Dropdown.Trigger>
   ) : null;

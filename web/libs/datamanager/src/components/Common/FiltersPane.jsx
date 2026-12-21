@@ -3,6 +3,7 @@ import React, { useEffect, useRef } from "react";
 import { CaretDownIcon } from "@humansignal/icons";
 import { Filters } from "../Filters/Filters";
 import { Badge, Button, Dropdown } from "@humansignal/ui";
+import { useI18n } from "../../i18n";
 
 const buttonInjector = inject(({ store }) => {
   const { viewsStore, currentView } = store;
@@ -17,6 +18,7 @@ const buttonInjector = inject(({ store }) => {
 export const FiltersButton = buttonInjector(
   observer(
     React.forwardRef(({ activeFiltersNumber, size, sidebarEnabled, viewsStore, ...rest }, ref) => {
+      const { t } = useI18n();
       const hasFilters = activeFiltersNumber > 0;
       return (
         <Button
@@ -26,11 +28,11 @@ export const FiltersButton = buttonInjector(
           look="outlined"
           onClick={() => sidebarEnabled && viewsStore.toggleSidebar()}
           trailing={<CaretDownIcon size={16} />}
-          aria-label="Filters"
+          aria-label={t("dm.toolbar.filters")}
           data-testid="dm-filters-button"
           {...rest}
         >
-          Filters{" "}
+          {t("dm.toolbar.filters")}{" "}
           {hasFilters && (
             <Badge size="small" className="ml-tightest">
               {activeFiltersNumber}

@@ -1,6 +1,7 @@
 import { useContext, useEffect } from "react";
 import { useHistory } from "react-router-dom";
 import { ToastContext } from "@humansignal/ui";
+import { t } from "../../mzs/i18n";
 
 export const DRAFT_GUARD_KEY = "DRAFT_GUARD";
 
@@ -17,10 +18,10 @@ const DRAFT_STATUS = {
 export const toastDraftStatus = (status, toast) => {
   switch (status) {
     case DRAFT_STATUS.SUCCESS:
-      toast.show({ message: "Draft saved successfully", type: "info" });
+      toast.show({ message: t("system.draftSaved"), type: "info" });
       break;
     case DRAFT_STATUS.FAILURE:
-      toast.show({ message: "There was an error saving your draft", type: "error" });
+      toast.show({ message: t("system.draftSaveFailed"), type: "error" });
       break;
   }
 };

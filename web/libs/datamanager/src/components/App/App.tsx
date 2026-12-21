@@ -3,6 +3,7 @@ import React from "react";
 import clsx from "clsx";
 import { SDKProvider } from "../../providers/SDKProvider";
 import { cn } from "../../utils/bem";
+import { t } from "../../i18n";
 import { Spinner } from "../Common/Spinner";
 import { DataManager } from "../DataManager/DataManager";
 import { Labeling } from "../Label/Label";
@@ -61,10 +62,8 @@ const AppComponent: React.FC<AppComponentProps> = ({ app }) => {
               <div className={rootClassName}>
                 {app.crashed ? (
                   <div className={clsx(rootCN.toClassName(), rootClassName)}>
-                    <span className={rootCN.elem("header").toClassName()}>Oops...</span>
-                    <span className={rootCN.elem("description").toClassName()}>
-                      Project has been deleted or not yet created.
-                    </span>
+                    <span className={rootCN.elem("header").toClassName()}>{t("dm.system.oops")}</span>
+                    <span className={rootCN.elem("description").toClassName()}>{t("dm.system.project_missing")}</span>
                   </div>
                 ) : app.loading ? (
                   <div className={cn("app-loader").toClassName()}>

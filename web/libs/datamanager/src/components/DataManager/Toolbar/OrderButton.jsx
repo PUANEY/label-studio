@@ -1,4 +1,5 @@
 import { ArrowDownIcon, ArrowUpIcon } from "@humansignal/icons";
+import { useI18n } from "../../../i18n";
 import { Button, ButtonGroup, Tooltip } from "@humansignal/ui";
 import { inject, observer } from "mobx-react";
 import { ColumnPicker } from "../../Common/ColumnPicker";
@@ -19,6 +20,7 @@ const injector = inject(({ store }) => {
 
 export const OrderButton = injector(
   observer(({ size, ordering, view, columns, ...rest }) => {
+    const { t } = useI18n();
     const isLocked = view?.isLockedByManager;
     const lockedTooltip = view?.lockedUpdateMessage;
     const content = (
@@ -28,7 +30,7 @@ export const OrderButton = injector(
           columnFilter={orderableFilter}
           value={ordering?.field ?? null}
           onChange={(key) => view.setOrdering(key)}
-          placeholder="Order by"
+          placeholder={t("dm.toolbar.order_by")}
           disabled={isLocked}
           triggerProps={{
             style: {

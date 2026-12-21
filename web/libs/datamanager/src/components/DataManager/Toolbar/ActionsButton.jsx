@@ -1,4 +1,5 @@
 import { CaretDownIcon, IconChevronRight, IconTrash } from "@humansignal/icons";
+import { useI18n } from "../../../i18n";
 import { Button, EnterpriseBadge } from "@humansignal/ui";
 import { inject, observer } from "mobx-react";
 import { useCallback, useMemo, useRef, useState } from "react";
@@ -165,6 +166,7 @@ const invokeAction = (action, destructive, store, openDialog) => {
 
 export const ActionsButton = injector(
   observer(({ store, size, hasSelected, ...rest }) => {
+    const { t } = useI18n();
     const menuRef = useRef();
     const selectedCount = store.currentView.selectedCount;
     const [isOpen, setIsOpen] = useState(false);
@@ -212,11 +214,11 @@ export const ActionsButton = injector(
             look="outlined"
             disabled={!hasSelected}
             trailing={<CaretDownIcon />}
-            aria-label="Tasks Actions"
+            aria-label={t("dm.toolbar.tasks_actions_aria")}
             data-testid="dm-actions-button"
             {...rest}
           >
-            {selectedCount > 0 ? `${selectedCount} Task${selectedCount > 1 ? "s" : ""}` : "Actions"}
+            {selectedCount > 0 ? t("dm.toolbar.selected_tasks", { count: selectedCount }) : t("dm.toolbar.actions")}
           </Button>
         </Dropdown.Trigger>
         {actionDialog && <ActionDialog {...actionDialog} store={store} onClose={closeActionDialog} />}

@@ -1,4 +1,5 @@
 import { inject, observer } from "mobx-react";
+import { useI18n } from "../../../i18n";
 import { useEffect, useState } from "react";
 import { IconRows3, IconRows4 } from "@humansignal/icons";
 import { SegmentedControl, type ControlSize } from "@humansignal/ui";
@@ -28,6 +29,7 @@ const densityInjector = inject(({ store }: any) => ({
 
 export const DensityToggle = densityInjector(
   observer(({ size, onChange, storageKey, view, "data-testid": dataTestId }: DensityToggleProps) => {
+    const { t } = useI18n();
     const key = storageKey ?? DENSITY_STORAGE_KEY;
     const [density, setDensity] = useState<Density>(() => {
       return (localStorage.getItem(key) as Density) ?? DENSITY_COMFORTABLE;
@@ -49,7 +51,7 @@ export const DensityToggle = densityInjector(
     return (
       <SegmentedControl
         size={size}
-        aria-label="Row density"
+        aria-label={t("dm.toolbar.row_density")}
         data-testid={dataTestId ?? "density-toggle"}
         selectedOption={density}
         onChange={(value) => setDensity(value as Density)}
@@ -57,13 +59,13 @@ export const DensityToggle = densityInjector(
           {
             value: DENSITY_COMFORTABLE,
             label: <IconRows3 />,
-            tooltip: "Comfortable density",
+            tooltip: t("dm.toolbar.comfortable_density"),
             "data-testid": "density-comfortable",
           },
           {
             value: DENSITY_COMPACT,
             label: <IconRows4 />,
-            tooltip: "Compact density",
+            tooltip: t("dm.toolbar.compact_density"),
             "data-testid": "density-compact",
           },
         ]}

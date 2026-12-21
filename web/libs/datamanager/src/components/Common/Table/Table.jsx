@@ -1,4 +1,5 @@
 import { observer } from "mobx-react";
+import { useI18n } from "../../../i18n";
 import { createContext, forwardRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSDK } from "../../../providers/SDKProvider";
 import { isDefined } from "../../../utils/utils";
@@ -6,6 +7,7 @@ import { BracketsCurlyIcon } from "@humansignal/icons";
 import { AutoSizerTable, Button, useContextMenu } from "@humansignal/ui";
 import "./Table.prefix.css";
 import { TableCheckboxCell } from "./TableCheckbox";
+import { RowActions } from "./RowActions";
 import { tableCN, TableContext } from "./TableContext";
 import { TableHead } from "./TableHead/TableHead";
 import { TableRow } from "./TableRow/TableRow";
@@ -65,6 +67,7 @@ export const Table = observer(
     RowContextMenuComponent,
     ...props
   }) => {
+    const { t } = useI18n();
     const tableHead = useRef();
     const sharedColumnOrder = isActive(FF_DM_SHARED_COLUMN_ORDER);
     const projectColumnDefaults = isActive(FF_PROJECT_DM_COLUMN_DEFAULTS);
@@ -220,6 +223,28 @@ export const Table = observer(
       },
     });
 
+    // 定开行内操作列：显式进入标注与单条删除；宿主通过 interfaces.mzsRowActions 打开。
+    if (view?.root?.SDK?.hasInterface?.("mzsRowActions")) {
+      columns.push({
+        id: "mzs-row-actions",
+        cellClassName: "mzs-row-actions",
+        headerClassName: "mzs-row-actions",
+        style: {
+          width: 150,
+          maxWidth: 150,
+        },
+        onClick: (e) => e.stopPropagation(),
+        Header() {
+          return <span className="text-xs text-neutral-content-subtle">{t("dm.row_actions.header")}</span>;
+        },
+        Cell({ data }) {
+          const task = JSON.parse(data.source ?? "{}");
+
+          return <RowActions taskId={task?.id} view={view} api={api} />;
+        },
+      });
+    }
+
     if (Object.keys(colOrder).length > 0) {
       columns.sort((a, b) => {
         return colOrder[a.id] < colOrder[b.id] ? -1 : 1;
@@ -331,7 +356,7 @@ export const Table = observer(
             multiSelect={true}
             title={"Columns"}
             size="small"
-            tooltip={"Customize Columns"}
+            tooltip={t("dm.toolbar.customize_columns")}
             data-testid="columns-picker-quickview"
           />
           <DensityToggle size="small" onChange={onDensityChange} data-testid="density-toggle-quickview" />
