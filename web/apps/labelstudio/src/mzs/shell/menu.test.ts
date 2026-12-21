@@ -19,7 +19,9 @@ describe("mzs sidebar menu", () => {
 
     expect(users && getRoutePath(users)).toBe("/system/users");
     expect(users && isRouteAvailable(users)).toBe(true);
-    expect(delivery && isRouteAvailable(delivery)).toBe(false);
+    // 交付中心已由 F3 接入，渲染为可点击的站内链接。
+    expect(delivery && getRoutePath(delivery)).toBe("/deliveries");
+    expect(delivery && isRouteAvailable(delivery)).toBe(true);
   });
 
   it("keeps button-level nodes out of the navigation", () => {

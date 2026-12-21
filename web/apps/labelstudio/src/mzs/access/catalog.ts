@@ -222,7 +222,7 @@ export const ROUTES: Record<string, RouteDefinition> = {
   home: { path: "/", available: true },
   projects: { path: "/projects", available: true },
   models: { path: "/models", available: true },
-  deliveries: { path: "/delivery", available: false },
+  deliveries: { path: "/deliveries", available: true },
   system_users: { path: "/system/users", available: true },
   system_roles: { path: "/system/roles", available: true },
   system_menus: { path: "/system/menus", available: true },

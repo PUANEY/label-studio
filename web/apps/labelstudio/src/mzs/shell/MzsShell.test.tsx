@@ -73,9 +73,10 @@ describe("MzsShell", () => {
     expect(screen.getByTestId("page-content")).toBeTruthy();
     expect(screen.getByTestId("mzs-account-trigger")).toBeTruthy();
 
-    // 目录默认折叠；展开后未接通的页面渲染为禁用项，不产生死链。
+    // 目录默认折叠；展开后已接通的页面渲染为站内链接。
     await userEvent.click(screen.getByTestId("mzs-nav-group-delivery_management"));
-    expect(screen.getByTestId("mzs-nav-delivery_center").getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByTestId("mzs-nav-delivery_center").getAttribute("aria-disabled")).toBeNull();
+    expect(screen.getByTestId("mzs-nav-delivery_center").getAttribute("href")).toBe("/deliveries");
   });
 
   it("switches the interface language from the account menu", async () => {

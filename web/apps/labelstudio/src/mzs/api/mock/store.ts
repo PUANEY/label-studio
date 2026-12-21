@@ -12,11 +12,18 @@
 import { isPermissionCode, isRouteKey } from "../../access/catalog";
 import type {
   AccessInfo,
+  Compatibility,
   CreateProjectInput,
+  Delivery,
+  DeliveryCreate,
+  DeliveryFormat,
   Job,
+  JobActionCode,
   MenuNode,
   ModelBinding,
-  ModelSummary,
+  ModelCheckReport,
+  ModelEndpoint,
+  ModelWrite,
   PrelabelPolicy,
   ProjectListParams,
   ProjectNativeFields,
@@ -38,11 +45,16 @@ import type {
   UserPreferences,
 } from "../../types";
 import { MzsApiError, type MzsRequestOptions, type QueryParams } from "../client";
+import { sha256Hex } from "./sha256";
 import {
   DEFAULT_LABEL_CONFIG,
   defaultPolicy,
   MOCK_ALL_PROJECTS,
+  MOCK_DELIVERIES,
+  MOCK_DELIVERY_FORMATS,
+  MOCK_JOBS,
   MOCK_MENUS,
+  MOCK_MODELS,
   MOCK_ORG_ID,
   MOCK_OVERVIEW,
   MOCK_PROJECT_NATIVE,
@@ -59,6 +71,7 @@ export const MOCK_SCENARIOS = [
   "forbidden",
   "noaccess",
   "annotator",
+  "manager",
   "prelabel_enabled",
 ] as const;
 
@@ -84,6 +97,12 @@ interface MockState {
   policies: Record<number, PrelabelPolicy>;
   bindings: Record<number, ModelBinding | null>;
   jobs: Job[];
+  models: ModelEndpoint[];
+  deliveries: Delivery[];
+  /** 模型连通测试：check_id → 报告。 */
+  modelChecks: Record<string, ModelCheckReport>;
+  /** 当前用户已隐藏（dismiss）的 Job id。 */
+  dismissedJobs: Set<string>;
   purgeTickets: Map<string, PurgeTicket>;
   /** 已删除的项目 id：命中时仍返回 404，避免占位项目死灰复燃。 */
   deletedProjects: Set<number>;
@@ -94,6 +113,9 @@ interface MockState {
   memberSeq: number;
   projectSeq: number;
   jobSeq: number;
+  modelSeq: number;
+  deliverySeq: number;
+  checkSeq: number;
 }
 
 interface StoredResponse {
@@ -179,7 +201,11 @@ class MockServer {
       projects,
       policies,
       bindings: {},
-      jobs: [],
+      jobs: clone(MOCK_JOBS),
+      models: clone(MOCK_MODELS),
+      deliveries: clone(MOCK_DELIVERIES),
+      modelChecks: {},
+      dismissedJobs: new Set(),
       purgeTickets: new Map(),
       deletedProjects: new Set(),
       preferences: { theme: "light", locale: "zh-CN" },
@@ -188,7 +214,10 @@ class MockServer {
       roleSeq: 100,
       memberSeq: 100,
       projectSeq: 46,
-      jobSeq: 1,
+      jobSeq: 100,
+      modelSeq: 100,
+      deliverySeq: 33,
+      checkSeq: 1,
     };
   }
 
@@ -226,6 +255,10 @@ class MockServer {
     if (this.scenario === "noaccess") return [];
     if (this.scenario === "annotator") {
       return this.state.roles.find((role) => role.key === "annotator")?.permission_codes ?? [];
+    }
+    // 任务管理员：可看模型与交付、能绑定项目，但没有接入模型的权限（契约验收口径）。
+    if (this.scenario === "manager") {
+      return this.state.roles.find((role) => role.key === "manager")?.permission_codes ?? [];
     }
 
     const member = this.currentMember();
@@ -391,12 +424,9 @@ class MockServer {
 
     // /projects 没有二级集合段：id 直接跟在 projects 后面。
     if (first === "projects") return this.projects(method, segments.slice(1), body, params, options);
-    if (first === "models" && method === "GET") {
-      this.requirePermission("models.view");
-      // M1 未接入模型仓库：列表为空。
-      return { status: 200, data: paginate([] as ModelSummary[], params), version: null };
-    }
-    if (first === "jobs" && method === "GET" && second) return this.job(second);
+    if (first === "models") return this.models(method, segments.slice(1), body, params, options);
+    if (first === "deliveries") return this.deliveries(method, segments.slice(1), body, params, options);
+    if (first === "jobs") return this.jobs(method, segments.slice(1), body, params, options);
 
     if (first === "system" && second === "users") return this.users(method, rest, body, params, options);
     if (first === "system" && second === "roles") return this.roles(method, rest, body, params, options);
@@ -716,10 +746,57 @@ class MockServer {
       return { status: 202, data: clone(job), version: job.version };
     }
 
-    if (sub === "model-binding" && method === "GET") {
-      this.requirePermission("projects.view");
+    if (sub === "model-binding") {
       const project = this.project(id);
-      return { status: 200, data: this.state.bindings[project.id] ?? null, version: null };
+      if (method === "GET") {
+        this.requirePermission("projects.view");
+        this.requirePermission("models.view");
+        return { status: 200, data: this.state.bindings[project.id] ?? null, version: null };
+      }
+      if (method === "PUT") {
+        this.requirePermission("projects.change");
+        this.requirePermission("models.view");
+        this.requirePermission("models.bind");
+
+        const modelId = body.model_id === null || body.model_id === undefined ? null : Number(body.model_id);
+        if (modelId === null) {
+          // 解绑：历史预测/标注不删，仅停止新任务。
+          this.state.bindings[project.id] = null;
+          return { status: 200, data: null, version: null };
+        }
+
+        const model = this.state.models.find((item) => item.id === modelId);
+        if (!model) fail(404, "NOT_FOUND", "model not found");
+        if (!model.enabled) fail(409, "MODEL_UNAVAILABLE", "model is disabled");
+        if (model.health === "unhealthy") fail(409, "MODEL_UNAVAILABLE", "model is unhealthy");
+        const expected = Number(body.expected_endpoint_revision);
+        if (Number.isFinite(expected) && expected !== model.version) {
+          fail(409, "MODEL_REVISION_CHANGED", "endpoint revision changed; recheck compatibility");
+        }
+        const labelMap = (body.label_map ?? {}) as Record<string, string>;
+        if (typeof labelMap !== "object" || Array.isArray(labelMap)) {
+          fail(400, "INVALID_PARAMETER", "invalid label map", { label_map: ["标签映射必须是对象"] });
+        }
+
+        const binding: ModelBinding = {
+          model_id: model.id,
+          config_digest: "mock-config-digest",
+          endpoint_revision: model.version,
+          model_version: model.model_version ?? "unknown",
+        };
+        this.state.bindings[project.id] = binding;
+        model.bound_project_count = Object.values(this.state.bindings).filter(
+          (item) => item?.model_id === model.id,
+        ).length;
+        return { status: 200, data: clone(binding), version: null };
+      }
+    }
+
+    if (sub === "delivery-formats" && method === "GET") {
+      this.requirePermission("projects.view");
+      this.requirePermission("deliveries.create");
+      const project = this.project(id);
+      return { status: 200, data: { formats: this.formatsFor(project.id) }, version: null };
     }
 
     // --- 单项目
@@ -767,24 +844,623 @@ class MockServer {
     fail(400, "INVALID_PARAMETER", `method ${method} not allowed`);
   }
 
-  private job(id: string): MockResult {
-    this.requirePermission("jobs.view");
-    const job = this.state.jobs.find((item) => item.id === id);
-    if (!job) fail(404, "NOT_FOUND", "job not found");
+  /* ---------------------------------------------------------------- 模型仓库 */
 
-    // mock 里按读取推进状态：queued → running → succeeded，便于界面看到进度。
-    if (job.state === "queued") {
+  /** 契约：端点地址仅 models.manage 可见。 */
+  private visibleModel(model: ModelEndpoint): ModelEndpoint {
+    const copy = clone(model);
+    if (!this.permissions().includes("models.manage")) delete copy.endpoint;
+    return copy;
+  }
+
+  private model(id: string): ModelEndpoint {
+    const model = this.state.models.find((item) => item.id === Number(id));
+    if (!model) fail(404, "NOT_FOUND", "model not found");
+    return model;
+  }
+
+  private models(
+    method: string,
+    rest: string[],
+    body: Record<string, unknown>,
+    params: QueryParams | undefined,
+    options: MzsRequestOptions,
+  ): MockResult {
+    const [id, sub, action] = rest;
+
+    if (!id) {
+      if (method === "GET") {
+        this.requirePermission("models.view");
+        const query = params as { q?: string; adapter?: string; status?: string } | undefined;
+        const filtered = this.state.models.filter((model) => {
+          if (query?.adapter && model.adapter !== query.adapter) return false;
+          if (query?.status) {
+            // 契约：status=disabled 优先判断 enabled=false。
+            if (query.status === "disabled" ? model.enabled : model.health !== query.status) return false;
+          }
+          return matches([model.name, model.model_key, model.endpoint], query?.q);
+        });
+        return {
+          status: 200,
+          data: paginate(
+            filtered.map((model) => this.visibleModel(model)),
+            params,
+          ),
+          version: null,
+        };
+      }
+
+      if (method === "POST") {
+        this.requirePermission("models.manage");
+        const input = body as ModelWrite;
+        const fields: Record<string, string[]> = {};
+        if (!String(input.name ?? "").trim()) fields.name = ["模型名称必填"];
+        if (!String(input.endpoint ?? "").trim()) fields.endpoint = ["服务地址必填"];
+        if (!["native_v1", "ls_ml"].includes(String(input.adapter)))
+          fields.adapter = ["适配器必须是 native_v1 / ls_ml"];
+        if (!String(input.model_key ?? "").trim()) fields.model_key = ["模型标识必填"];
+        if (Object.keys(fields).length) fail(400, "INVALID_PARAMETER", "invalid model", fields);
+
+        const created: ModelEndpoint = {
+          id: this.state.modelSeq++,
+          name: String(input.name).trim(),
+          endpoint: String(input.endpoint).trim(),
+          adapter: (input.adapter ?? "native_v1") as ModelEndpoint["adapter"],
+          model_key: String(input.model_key).trim(),
+          model_version: null,
+          runtime: null,
+          capabilities: { modalities: [], control_types: [], modes: [] },
+          health: "unknown",
+          checked_at: null,
+          latency_ms: null,
+          bound_project_count: 0,
+          enabled: input.enabled ?? true,
+          version: 1,
+        };
+        this.state.models.push(created);
+        return { status: 201, data: clone(created), version: created.version };
+      }
+
+      fail(400, "INVALID_PARAMETER", `method ${method} not allowed`);
+    }
+
+    const model = this.model(id);
+
+    if (sub === "checks") {
+      if (!action && method === "POST") {
+        this.requirePermission("models.manage");
+        const checkId = `00000000-0000-4000-8000-${String(this.state.checkSeq++).padStart(12, "0")}`;
+        this.state.modelChecks[checkId] = {
+          check_id: checkId,
+          status: "queued",
+          endpoint_revision: model.version,
+          message: "",
+        };
+        return { status: 202, data: { check_id: checkId }, version: null };
+      }
+
+      if (action && method === "GET") {
+        this.requirePermission("models.manage");
+        const report = this.state.modelChecks[action];
+        if (!report) fail(404, "NOT_FOUND", "check not found");
+        // mock：连通测试读一次即返回结果。
+        if (report.status === "queued" || report.status === "running") {
+          report.status = "succeeded";
+          report.message = "mock: endpoint reachable";
+          model.health = "healthy";
+          model.checked_at = now();
+          model.latency_ms = model.latency_ms ?? 42;
+          model.version = nextVersion(model.version);
+        }
+        return { status: 200, data: clone(report), version: null };
+      }
+    }
+
+    if (sub === "compatibility" && method === "POST") {
+      this.requirePermission("models.view");
+      this.requirePermission("projects.view");
+      const projectId = body.project_id === undefined ? undefined : Number(body.project_id);
+      const labelConfig =
+        typeof body.label_config === "string" && body.label_config.trim()
+          ? body.label_config
+          : projectId === undefined
+            ? undefined
+            : (this.state.projects.find((project) => project.id === projectId)?.label_config ?? "");
+
+      if (!labelConfig) fail(400, "INVALID_PARAMETER", "project_id or label_config is required");
+
+      const controls = Array.from(
+        labelConfig.matchAll(/<(RectangleLabels|PolygonLabels|Choices|TextArea|BoundingBoxLabels)\b/g),
+      ).map((match) => match[1]);
+      const labels = Array.from(labelConfig.matchAll(/<Label value="([^"]+)"/g)).map((match) => match[1]);
+      const supported = model.capabilities.control_types.filter((type) => controls.includes(type));
+      const issues: Compatibility["issues"] = [];
+      if (controls.length === 0) {
+        issues.push({ code: "NO_CONTROL", message: "标注配置未解析出控件类型" });
+      } else if (supported.length === 0) {
+        issues.push({
+          code: "INCOMPATIBLE_CONTROL",
+          message: `模型不支持项目控件：${controls.join("、")}`,
+        });
+      }
+
+      const proposedLabelMap: Record<string, string> = {};
+      for (const label of labels) proposedLabelMap[label] = label;
+
+      const compatibility: Compatibility = {
+        compatible: issues.length === 0,
+        capabilities: clone(model.capabilities),
+        issues,
+        config_revision: "mock-config-revision",
+        endpoint_revision: model.version,
+        model_version: model.model_version,
+        proposed_label_map: proposedLabelMap,
+      };
+      return { status: 200, data: compatibility, version: null };
+    }
+
+    if (method === "GET") {
+      this.requirePermission("models.view");
+      return { status: 200, data: this.visibleModel(model), version: model.version };
+    }
+
+    if (method === "PATCH") {
+      this.requirePermission("models.manage");
+      const expected = parseIfMatch(options.ifMatch);
+      if (expected !== null && expected !== model.version) fail(409, "VERSION_CONFLICT", "stale version");
+
+      const fields: Record<string, string[]> = {};
+      if (body.name !== undefined && !String(body.name).trim()) fields.name = ["模型名称必填"];
+      if (body.endpoint !== undefined && !String(body.endpoint).trim()) fields.endpoint = ["服务地址必填"];
+      if (body.adapter !== undefined && !["native_v1", "ls_ml"].includes(String(body.adapter))) {
+        fields.adapter = ["适配器必须是 native_v1 / ls_ml"];
+      }
+      if (Object.keys(fields).length) fail(400, "INVALID_PARAMETER", "invalid model", fields);
+
+      if (body.name !== undefined) model.name = String(body.name).trim();
+      if (body.endpoint !== undefined) model.endpoint = String(body.endpoint).trim();
+      if (body.adapter !== undefined) model.adapter = body.adapter as ModelEndpoint["adapter"];
+      if (body.model_key !== undefined) model.model_key = String(body.model_key);
+      if (body.enabled !== undefined) {
+        model.enabled = Boolean(body.enabled);
+        // 停用后不再产生新任务，但保留历史与健康记录。
+        if (!model.enabled) model.health = model.health === "unknown" ? "unknown" : model.health;
+      }
+      model.version = nextVersion(model.version);
+      return { status: 200, data: this.visibleModel(model), version: model.version };
+    }
+
+    if (method === "DELETE") {
+      this.requirePermission("models.manage");
+      const expected = parseIfMatch(options.ifMatch);
+      if (expected !== null && expected !== model.version) fail(409, "VERSION_CONFLICT", "stale version");
+      // 契约：已绑定不可删（MODEL_BOUND），可先禁用。
+      if (model.bound_project_count > 0) {
+        fail(409, "MODEL_BOUND", "model is bound to projects; unbind or disable it first");
+      }
+      this.state.models = this.state.models.filter((item) => item.id !== model.id);
+      return { status: 204, data: null, version: null };
+    }
+
+    fail(400, "INVALID_PARAMETER", `method ${method} not allowed`);
+  }
+
+  /* ---------------------------------------------------------------- 数据集交付 */
+
+  /** 项目可用的导出格式（真实环境来自原生转换能力探测）。 */
+  private formatsFor(projectId: number): DeliveryFormat[] {
+    const known = MOCK_DELIVERY_FORMATS[projectId];
+    if (known) return clone(known);
+    const project = this.state.projects.find((item) => item.id === projectId);
+    const hasImage = (project?.label_config ?? "").includes("Image");
+    const hasAudio = (project?.label_config ?? "").includes("Audio");
+    return [
+      { key: "JSON", includes_media: false, enabled: true },
+      { key: "CSV", includes_media: false, enabled: true },
+      ...(hasImage ? [{ key: "YOLO", includes_media: false, enabled: true }] : []),
+      ...(hasAudio ? [{ key: "ASR_MANIFEST", includes_media: true, enabled: true }] : []),
+    ];
+  }
+
+  private deliveryFileMeta(
+    delivery: Delivery,
+    kind: "package" | "manifest",
+  ): {
+    filename: string;
+    size_bytes: number;
+    checksum: { algorithm: "sha256"; value: string };
+    download_path: string;
+  } {
+    const filename = kind === "package" ? `${delivery.name}.zip` : `${delivery.number}-manifest.json`;
+    const content = kind === "package" ? this.packageBytes(delivery) : this.manifestBytes(delivery);
+    return {
+      filename,
+      size_bytes: content.byteLength,
+      checksum: { algorithm: "sha256", value: sha256Hex(content) },
+      download_path: `/api/mzs/v1/deliveries/${delivery.id}/files/${kind}`,
+    };
+  }
+
+  private packageBytes(delivery: Delivery): Uint8Array {
+    const text = JSON.stringify({
+      delivery_id: delivery.id,
+      project_id: delivery.project_id,
+      format: delivery.format,
+      task_count: delivery.task_count,
+      annotations: [],
+    });
+    return new TextEncoder().encode(text);
+  }
+
+  private manifestBytes(delivery: Delivery): Uint8Array {
+    const packageMeta = this.deliveryFileMeta(delivery, "package");
+    const manifest = {
+      schema_version: 1,
+      delivery_id: delivery.id,
+      project_id: delivery.project_id,
+      format: delivery.format,
+      captured_at: delivery.captured_at ?? delivery.created_at,
+      config_digest: "mock-config-digest",
+      task_count: delivery.task_count,
+      package: {
+        filename: packageMeta.filename,
+        size_bytes: packageMeta.size_bytes,
+        sha256: packageMeta.checksum.value,
+      },
+      files: [],
+    };
+    return new TextEncoder().encode(`${JSON.stringify(manifest, null, 2)}\n`);
+  }
+
+  /** 交付详情带产物元数据；下载文件每次重新鉴权。 */
+  private visibleDelivery(delivery: Delivery): Delivery {
+    const copy = clone(delivery);
+    if (copy.status === "succeeded" && copy.snapshot_status === "available") {
+      copy.package = this.deliveryFileMeta(copy, "package");
+      copy.manifest = this.deliveryFileMeta(copy, "manifest");
+    }
+    return copy;
+  }
+
+  private deliveries(
+    method: string,
+    rest: string[],
+    body: Record<string, unknown>,
+    params: QueryParams | undefined,
+    options: MzsRequestOptions,
+  ): MockResult {
+    const [id, sub, kind] = rest;
+
+    if (!id) {
+      if (method === "GET") {
+        this.requirePermission("deliveries.view");
+        const query = params as { q?: string; project_id?: number; format?: string; status?: string } | undefined;
+        const filtered = this.state.deliveries.filter((delivery) => {
+          if (query?.project_id !== undefined && delivery.project_id !== Number(query.project_id)) return false;
+          if (query?.format && delivery.format !== query.format) return false;
+          if (query?.status && delivery.status !== query.status) return false;
+          return matches([delivery.number, delivery.name], query?.q);
+        });
+        return {
+          status: 200,
+          data: paginate(
+            filtered.map((delivery) => this.visibleDelivery(delivery)),
+            params,
+          ),
+          version: null,
+        };
+      }
+
+      if (method === "POST") {
+        this.requirePermission("projects.view");
+        this.requirePermission("deliveries.create");
+        const input = body as unknown as DeliveryCreate;
+        const fields: Record<string, string[]> = {};
+        const projectId = Number(input.project_id);
+        if (!projectId) fields.project_id = ["请选择所属项目"];
+        if (!String(input.name ?? "").trim()) fields.name = ["交付名称必填"];
+        if (!String(input.format ?? "").trim()) fields.format = ["请选择导出格式"];
+        const scopeType = input.scope?.type;
+        if (scopeType !== "all" && scopeType !== "selected") fields["scope.type"] = ["范围必须是 all 或 selected"];
+        if (scopeType === "selected" && !input.scope?.task_ids?.length) {
+          fields["scope.task_ids"] = ["选中范围必须提交明确的任务 ID"];
+        }
+        if (Object.keys(fields).length) fail(400, "INVALID_PARAMETER", "invalid delivery", fields);
+
+        const project = this.state.projects.find((item) => item.id === projectId);
+        if (!project) fail(404, "NOT_FOUND", "project not found");
+
+        const formats = this.formatsFor(projectId);
+        const format = formats.find((item) => item.key === input.format);
+        if (!format) fail(422, "UNSUPPORTED_FORMAT", "format is not available for this project");
+        if (!format.enabled) fail(422, "UNSUPPORTED_FORMAT", format.reason ?? "format is disabled for this project");
+
+        // include_media 省略时用格式默认（ASR_MANIFEST 默认含音频）。
+        const includeMedia = input.include_media === undefined ? format.includes_media : Boolean(input.include_media);
+        if (includeMedia && !format.includes_media) {
+          fail(422, "UNSUPPORTED_FORMAT", "this format does not support media files");
+        }
+
+        const number = `DL-${String(this.state.deliverySeq++).padStart(3, "0")}`;
+        const deliveryId = `00000000-0000-4000-8000-${String(Number(number.replace("DL-", ""))).padStart(12, "0")}`;
+        const jobId = `00000000-0000-4000-8000-${String(Number(number.replace("DL-", ""))).padStart(12, "0")}`;
+
+        const delivery: Delivery = {
+          id: deliveryId,
+          number,
+          name: String(input.name).trim(),
+          project_id: projectId,
+          format: input.format,
+          task_count: project.finished,
+          status: "queued",
+          snapshot_status: "not_captured",
+          job_id: jobId,
+          created_at: now(),
+        };
+
+        const job: Job = {
+          id: jobId,
+          number,
+          kind: "delivery",
+          project_id: projectId,
+          title: delivery.name,
+          state: "queued",
+          snapshot_status: "not_captured",
+          progress: { total: project.finished, processed: 0, succeeded: 0, failed: 0, skipped: 0, phase: "snapshot" },
+          created_at: now(),
+          updated_at: now(),
+          version: 1,
+          allowed_actions: ["cancel"],
+          result_ref: { type: "delivery", id: deliveryId },
+        };
+
+        this.state.deliveries.unshift(delivery);
+        this.state.jobs.unshift(job);
+        return {
+          status: 202,
+          data: { delivery: this.visibleDelivery(delivery), job: clone(job) },
+          version: job.version,
+        };
+      }
+
+      fail(400, "INVALID_PARAMETER", `method ${method} not allowed`);
+    }
+
+    const delivery = this.state.deliveries.find((item) => item.id === id);
+    if (!delivery) fail(404, "NOT_FOUND", "delivery not found");
+
+    if (sub === "files" && kind) {
+      // 文件下载走独立通道（每次重新鉴权 + 流式响应）。
+      fail(404, "NOT_FOUND", "use the download channel for delivery files");
+    }
+
+    if (method === "GET") {
+      this.requirePermission("deliveries.view");
+      return { status: 200, data: this.visibleDelivery(delivery), version: null };
+    }
+
+    if (method === "DELETE") {
+      this.requirePermission("deliveries.manage");
+      const expected = parseIfMatch(options.ifMatch);
+      if (expected !== null) {
+        const job = this.state.jobs.find((item) => item.id === delivery.job_id);
+        if (job && expected !== job.version) fail(409, "VERSION_CONFLICT", "stale version");
+      }
+      // 契约：只有终态可删（逻辑下架 + 独立 GC）。
+      const terminal = ["succeeded", "failed", "canceled", "partial_failed"];
+      if (!terminal.includes(delivery.status)) fail(409, "INVALID_JOB_STATE", "delivery is still running");
+      this.state.deliveries = this.state.deliveries.filter((item) => item.id !== delivery.id);
+      return { status: 204, data: null, version: null };
+    }
+
+    fail(400, "INVALID_PARAMETER", `method ${method} not allowed`);
+  }
+
+  /** 交付文件的 mock 字节：包与清单各自一份。 */
+  async downloadFile(path: string): Promise<{ filename: string; bytes: Uint8Array } | null> {
+    const match = /\/deliveries\/([^/]+)\/files\/(package|manifest)$/.exec(path);
+    if (!match) return null;
+    const delivery = this.state.deliveries.find((item) => item.id === match[1]);
+    if (!delivery) return null;
+    if (!this.permissions().includes("deliveries.download")) {
+      fail(403, "PERMISSION_DENIED", "missing permission deliveries.download");
+    }
+    if (delivery.status !== "succeeded" || delivery.snapshot_status !== "available") {
+      fail(404, "NOT_FOUND", "artifact is not available");
+    }
+    const kind = match[2] as "package" | "manifest";
+    return {
+      filename: this.deliveryFileMeta(delivery, kind).filename,
+      bytes: kind === "package" ? this.packageBytes(delivery) : this.manifestBytes(delivery),
+    };
+  }
+
+  /* ---------------------------------------------------------------- 任务中心 */
+
+  /** 契约：维护类 Job 只在显式筛选时可见，且需要 projects.purge。 */
+  private jobVisible(job: Job): boolean {
+    if (job.kind === "maintenance" && !this.permissions().includes("projects.purge")) return false;
+    if (!this.permissions().includes("jobs.view")) return false;
+    return !this.state.dismissedJobs.has(job.id);
+  }
+
+  /** mock：读取时推进进度，便于界面看到运行中状态。 */
+  private advanceJob(job: Job): Job {
+    const state = job.state;
+    if (state === "queued") {
       job.state = "running";
+      job.progress.phase = job.kind === "delivery" ? "snapshot" : "inference";
       job.progress.processed = Math.ceil(job.progress.total / 2);
       job.progress.succeeded = job.progress.processed;
-    } else if (job.state === "running") {
+    } else if (state === "running") {
       job.state = "succeeded";
       job.progress.processed = job.progress.total;
       job.progress.succeeded = job.progress.total;
+      job.progress.phase = job.kind === "delivery" ? "publish" : "inference";
+      if (job.kind === "delivery") job.snapshot_status = "available";
+    } else {
+      return job;
     }
-    job.updated_at = now();
 
-    return { status: 200, data: clone(job), version: job.version };
+    job.allowed_actions = this.allowedActions(job);
+    job.updated_at = now();
+    this.syncDeliveryStatus(job);
+    return job;
+  }
+
+  private syncDeliveryStatus(job: Job) {
+    if (job.kind !== "delivery") return;
+    const delivery = this.state.deliveries.find((item) => item.id === job.result_ref?.id);
+    if (!delivery) return;
+    delivery.status = job.state;
+    if (job.snapshot_status) delivery.snapshot_status = job.snapshot_status;
+    if (job.state === "succeeded" && !delivery.captured_at) delivery.captured_at = job.updated_at;
+  }
+
+  private allowedActions(job: Job): JobActionCode[] {
+    // 快照过期的交付不可重试，只能移除后新建（契约 §6.4）。
+    if (job.kind === "delivery" && job.snapshot_status === "expired") return ["dismiss"];
+    switch (job.state) {
+      case "queued":
+        return job.kind === "prelabel" ? ["pause", "cancel"] : ["cancel"];
+      case "running":
+        return job.kind === "prelabel" ? ["pause", "cancel"] : ["cancel"];
+      case "pausing":
+        return ["cancel"];
+      case "paused":
+        return job.kind === "prelabel" ? ["resume", "cancel"] : ["cancel"];
+      case "canceling":
+        return [];
+      case "succeeded":
+        return ["dismiss"];
+      case "partial_failed":
+      case "failed":
+        return ["retry", "dismiss"];
+      case "canceled":
+        return ["retry", "dismiss"];
+      default:
+        return [];
+    }
+  }
+
+  private jobDomainPermission(kind: Job["kind"]): string {
+    if (kind === "prelabel") return "prelabel.run";
+    if (kind === "delivery") return "deliveries.manage";
+    return "projects.purge";
+  }
+
+  private jobs(
+    method: string,
+    rest: string[],
+    body: Record<string, unknown>,
+    params: QueryParams | undefined,
+    options: MzsRequestOptions,
+  ): MockResult {
+    const [id, sub] = rest;
+
+    if (!id) {
+      if (method === "GET") {
+        this.requirePermission("jobs.view");
+        const query = params as
+          | {
+              kind?: string;
+              state?: string | string[];
+              project_id?: number;
+            }
+          | undefined;
+        const states = query?.state === undefined ? [] : ([] as string[]).concat(query.state as string | string[]);
+        const filtered = this.state.jobs.filter((job) => {
+          if (!this.jobVisible(job)) return false;
+          // 契约：列表默认只返回预标注与交付；维护类需要显式 kind=maintenance 且有清理权限。
+          if (job.kind === "maintenance" && query?.kind !== "maintenance") return false;
+          if (query?.kind && job.kind !== query.kind) return false;
+          if (states.length && !states.includes(job.state)) return false;
+          if (query?.project_id !== undefined && job.project_id !== Number(query.project_id)) return false;
+          return true;
+        });
+        for (const job of filtered) this.advanceJob(job);
+        return {
+          status: 200,
+          data: paginate(
+            filtered.map((job) => clone(job)),
+            params,
+          ),
+          version: null,
+        };
+      }
+
+      fail(400, "INVALID_PARAMETER", `method ${method} not allowed`);
+    }
+
+    if (id === "dismiss-terminal" && method === "POST") {
+      this.requirePermission("jobs.view");
+      let dismissed = 0;
+      for (const job of this.state.jobs) {
+        if (!this.jobVisible(job)) continue;
+        if (!["succeeded", "failed", "partial_failed", "canceled"].includes(job.state)) continue;
+        this.state.dismissedJobs.add(job.id);
+        dismissed += 1;
+      }
+      return { status: 200, data: { dismissed_count: dismissed }, version: null };
+    }
+
+    const job = this.state.jobs.find((item) => item.id === id);
+    if (!job) fail(404, "NOT_FOUND", "job not found");
+
+    if (sub === "actions" && method === "POST") {
+      this.requirePermission("jobs.view");
+      this.requirePermission(this.jobDomainPermission(job.kind));
+      const action = String(body.action ?? "") as JobActionCode;
+      const allowed = job.allowed_actions.length ? job.allowed_actions : this.allowedActions(job);
+      if (!["pause", "resume", "cancel", "retry", "dismiss"].includes(action)) {
+        fail(400, "INVALID_PARAMETER", "unknown action", { action: ["动作不合法"] });
+      }
+      if (!allowed.includes(action)) {
+        // 快照过期的交付即便绕过界面直接重试，也按契约返回 409。
+        if (action === "retry" && job.kind === "delivery" && job.snapshot_status === "expired") {
+          fail(409, "SNAPSHOT_EXPIRED", "snapshot expired; create a new delivery");
+        }
+        fail(409, "INVALID_JOB_STATE", `action ${action} is not allowed in state ${job.state}`);
+      }
+      if (action === "retry" && !options.idempotencyKey) {
+        fail(400, "INVALID_PARAMETER", "retry requires an Idempotency-Key header");
+      }
+
+      if (action === "retry") {
+        if (job.kind === "delivery" && job.snapshot_status === "expired") {
+          fail(409, "SNAPSHOT_EXPIRED", "snapshot expired; create a new delivery");
+        }
+        job.state = "queued";
+        job.progress.processed = 0;
+        job.progress.succeeded = 0;
+        job.progress.failed = 0;
+        job.progress.skipped = 0;
+        job.progress.phase = job.kind === "delivery" ? "snapshot" : "inference";
+      } else if (action === "pause") {
+        job.state = job.state === "running" ? "pausing" : "paused";
+      } else if (action === "resume") {
+        job.state = "queued";
+      } else if (action === "cancel") {
+        job.state = "canceled";
+      } else if (action === "dismiss") {
+        this.state.dismissedJobs.add(job.id);
+      }
+
+      job.version = nextVersion(job.version);
+      job.updated_at = now();
+      job.allowed_actions = action === "dismiss" ? [] : this.allowedActions(job);
+      this.syncDeliveryStatus(job);
+      return { status: action === "retry" ? 202 : 200, data: clone(job), version: job.version };
+    }
+
+    if (method === "GET") {
+      this.requirePermission("jobs.view");
+      if (!this.jobVisible(job)) fail(404, "NOT_FOUND", "job not found");
+      this.advanceJob(job);
+      return { status: 200, data: clone(job), version: job.version };
+    }
+
+    fail(400, "INVALID_PARAMETER", `method ${method} not allowed`);
   }
 
   /* ---------------------------------------------------------------- 用户 */

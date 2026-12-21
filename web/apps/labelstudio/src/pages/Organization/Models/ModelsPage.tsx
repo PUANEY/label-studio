@@ -1,30 +1,18 @@
-import { buttonVariant, Space } from "@humansignal/ui";
 import { useUpdatePageTitle } from "@humansignal/core";
-import { cn } from "apps/labelstudio/src/utils/bem";
-import { Link } from "react-router-dom";
+import { t } from "../../../mzs/i18n";
+import { ModelRegistryPage } from "../../../mzs/pages/Models/ModelRegistryPage";
 import type { Page } from "../../types/Page";
-import { EmptyList } from "./@components/EmptyList";
 
+/**
+ * /models 路由：定开域的模型仓库（接入组织级推理服务、管理连通性与项目绑定）。
+ * 菜单只控制展示，页面内的按钮按 models.view / manage / bind 权限显示。
+ */
 export const ModelsPage: Page = () => {
-  useUpdatePageTitle("Models");
+  useUpdatePageTitle(t("models.title"));
 
-  return (
-    <div className={cn("prompter").toClassName()}>
-      <EmptyList />
-    </div>
-  );
+  return <ModelRegistryPage />;
 };
 
-ModelsPage.title = () => "Models";
-ModelsPage.titleRaw = "Models";
+ModelsPage.title = () => t("models.title");
+ModelsPage.titleRaw = "模型仓库";
 ModelsPage.path = "/models";
-
-ModelsPage.context = () => {
-  return (
-    <Space size="small">
-      <Link to="/prompt/settings" className={buttonVariant({ size: "small" })}>
-        Create Model
-      </Link>
-    </Space>
-  );
-};
