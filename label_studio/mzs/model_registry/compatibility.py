@@ -33,6 +33,9 @@ BLOCKING_ISSUES = frozenset(
         'MODE_UNSUPPORTED',
         'INVALID_LABEL_MAP',
         'MODEL_UNAVAILABLE',
+        'AMBIGUOUS_LABEL',
+        'UNMAPPED_LABEL',
+        'LABEL_CLASSES_UNKNOWN',
     }
 )
 
@@ -122,6 +125,7 @@ def propose_label_map(model_classes, project_labels):
         for alias, canonical in aliases.items():
             if normalize(alias) == normalize(model_class) or normalize(canonical) == normalize(model_class):
                 keys.add(normalize(canonical))
+                keys.add(normalize(alias))
         candidates = []
         for key in keys:
             for label in index.get(key, []):
@@ -196,6 +200,11 @@ def evaluate(*, capabilities, model_classes, described, label_map=None, required
                     _issue('LABEL_CLASSES_UNKNOWN', 'The model classes are unknown; an explicit label map is required.')
                 )
             if label_map is not None:
+                # The proposal is deliberately not adopted when ambiguous or incomplete; an
+                # explicit, validated operator map is the only way to resolve those classes.
+                issues = [
+                    issue for issue in issues if issue['code'] not in {'AMBIGUOUS_LABEL', 'UNMAPPED_LABEL'}
+                ]
                 issues.extend(_label_map_issues(label_map, classes, target['labels']))
 
     for mode in required_modes:

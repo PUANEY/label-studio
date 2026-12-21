@@ -73,6 +73,7 @@ def member_data(member):
             if access
             else []
         ),
+        created_at=member.created_at.isoformat(),
         version=access.version if access else 1,
     )
 

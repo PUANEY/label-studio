@@ -36,6 +36,7 @@ class Roles(AccessView):
             for field in ('id', 'key', 'name', 'description', 'enabled', 'system', 'permission_codes', 'version')
         }
         data['member_count'] = current_members(self.org_id).filter(mzs_access__roles=role).count()
+        data['created_at'] = role.created_at.isoformat()
         return data
 
     def get(self, request, pk=None):
@@ -95,6 +96,8 @@ class Roles(AccessView):
             self.version(role.version)
             if role.system:
                 raise AccessError('SYSTEM_ROLE_PROTECTED', 'Built-in roles cannot be deleted.')
+            if current_members(self.org_id).filter(mzs_access__roles=role).exists():
+                raise AccessError('ROLE_HAS_MEMBERS', 'Roles with active members cannot be deleted.')
             before = self.serialize(role)
             role.delete()
             self.audit('role.delete', pk, before, None)
