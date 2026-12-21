@@ -15,6 +15,7 @@ DISPLAY_NAME_LENGTH = 100
 USERNAME_LENGTH_ERR = f'Please enter a username {USERNAME_MAX_LENGTH} characters or fewer in length'
 DISPLAY_NAME_LENGTH_ERR = f'Please enter a display name {DISPLAY_NAME_LENGTH} characters or fewer in length'
 INVALID_USER_ERROR = "The email and password you entered don't match."
+ACCOUNT_DISABLED_ERROR = "This account has been disabled."
 
 FOUND_US_ELABORATE = 'Other'
 FOUND_US_OPTIONS = (
@@ -58,8 +59,14 @@ class LoginForm(forms.Form):
         if user and user.is_active:
             persist_session = cleaned.get('persist_session', False)
             return {'user': user, 'persist_session': persist_session}
-        else:
-            raise forms.ValidationError(INVALID_USER_ERROR)
+        if user is not None and not user.is_active:
+            raise forms.ValidationError(ACCOUNT_DISABLED_ERROR, code='account_disabled')
+        # ModelBackend returns None for inactive accounts; look up the account only to
+        # distinguish the disabled-account message required by AC-01-01.
+        candidate = User.objects.filter(email__iexact=email).first()
+        if candidate is not None and not candidate.is_active:
+            raise forms.ValidationError(ACCOUNT_DISABLED_ERROR, code='account_disabled')
+        raise forms.ValidationError(INVALID_USER_ERROR, code='invalid_credentials')
 
 
 class UserSignupForm(forms.Form):
