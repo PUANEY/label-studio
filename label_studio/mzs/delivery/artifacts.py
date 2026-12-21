@@ -1,7 +1,6 @@
 import hashlib
 import json
 import mimetypes
-import os
 import re
 import shutil
 import zipfile
@@ -17,30 +16,15 @@ from django.utils.text import slugify
 from mzs.access.api_base import AccessError
 
 from .formats import converter_for
-from .snapshot import SourceChanged, file_identity
+from .snapshot import SourceChanged, stream_media
 from .storage import digest, max_bytes
 
 
 def copy_verified(source, target):
-    path = Path(source["path"])
-    try:
-        if path.parent.resolve() != path.parent:
-            raise SourceChanged
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError as exc:
-        raise SourceChanged from exc
-    with os.fdopen(fd, "rb") as stream:
-        if file_identity(os.fstat(stream.fileno())) != source["identity"]:
-            raise SourceChanged
-        with target.open("xb") as output:
-            remaining = source["identity"][2]
-            while remaining:
-                chunk = stream.read(min(1024**2, remaining))
-                if not chunk:
-                    raise SourceChanged
-                output.write(chunk)
-                remaining -= len(chunk)
-        if file_identity(os.fstat(stream.fileno())) != source["identity"]:
+    if not source.get("sha256"):
+        raise SourceChanged
+    with target.open("xb") as output:
+        if stream_media(source, output) != source["sha256"]:
             raise SourceChanged
 
 
@@ -57,21 +41,24 @@ def prepare_input(delivery, snapshot, meta, work, converter):
         with source.open("rb") as stream:
             for item in ijson.items(stream, "item", use_float=True):
                 task_id = item["id"]
-                media = meta["media"].get(str(task_id))
+                media = meta.get("media", {}).get(str(task_id))
+                if not media and (delivery.include_media or delivery.format == "ASR_MANIFEST"):
+                    raise SourceChanged
                 raw = item["data"].get(key)
                 if not isinstance(raw, str) or not raw:
                     raise SourceChanged
-                name = media["name"] if media else Path(unquote(urlsplit(raw).path)).name
-                stem = slugify(Path(name).stem)[:100] or "media"
-                suffix = Path(name).suffix.lower()
+                source_name = media["name"] if media else Path(unquote(urlsplit(raw).path)).name
+                stem = f"{task_id}-{slugify(Path(source_name).stem)[:100] or 'media'}"
+                suffix = Path(source_name).suffix.lower()
                 if not re.fullmatch(r"\.[a-z0-9]{1,10}", suffix):
                     suffix = ""
-                if delivery.format == "ASR_MANIFEST":
-                    stem = f"{task_id}-{stem}"
-                if stem in names:
-                    raise AccessError("CONVERSION_FAILED", "Source names collide after normalization.")
                 names[stem] = raw
                 name = stem + suffix
+                if delivery.format.startswith("YOLO"):
+                    mapping = dict(task_id=task_id, source_name=source_name, label_path=f"labels/{stem}.txt")
+                    if delivery.include_media:
+                        mapping["image_path"] = f"images/{name}"
+                    meta.setdefault("source_mappings", []).append(mapping)
                 if media:
                     copy_verified(media, uploads / name)
                 else:
@@ -124,7 +111,9 @@ def convert(delivery, snapshot, work):
     if delivery.format.startswith('YOLO'):
         if names.keys() != {file.stem for file in (output / 'labels').glob('*.txt')}:
             raise AccessError("CONVERSION_FAILED", "The YOLO converter omitted one or more tasks.")
-        if delivery.include_media and names.keys() != {file.stem for file in (output / "images").iterdir()}:
+        if delivery.include_media and {entry["image_path"] for entry in meta["source_mappings"]} != {
+            file.relative_to(output).as_posix() for file in (output / "images").iterdir() if file.is_file()
+        }:
             raise SourceChanged
     return meta, output
 
@@ -171,6 +160,8 @@ def package(delivery, meta, output, staged):
         package=info,
         files=entries,
     )
+    if "source_mappings" in meta:
+        manifest["source_mappings"] = meta["source_mappings"]
     manifest_path = staged / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
     expires = timezone.now() + timedelta(seconds=int(getattr(settings, "MZS_DELIVERY_FILE_TTL_SECONDS", 7 * 86400)))

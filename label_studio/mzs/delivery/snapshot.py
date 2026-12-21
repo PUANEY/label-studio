@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import stat
@@ -79,6 +80,33 @@ def file_identity(info):
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 
+def stream_media(source, output=None):
+    """Hash the same bounded, identity-checked bytes during capture and copy."""
+    path = Path(source["path"])
+    try:
+        if path.parent.resolve() != path.parent:
+            raise SourceChanged
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        raise SourceChanged from exc
+    digest = hashlib.sha256()
+    with os.fdopen(fd, "rb") as stream:
+        if file_identity(os.fstat(fd)) != source["identity"]:
+            raise SourceChanged
+        remaining = source["identity"][2]
+        while remaining:
+            chunk = stream.read(min(1024**2, remaining))
+            if not chunk:
+                raise SourceChanged
+            digest.update(chunk)
+            if output is not None:
+                output.write(chunk)
+            remaining -= len(chunk)
+        if file_identity(os.fstat(fd)) != source["identity"]:
+            raise SourceChanged
+    return digest.hexdigest()
+
+
 def media_metadata(project_id, ref):
     if not isinstance(ref, str):
         raise SourceChanged
@@ -122,7 +150,13 @@ def capture(delivery, directory):
             cursor.execute(f"SET LOCAL transaction_timeout = {timeout * 1000}")
         cursor.execute(f"SET LOCAL idle_in_transaction_session_timeout = {timeout * 1000}")
         with connection.execute_wrapper(limit_query):
-            return capture_rows(delivery, directory, deadline, cursor)
+            captured_at, metadata = capture_rows(delivery, directory, deadline, cursor)
+
+    # Keep media I/O outside the bounded read view, but pin bytes before publishing the snapshot.
+    for source in metadata["media"].values():
+        source["sha256"] = stream_media(source)
+    (directory / "snapshot.json").write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
+    return captured_at
 
 
 def capture_rows(delivery, directory, deadline, cursor):
@@ -178,5 +212,4 @@ def capture_rows(delivery, directory, deadline, cursor):
         "media": media,
         "data_key": data_key,
     }
-    (directory / "snapshot.json").write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
-    return captured_at
+    return captured_at, metadata

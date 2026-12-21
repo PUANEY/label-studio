@@ -34,7 +34,8 @@ class Command(BaseCommand):
             if (
                 delivery
                 and not delivery.deleted_at
-                and Project.objects.filter(pk=delivery.project_id, organization_id=delivery.org_id).exists()
+                # Soft deletion revokes access but preserves each file's normal retention period.
+                and Project.all_objects.filter(pk=delivery.project_id, organization_id=delivery.org_id).exists()
             ):
                 if delivery.snapshot_key and delivery.snapshot_expires_at > now:
                     keys.add(delivery.snapshot_key)

@@ -54,6 +54,15 @@ def publish(lease, delivery, **kwargs):
         return lease.publish(**kwargs)
 
 
+def require_snapshot(delivery):
+    snapshot = artifact_path(delivery.snapshot_key)
+    if delivery.snapshot_expires_at <= timezone.now() or not all(
+        (snapshot / name).is_file() for name in ("snapshot.json", "tasks.json")
+    ):
+        raise AccessError("SNAPSHOT_EXPIRED", "The snapshot is unavailable.")
+    return snapshot
+
+
 def run(lease):
     delivery = Delivery.objects.select_related("job").get(job_id=lease.job_id)
     if not lease.checkpoint():
@@ -61,10 +70,7 @@ def run(lease):
     try:
         with staging() as tmp, heartbeat(lease):
             work = Path(tmp)
-            if delivery.snapshot_key:
-                if delivery.snapshot_expires_at <= timezone.now():
-                    raise AccessError("SNAPSHOT_EXPIRED", "The snapshot has expired.")
-            else:
+            if not delivery.snapshot_key:
                 if not publish(lease, delivery, phase="snapshot"):
                     return
                 spool = work / "snapshot"
@@ -95,11 +101,12 @@ def run(lease):
                     return
             if not publish(lease, delivery, phase="convert"):
                 return
-            snapshot = artifact_path(delivery.snapshot_key)
-            if not snapshot.is_dir():
-                raise AccessError("SNAPSHOT_EXPIRED", "The snapshot is unavailable.")
+            snapshot = require_snapshot(delivery)
             try:
                 meta, converted = artifacts.convert(delivery, snapshot, work)
+            except FileNotFoundError:
+                require_snapshot(delivery)
+                raise
             except (SourceChanged, AccessError, OSError):
                 raise
             except Exception:
@@ -111,6 +118,7 @@ def run(lease):
             output.mkdir()
             files = artifacts.package(delivery, meta, converted, output)
             key = stage_immutable(delivery, f"attempt-{delivery.job.attempt}", output)
+            require_snapshot(delivery)
 
             def commit_files():
                 if delivery.snapshot_expires_at <= timezone.now():
@@ -142,6 +150,11 @@ def run(lease):
     except AccessError as exc:
         if exc.detail.code == "MAINTENANCE_LOCKED":
             raise TemporaryJobError from exc
+        if exc.detail.code == "SNAPSHOT_EXPIRED":
+            with transaction.atomic():
+                if lease.publish(snapshot_status="expired"):
+                    finish(lease, error_code="SNAPSHOT_EXPIRED")
+            return
         finish(lease, error_code=str(exc.detail.code))
     except (OSError, OperationalError) as exc:
         raise TemporaryJobError from exc

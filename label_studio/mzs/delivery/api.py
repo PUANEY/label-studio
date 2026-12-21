@@ -5,7 +5,7 @@ from django.db.models import Q
 from django.http import FileResponse, Http404
 from django.utils import timezone
 from mzs.access.api_base import AccessError, AccessView, StrictInput, validated
-from mzs.jobs.api import persistent
+from mzs.jobs.api import delivery_state, persistent
 from mzs.jobs.api import serialize as serialize_job
 from mzs.jobs.models import TERMINAL, IdempotencyRecord, State
 from mzs.jobs.service import audit, checked_key, replay_entry, request_hash, submit
@@ -54,15 +54,6 @@ class FilterInput(StrictInput):
     status = serializers.ChoiceField(choices=State.values, required=False)
 
 
-def snapshot_status(job, delivery=None):
-    if job.snapshot_status == "available":
-        if delivery is None:
-            delivery = getattr(job, "delivery", None)
-        if delivery and (delivery.deleted_at or delivery.snapshot_expires_at <= timezone.now()):
-            return "expired"
-    return job.snapshot_status
-
-
 def serialize(delivery, codes):
     job = delivery.job
     data = dict(
@@ -73,7 +64,7 @@ def serialize(delivery, codes):
         format=delivery.format,
         task_count=delivery.task_count,
         status=job.state,
-        snapshot_status=snapshot_status(job, delivery),
+        snapshot_status=delivery_state(job),
         job_id=str(job.pk),
         created_at=delivery.created_at.isoformat(),
     )
