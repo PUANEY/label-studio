@@ -27,6 +27,7 @@ export const APIConfig = {
 
     /** Single task (sample) */
     task: "/../tasks/:taskID",
+    taskPredictions: "/../predictions/",
 
     /** List of tasks (samples) in the dataset */
     tasks: "/../tasks",

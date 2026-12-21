@@ -234,6 +234,7 @@ export const create = (columns) => {
         const responseStatus = taskData?.$meta?.status;
 
         if (!taskData || taskData.error || (responseStatus && responseStatus >= 400)) {
+          if (self.root.SDK?.focus) throw new Error("Failed to load next task");
           return null;
         }
 

@@ -9,6 +9,7 @@ import { Icon } from "../Common/Icon/Icon";
 import { Resizer } from "../Common/Resizer/Resizer";
 import { Space } from "../Common/Space/Space";
 import { DataView } from "../MainView";
+import { FocusBar } from "./FocusBar";
 import "./Label.prefix.css";
 
 // Todo: consider renaming this file to something like LabelingWrapper as it is not a Label component
@@ -70,7 +71,7 @@ export const Labeling = injector(
     }, []);
 
     useEffect(() => {
-      if (!isLabelStream) SDK.on("taskSelected", initLabeling);
+      if (!isLabelStream && !SDK.focus) SDK.on("taskSelected", initLabeling);
 
       return () => {
         if (!isLabelStream) SDK.off("taskSelected", initLabeling);
@@ -78,7 +79,7 @@ export const Labeling = injector(
     }, []);
 
     useEffect(() => {
-      if ((!SDK.lsf && store.dataStore.selected) || isLabelStream) {
+      if ((!SDK.lsf && (SDK.focus ? store.taskStore.selected : store.dataStore.selected)) || isLabelStream) {
         initLabeling();
       }
     }, []);
@@ -113,7 +114,7 @@ export const Labeling = injector(
       // When the user clicks outside the LSF container (e.g. the DM table),
       // clear the flag so DM shortcuts work again.
       const handleDocumentPointerDown = (e) => {
-        if (!container.contains(e.target)) {
+        if (!SDK.focus && !container.contains(e.target)) {
           document.body.dataset.lsfLabeling = "false";
         }
       };
@@ -136,12 +137,16 @@ export const Labeling = injector(
 
     return (
       <div className={cn("label-view").mod({ loading }).toClassName()}>
-        {SDK.interfaceEnabled("labelingHeader") && (
-          <LabelingHeader SDK={SDK} onClick={closeLabeling} isExplorerMode={isExplorerMode} />
+        {SDK.focus ? (
+          <FocusBar store={store} />
+        ) : (
+          SDK.interfaceEnabled("labelingHeader") && (
+            <LabelingHeader SDK={SDK} onClick={closeLabeling} isExplorerMode={isExplorerMode} />
+          )
         )}
 
         <div className={cn("label-view").elem("content").toClassName()}>
-          {isExplorerMode && (
+          {isExplorerMode && !SDK.focus && (
             <div className={cn("label-view").elem("table").toClassName()}>
               <Resizer
                 className={cn("label-view").elem("dataview").toClassName()}

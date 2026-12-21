@@ -198,6 +198,7 @@ function DataViewInner({
 
   const onRowClick = useCallback(
     async (item, e) => {
+      if (store.SDK?.focus) return;
       const itemID = item.task_id ?? item.id;
 
       if (e.metaKey || e.ctrlKey) {

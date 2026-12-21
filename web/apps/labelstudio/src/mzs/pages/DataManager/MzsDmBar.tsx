@@ -11,7 +11,7 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import { observer } from "mobx-react";
 import { Button, useToast, ToastType } from "@humansignal/ui";
 import { PlayIcon, SparkleIcon } from "@phosphor-icons/react";
-import { usePermissions } from "../../api/hooks";
+import { useJob, usePermissions } from "../../api/hooks";
 import { useI18n } from "../../i18n";
 import { PrelabelTriggerModal } from "./PrelabelTriggerModal";
 import "./DmBar.css";
@@ -65,6 +65,7 @@ interface DmStore {
 }
 
 export interface DmInstance {
+  focus?: { refreshPredictions: () => Promise<void> };
   store?: DmStore;
   on?: (event: string, handler: () => void) => void;
   off?: (event: string, handler: () => void) => void;
@@ -83,6 +84,13 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle }: MzsDmBarProps
   const canRunPrelabel = has("prelabel.run");
   const [quick, setQuick] = useState<QuickFilter>("all");
   const [prelabelOpen, setPrelabelOpen] = useState(false);
+  const [jobId, setJobId] = useState<string>();
+  const { data: job } = useJob(jobId);
+  useEffect(() => {
+    if (!job || job.id !== jobId || !["succeeded", "partial_failed"].includes(job.state)) return;
+    setJobId(undefined);
+    dm.focus?.refreshPredictions().catch((error) => console.warn("Prediction refresh failed", error));
+  }, [dm, job, jobId]);
   /** 进行中的筛选操作：只用于忽略连点，不阻塞界面。 */
   const inFlight = useRef(false);
   /** 项目与任务计数在 DM 里是冻结 JSON，不会触发 observer：监听数据事件强制重读。 */
@@ -228,6 +236,7 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle }: MzsDmBarProps
         open={prelabelOpen}
         onOpenChange={setPrelabelOpen}
         selectedTaskIds={selectedIds}
+        onSubmitted={setJobId}
       />
     </>
   );

@@ -26,6 +26,7 @@ interface PrelabelTriggerModalProps {
   onOpenChange: (open: boolean) => void;
   /** 数据管理里已勾选的任务 ID；未勾选时为 undefined。 */
   selectedTaskIds?: number[];
+  onSubmitted?: (jobId: string) => void;
 }
 
 export const PrelabelTriggerModal = ({
@@ -34,6 +35,7 @@ export const PrelabelTriggerModal = ({
   open,
   onOpenChange,
   selectedTaskIds,
+  onSubmitted,
 }: PrelabelTriggerModalProps) => {
   const { t } = useI18n();
   const toast = useToast();
@@ -72,6 +74,7 @@ export const PrelabelTriggerModal = ({
         overwrite,
         policyVersion: counts.policy_version,
       });
+      onSubmitted?.(job.id);
       toast?.show({ message: t("prelabel.accepted", { number: job.number }), type: ToastType.info });
       onOpenChange(false);
     } catch (submitError) {

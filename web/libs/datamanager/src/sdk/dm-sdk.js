@@ -52,6 +52,7 @@ import { isDefined } from "../utils/utils";
 import { APIConfig } from "./api-config";
 import { createApp } from "./app-create";
 import { LSFWrapper } from "./lsf-sdk";
+import { FocusNavigation } from "./focus-navigation";
 import { taskToLSFormat } from "./lsf-utils";
 
 /**
@@ -217,6 +218,8 @@ export class DataManager {
       autoAnnotation: false,
       ...config.interfaces,
     });
+
+    if (this.hasInterface("mzsFocus")) this.focus = new FocusNavigation(this);
 
     this.api = new APIProxy(
       this.apiConfig({
@@ -562,14 +565,14 @@ export class DataManager {
     }
   }
 
-  async destroyLSF() {
+  async destroyLSF({ skipDraft = false } = {}) {
     if (this._destroyLSFInFlight) return this._destroyLSFInFlight;
 
-    this._destroyLSFInFlight = this._destroyLSFImpl();
+    this._destroyLSFInFlight = this._destroyLSFImpl(skipDraft);
     return this._destroyLSFInFlight;
   }
 
-  async _destroyLSFImpl() {
+  async _destroyLSFImpl(skipDraft) {
     const lsf = this.lsf;
     this._lsfGeneration = null;
     this._lsfInit = undefined;
@@ -581,7 +584,7 @@ export class DataManager {
       // (store, message listeners, autosave) parked on the old task, which then
       // absorbs postMessage mutations meant for the next session.
       try {
-        await lsf?.saveDraft?.();
+        if (!skipDraft) await lsf?.saveDraft?.();
       } catch (err) {
         console.error("destroyLSF: saveDraft failed, continuing teardown", err);
       }
@@ -601,6 +604,7 @@ export class DataManager {
   }
 
   async destroy(detachCallbacks = true) {
+    this.focus?.dispose();
     this._destroyed = true;
     await this.destroyLSF();
     this._lsfInit = undefined;
