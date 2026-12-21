@@ -13,6 +13,8 @@ are bounded in size and their magic bytes must match the declared image type.
 """
 
 import base64
+import hashlib
+import json
 import os
 import stat
 from urllib.parse import parse_qs, urlsplit
@@ -38,14 +40,18 @@ def max_image_bytes():
     return int(getattr(settings, 'MZS_PRELABEL_MAX_IMAGE_BYTES', DEFAULT_MAX_IMAGE_BYTES))
 
 
-def input_revision(task):
-    """Digest of the task input (``task.data``), independent of annotations, drafts or locks."""
-    import hashlib
-    import json
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'), default=str).encode()).hexdigest()
 
-    return hashlib.sha256(
-        json.dumps(task.data or {}, sort_keys=True, separators=(',', ':'), default=str).encode('utf-8')
-    ).hexdigest()
+
+def task_input_revision(task):
+    """Revision of task metadata, without reading any media."""
+    return _digest(task.data or {})
+
+
+def input_revision(task, inputs):
+    """Bind task data to the exact media sent on the wire (losslessly encoded as inline base64)."""
+    return _digest({'task': task.data or {}, 'inputs': inputs})
 
 
 def _encode(raw):
@@ -66,16 +72,16 @@ def _read_path(path, root):
     if os.path.commonpath([real, real_root]) != real_root:
         raise InputError('UNSUPPORTED_INPUT')
     try:
-        fd = os.open(real, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+        fd = os.open(real, os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0))
+        with os.fdopen(fd, 'rb') as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise InputError('UNSUPPORTED_INPUT')
+            if info.st_size > limit:
+                raise InputError('INPUT_TOO_LARGE')
+            raw = handle.read(limit + 1)
     except OSError as exc:
         raise InputError('UNSUPPORTED_INPUT') from exc
-    with os.fdopen(fd, 'rb') as handle:
-        info = os.fstat(handle.fileno())
-        if not stat.S_ISREG(info.st_mode):
-            raise InputError('UNSUPPORTED_INPUT')
-        if info.st_size > limit:
-            raise InputError('INPUT_TOO_LARGE')
-        raw = handle.read(limit + 1)
     if len(raw) > limit:
         raise InputError('INPUT_TOO_LARGE')
     return _encode(raw)
@@ -85,7 +91,10 @@ def inline_image(project, reference):
     """Return the I1 ``inputs[to_name]`` object for a task media reference, or raise :class:`InputError`."""
     if not isinstance(reference, str) or not reference.strip():
         raise InputError('INVALID_INPUT')
-    parts = urlsplit(reference)
+    try:
+        parts = urlsplit(reference)
+    except ValueError as exc:
+        raise InputError('INVALID_INPUT') from exc
     if parts.scheme or parts.netloc:
         raise InputError('UNSUPPORTED_INPUT')
     path = parts.path

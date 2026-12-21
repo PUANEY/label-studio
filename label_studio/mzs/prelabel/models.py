@@ -7,6 +7,7 @@ prediction was auto-accepted (architecture §6.2.4), ``annotation`` only points 
 ``Annotation`` that was created from it, which carries its own machine provenance.
 """
 
+from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
@@ -41,6 +42,16 @@ class PrelabelOutput(models.Model):
                 fields=['project', 'task', 'model_endpoint_id'], name='mzs_prelabel_output_current_unique'
             )
         ]
+
+
+class PrelabelAnnotationAuthor(models.Model):
+    """Trusted organization-to-user binding for the author of machine annotations."""
+
+    organization = models.OneToOneField('organizations.Organization', on_delete=models.CASCADE, related_name='+')
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='+')
+
+    class Meta:
+        db_table = 'mzs_prelabel_annotation_author'
 
 
 class ImportSyncEvent(models.Model):

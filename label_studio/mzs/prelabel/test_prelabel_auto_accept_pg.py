@@ -29,7 +29,7 @@ from mzs.jobs.models import Job
 from mzs.jobs.worker import claim, execute
 from mzs.model_registry.models import Health, ModelEndpoint, ProjectModelBinding
 from mzs.prelabel import handler
-from mzs.prelabel.models import PrelabelOutput
+from mzs.prelabel.models import PrelabelAnnotationAuthor, PrelabelOutput
 from mzs.prelabel.test_prelabel import actor, bound_project, image_task, inference, region, submit  # noqa: F401
 from mzs.project_ops.models import PrelabelPolicy, ProjectProfile
 from organizations.models import Organization
@@ -94,6 +94,43 @@ class Paused:
 
     def let_go(self):
         self.release.set()
+
+
+def test_concurrent_first_use_provisions_one_annotation_author(actor):
+    org, *_ = actor
+    first_has_author = Paused()
+    second_started = threading.Event()
+
+    def first():
+        try:
+            with transaction.atomic():
+                author = handler.service_identity(org.pk)
+                first_has_author.arrive()
+                return author.pk
+        finally:
+            connection.close()
+
+    def second():
+        try:
+            second_started.set()
+            return handler.service_identity(org.pk).pk
+        finally:
+            connection.close()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        producer = pool.submit(first)
+        try:
+            first_has_author.wait_reached()
+            duplicate = pool.submit(second)
+            assert second_started.wait(TIMEOUT)
+            wait_until(lock_waiters, 'the second provisioner must wait for the organization lock')
+        finally:
+            first_has_author.let_go()
+        author_id = producer.result(timeout=TIMEOUT)
+        assert duplicate.result(timeout=TIMEOUT) == author_id
+    assert list(PrelabelAnnotationAuthor.objects.filter(organization=org).values_list('user_id', flat=True)) == [
+        author_id
+    ]
 
 
 class Worker:

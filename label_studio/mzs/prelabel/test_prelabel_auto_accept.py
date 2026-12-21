@@ -4,7 +4,11 @@ The PostgreSQL interleavings (``next``/enter, draft, submit, maintenance, cancel
 ``test_prelabel_auto_accept_pg.py``; everything here is deterministic on any database.
 """
 
+import base64
+import os
 from datetime import timedelta
+from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 from django.contrib.auth import get_user_model
@@ -14,13 +18,16 @@ from mzs.access.services import seed_organization
 from mzs.jobs.models import Job
 from mzs.jobs.worker import execute
 from mzs.model_registry.models import ProjectModelBinding
-from mzs.model_registry.services import config_digest
+from mzs.model_registry.services import capabilities_digest, config_digest
 from mzs.prelabel import handler
-from mzs.prelabel.models import PrelabelOutput
+from mzs.prelabel.media import input_revision
+from mzs.prelabel.models import PrelabelAnnotationAuthor, PrelabelOutput
 
 # Shared fixtures and helpers of the B4 prelabel suite (pytest discovers the imported fixtures).
 from mzs.prelabel.test_prelabel import (  # noqa: F401
     BASE,
+    CAPABILITIES,
+    PNG,
     actor,
     bound_project,
     image_task,
@@ -107,7 +114,9 @@ def test_auto_accept_needs_policy_score_and_an_untouched_task(actor, inference):
     assert service.email == f'ai-prelabel+{org.pk}@mzs.invalid'
     assert service.pk not in (user.pk, human.pk, member.pk)
     assert not OrganizationMember.objects.filter(user=service).exists()
-    assert not service.has_usable_password() and not Token.objects.filter(user=service).exists()
+    assert not service.is_active and not service.has_usable_password()
+    assert not Token.objects.filter(user=service).exists()
+    assert PrelabelAnnotationAuthor.objects.get(organization=org).user_id == service.pk
     assert handler.service_identity(org.pk).pk == service.pk, 'the identity is stable per organization'
     provenance = annotation.prediction
     assert provenance['result'] == annotation.result and provenance['score'] == 0.9
@@ -170,6 +179,150 @@ def test_incomplete_or_low_confidence_output_is_prediction_only(actor, inference
     assert len(prediction.result) == (2 if defect in ('missing_score', 'low_score') else 1)
     assert not Annotation.objects.filter(task=task).exists()
     assert inference.calls[0]['options']['min_score'] == 0.0
+
+
+@pytest.mark.parametrize(
+    ('attrs', 'second_choice', 'accepted'),
+    [
+        ('perRegion="true"', False, False),
+        ('perRegion="true"', True, True),
+        ('perRegion="true" visibleWhen="region-selected" whenTagName="bboxes" whenLabelValue="red"', False, True),
+        ('perRegion="true" visibleWhen="region-selected" whenTagName="bboxes" whenLabelValue="green"', False, False),
+        ('perItem="true"', False, False),
+    ],
+    ids=['missing-second', 'complete', 'second-hidden', 'second-visible', 'unsupported'],
+)
+def test_required_choices_are_checked_per_applicable_region(
+    actor, inference, monkeypatch, attrs, second_choice, accepted
+):
+    org, user, _, client, _ = actor
+    project = accepting(org, user)
+    project.label_config = project.label_config.replace(
+        '</View>',
+        f'<Choices name="detail" toName="image" required="true" {attrs}><Choice value="reviewed"/></Choices></View>',
+    )
+    project.save(update_fields=['label_config'])
+    binding = ProjectModelBinding.objects.get(project=project)
+    capabilities = {**CAPABILITIES, 'control_types': ['RectangleLabels', 'Choices']}
+    type(binding.model_endpoint).objects.filter(pk=binding.model_endpoint_id).update(capabilities=capabilities)
+    ProjectModelBinding.objects.filter(pk=binding.pk).update(
+        config_digest=config_digest(project.label_config), capabilities_digest=capabilities_digest(capabilities)
+    )
+    task = image_task(project, user)
+    predict = handler.predict
+
+    def two_boxes(*args, **kwargs):
+        payload = predict(*args, **kwargs)
+        result = payload['items'][0]['result']
+        result.append({**region('green'), 'id': 'second'})
+        for box in result[: 2 if second_choice else 1]:
+            result.append(
+                {
+                    'id': box['id'],
+                    'from_name': 'detail',
+                    'to_name': 'image',
+                    'type': 'choices',
+                    'value': {'choices': ['reviewed']},
+                    'score': 0.9,
+                }
+            )
+        return payload
+
+    monkeypatch.setattr(handler, 'predict', two_boxes)
+    job = run(Job.objects.get(pk=submit(client, project).json()['id']))
+    assert job.state == 'succeeded', job.error_code
+    assert len(Prediction.objects.get(task=task).result) == (4 if second_choice else 3)
+    assert Annotation.objects.filter(task=task).exists() == accepted
+
+
+@pytest.mark.parametrize('storage', ['upload', 'local-files'])
+@pytest.mark.parametrize('change', ['replaced', 'same-bytes', 'unreadable'])
+def test_auto_accept_rechecks_the_bytes_sent_to_inference(
+    actor, inference, monkeypatch, settings, tmp_path, change, storage
+):
+    org, user, _, client, _ = actor
+    project = accepting(org, user)
+    if storage == 'upload':
+        task = image_task(project, user)
+        media_path = Path(settings.MEDIA_ROOT) / urlsplit(task.data['image']).path.removeprefix('/data/')
+    else:
+        from io_storages.localfiles.models import LocalFilesImportStorage
+
+        root = tmp_path / 'local-files'
+        root.mkdir()
+        settings.LOCAL_FILES_SERVING_ENABLED = True
+        settings.LOCAL_FILES_DOCUMENT_ROOT = str(root)
+        LocalFilesImportStorage.objects.create(project=project, path=str(root))
+        media_path = root / 'local.png'
+        media_path.write_bytes(PNG)
+        task = Task.objects.create(project=project, data={'image': '/data/local-files/?d=local.png'})
+    original_data = task.data.copy()
+    infer = handler._infer
+
+    def change_after_inference(*args, **kwargs):
+        result = infer(*args, **kwargs)
+        assert base64.b64decode(inference.calls[0]['items'][0]['inputs']['image']['data_base64']) == PNG
+        if change == 'unreadable':
+            media_path.unlink()
+        else:
+            info = media_path.stat()
+            replacement = media_path.with_suffix('.new')
+            replacement.write_bytes(PNG[:-1] + b'\x00' if change == 'replaced' else PNG)
+            assert replacement.stat().st_size == info.st_size
+            os.utime(replacement, ns=(info.st_atime_ns, info.st_mtime_ns))
+            replacement.replace(media_path)
+        return result
+
+    monkeypatch.setattr(handler, '_infer', change_after_inference)
+    job = run(Job.objects.get(pk=submit(client, project).json()['id']))
+    task.refresh_from_db()
+    assert task.data == original_data
+    item = job.items.get(task_id=task.pk)
+    if change == 'replaced':
+        assert item.terminal_reason == 'INPUT_CHANGED'
+        assert not Prediction.objects.filter(task=task).exists()
+    else:
+        assert job.state == 'succeeded', job.error_code
+        output = PrelabelOutput.objects.get(task=task)
+        assert output.input_revision == input_revision(task, inference.calls[0]['items'][0]['inputs'])
+    assert Annotation.objects.filter(task=task).exists() == (change == 'same-bytes')
+
+
+@pytest.mark.parametrize('legacy_active', [True, False])
+def test_auto_accept_does_not_claim_an_unverified_legacy_account(actor, inference, legacy_active):
+    org, user, _, client, _ = actor
+    legacy = get_user_model().objects.create_user(email=f'ai-prelabel+{org.pk}@mzs.invalid', is_active=legacy_active)
+    project = accepting(org, user)
+    tasks = [image_task(project, user, name=f'{index}.png') for index in range(2)]
+    job = run(Job.objects.get(pk=submit(client, project).json()['id']))
+    assert job.state == 'succeeded', job.error_code
+    authors = set(Annotation.objects.filter(task__in=tasks).values_list('completed_by_id', flat=True))
+    assert len(authors) == 1 and legacy.pk not in authors
+    service = get_user_model().objects.get(pk=authors.pop())
+    assert not service.is_active and not service.has_usable_password()
+    assert handler.service_identity(org.pk).pk == service.pk
+    legacy.refresh_from_db()
+    assert legacy.is_active == legacy_active
+
+
+@pytest.mark.parametrize('defect', ['member', 'token', 'wrong-organization'])
+def test_auto_accept_rechecks_the_bound_author(actor, inference, defect):
+    org, user, _, client, _ = actor
+    service = handler.service_identity(org.pk)
+    if defect == 'member':
+        another_org = Organization.objects.create(title='Another organization')
+        OrganizationMember.objects.create(organization=another_org, user=service)
+    elif defect == 'token':
+        Token.objects.create(user=service)
+    else:
+        get_user_model().objects.filter(pk=service.pk).update(email=f'ai-prelabel+{org.pk + 1}@mzs.invalid')
+    project = accepting(org, user)
+    task = image_task(project, user)
+    job = run(Job.objects.get(pk=submit(client, project).json()['id']))
+    assert job.state == 'succeeded', job.error_code
+    assert Prediction.objects.filter(task=task).exists()
+    assert not Annotation.objects.filter(task=task).exists()
+    assert PrelabelAnnotationAuthor.objects.get(organization=org).user_id == service.pk
 
 
 def test_auto_accept_requires_the_actor_to_hold_the_explicit_capability(actor, inference):
