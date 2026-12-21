@@ -1,6 +1,6 @@
 # 迈智数 × Label Studio 定开文档集
 
-> **文档状态：** 开工版（M0）。本目录下除 `architecture-and-delivery.md` 外的全部文档均为**开工前编写**的操作说明与验收框架。所有定开能力都处于「拟议 / 待实现 / 待实测」状态，没有任何一条已通过验收。实测后请在对应位置补充证据编号并把状态改为「已实测」，不要提前改状态。
+> **文档状态：** 实现完成（本地验证），待客户验收签收。本目录除 `architecture-and-delivery.md` 外的文档已按当前实现校订；2026-12-21 本地实现、自动化测试与已认证页面逐页核对完成，16 张真实页面截图见 [`acceptance/evidence/all-routes/`](./acceptance/evidence/all-routes/)，逐页结果见 [`acceptance/evidence/README.md`](./acceptance/evidence/README.md)。客户环境签收前，验收用例状态仍按规则保留「待实测 / 待客户确认」，不要提前改为「已实测」。
 >
 > 依据：客户《迈智数开发内容.md》与 `screenshots/01–16`；架构与拆分方案见 [architecture-and-delivery.md](./architecture-and-delivery.md)（下称「架构方案」）。两份材料冲突时，以客户需求与架构方案为准，并在文档中登记差异。
 
@@ -10,10 +10,10 @@
 |---|---|---|---|
 | [architecture-and-delivery.md](./architecture-and-delivery.md) | 开发、架构 | 规格、架构、接口契约、工作包与交付门槛（本系列不修改该文件） | 已完成 v1 |
 | [contracts/](./contracts/README.md) | 开发、QA | W0 接口与 QA 合同：OpenAPI、Job 状态与错误字典、权限代码表、入口权限矩阵、截图场景对应、固定样本与 mock（由 W0 工作包维护） | 随 W0 更新 |
-| [user-guide/](./user-guide/README.md) | 标注员、项目经理、所有登录用户 | 登录与全局体验、首页、项目、标注工作台、智能预标注、任务中心的操作流程；术语表 | 流程已编号；界面未实现，截图位置待补 |
-| [admin-guide/](./admin-guide/README.md) | 组织管理员、模型/交付管理员 | 角色权限矩阵、用户/角色/菜单管理、模型仓库、推理服务接入、交付中心、格式支持表、模型与硬件支持表 | 角色矩阵与支持表已写；操作步骤待界面实现后校订 |
-| [operations/](./operations/README.md) | 运维、实施工程师 | 部署拓扑、环境与容量、脚本手册框架、备份/恢复/回滚流程、故障排查、安全基线 | 框架与排查思路已写；命令名以实现为准 |
-| [acceptance/](./acceptance/README.md) | 验收负责人、QA、客户对接人 | 11 项能力点逐条验收用例、追溯矩阵、证据归档规则、样本要求、签收模板 | 用例框架已写；全部待实测，仅环境容量类用例等待客户提供硬件清单 |
+| [user-guide/](./user-guide/README.md) | 标注员、项目经理、所有登录用户 | 登录与全局体验、首页、项目、标注工作台、智能预标注、任务中心的操作流程；术语表 | 已按实现校订；真实截图见 `acceptance/evidence/all-routes/` |
+| [admin-guide/](./admin-guide/README.md) | 组织管理员、模型/交付管理员 | 角色权限矩阵、用户/角色/菜单管理、模型仓库、推理服务接入、交付中心、格式支持表、模型与硬件支持表 | 已按实现校订；真实截图见 `acceptance/evidence/all-routes/` |
+| [operations/](./operations/README.md) | 运维、实施工程师 | 部署拓扑、环境与容量、部署脚本手册、备份/恢复/回滚流程、故障排查、安全基线、O1 本地隔离演练记录 | 部署与运维文档已补齐；已知缺口（bootstrap/scale/https、备份仅含数据库）在手册中逐项标明 |
+| [acceptance/](./acceptance/README.md) | 验收负责人、QA、客户对接人 | 11 项能力点逐条验收用例、追溯矩阵、证据归档规则、样本要求、签收模板 | 用例框架已写；本地已附 16 张真实页面截图，客户环境签收待完成 |
 
 ## 2. 编号规则（全套文档统一）
 
