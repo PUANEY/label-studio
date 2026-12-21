@@ -119,9 +119,7 @@ export const create = (columns) => {
 
     deleteDraft(id) {
       if (!self.drafts) return;
-      const index = self.drafts.findIndex((d) => d.id === id);
-
-      if (index >= 0) self.drafts.splice(index, 1);
+      self.drafts = self.drafts.filter((d) => d.id !== id);
     },
 
     loadAnnotations: flow(function* () {
@@ -219,13 +217,14 @@ export const create = (columns) => {
         return task;
       }),
 
-      loadNextTask: flow(function* ({ select = true } = {}) {
+      loadNextTask: flow(function* ({ select = true, stage = false } = {}) {
         const taskData = yield self.root.invokeAction("next_task", {
           reload: false,
         });
 
         if (!isAlive(self)) return null;
 
+        if (stage) return taskData;
         if (taskData?.$meta?.status === 404) {
           getRoot(self).SDK.invoke("labelStreamFinished");
           return null;

@@ -1,4 +1,4 @@
-import { destroy, detach, getEnv, getParent, getRoot, onPatch, types } from "mobx-state-tree";
+import { destroy, detach, getEnv, getParent, getRoot, isAlive, onPatch, types } from "mobx-state-tree";
 
 import { ff } from "@humansignal/core";
 import { debounce } from "@humansignal/core/lib/utils/debounce";
@@ -45,7 +45,7 @@ const SelectionMap = types
   })
   .actions((self) => {
     const updateResultsFromSelection = debounce(() => {
-      self._updateResultsFromSelection();
+      if (isAlive(self)) self._updateResultsFromSelection();
     }, 0);
 
     return {

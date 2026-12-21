@@ -517,13 +517,14 @@ export class DataManager {
       this.lsf = new LSFWrapper(this, element, {
         ...options,
         keymap,
-        task: this.store.taskStore.selected,
+        task: this.focus?.initial?.data ?? this.store.taskStore.selected,
         preload: this.preload,
         isLabelStream: this.mode === "labelstream",
       });
     } catch (err) {
       if (isStale() || this._destroyed) return;
       console.error("Failed to load labeling editor", err);
+      this.focus?.initial?.reject(err);
       this._lsfInit = undefined;
       this._lsfGeneration = null;
       this.invoke("toast", {
@@ -542,7 +543,7 @@ export class DataManager {
    */
   async startLabeling() {
     if (this._lsfInit) await this._lsfInit;
-    if (!this.lsf) return;
+    if (!this.lsf || this.focus) return;
 
     const [task, annotation] = [this.store.taskStore.selected, this.store.annotationStore.selected];
 

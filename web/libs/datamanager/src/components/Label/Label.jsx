@@ -79,7 +79,10 @@ export const Labeling = injector(
     }, []);
 
     useEffect(() => {
-      if ((!SDK.lsf && (SDK.focus ? store.taskStore.selected : store.dataStore.selected)) || isLabelStream) {
+      if (
+        (!SDK.lsf && (SDK.focus ? SDK.focus.initial || store.taskStore.selected : store.dataStore.selected)) ||
+        isLabelStream
+      ) {
         initLabeling();
       }
     }, []);

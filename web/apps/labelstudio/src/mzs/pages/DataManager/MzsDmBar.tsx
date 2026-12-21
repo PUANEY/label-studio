@@ -11,7 +11,9 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import { observer } from "mobx-react";
 import { Button, useToast, ToastType } from "@humansignal/ui";
 import { PlayIcon, SparkleIcon } from "@phosphor-icons/react";
-import { useJob, usePermissions } from "../../api/hooks";
+import { useJob, usePermissions, usePrelabelPolicy } from "../../api/hooks";
+import { mzsRequest } from "../../api";
+import type { Job } from "../../types";
 import { useI18n } from "../../i18n";
 import { PrelabelTriggerModal } from "./PrelabelTriggerModal";
 import "./DmBar.css";
@@ -65,7 +67,13 @@ interface DmStore {
 }
 
 export interface DmInstance {
-  focus?: { refreshPredictions: () => Promise<void> };
+  focus?: {
+    refreshPredictions: () => Promise<void>;
+    busy?: boolean;
+    generation?: number;
+    taskGeneration?: number;
+    task?: { id?: string | number; updated_at?: string };
+  };
   store?: DmStore;
   on?: (event: string, handler: () => void) => void;
   off?: (event: string, handler: () => void) => void;
@@ -84,14 +92,74 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle }: MzsDmBarProps
   const canRunPrelabel = has("prelabel.run");
   const [quick, setQuick] = useState<QuickFilter>("all");
   const [prelabelOpen, setPrelabelOpen] = useState(false);
-  const [jobId, setJobId] = useState<string>();
-  const { data: job } = useJob(jobId);
+  const focus = dm.focus;
+  const taskId = focus?.task?.id;
+  const taskGeneration = focus?.taskGeneration;
+  const context = `${projectId}:${taskId}:${taskGeneration}`;
+  const prelabelPolicy = usePrelabelPolicy(projectId, { enabled: taskId != null && canRunPrelabel });
+  const jobStartContext = useRef<string>();
+  const openedPrelabelKey = useRef<string>();
+  type TrackedJob = { id: string; context?: string };
+  const [manual, setManual] = useState<TrackedJob>();
+  const [opened, setOpened] = useState<TrackedJob>();
+  const { data: manualJob } = useJob(manual?.id);
+  const { data: openedJob } = useJob(opened?.context === context ? opened.id : undefined);
+  const completed = (tracked?: TrackedJob, job?: Job) =>
+    job &&
+    tracked?.id === job.id &&
+    (!tracked.context || tracked.context === context) &&
+    ["succeeded", "partial_failed"].includes(job.state)
+      ? job.id
+      : undefined;
+  const manualDone = completed(manual, manualJob);
+  const openedDone = completed(opened, openedJob);
+
+  // A manual batch may start on the list. Read only the currently open task,
+  // once navigation has settled, even when a job finished during the prompt.
   useEffect(() => {
-    if (!job || job.id !== jobId || !["succeeded", "partial_failed"].includes(job.state)) return;
-    setJobId(undefined);
-    dm.focus?.refreshPredictions().catch((error) => console.warn("Prediction refresh failed", error));
-  }, [dm, job, jobId]);
-  /** 进行中的筛选操作：只用于忽略连点，不阻塞界面。 */
+    if (taskId == null || !focus || focus.busy) return;
+    focus.refreshPredictions().catch((error) => console.warn("Prediction refresh failed", error));
+  }, [focus, taskId, taskGeneration, focus?.busy, manualDone, openedDone]);
+
+  const openPrelabel = () => {
+    jobStartContext.current = taskId == null ? undefined : context;
+    setPrelabelOpen(true);
+  };
+
+  useEffect(() => {
+    if (
+      taskId == null ||
+      !canRunPrelabel ||
+      focus?.busy ||
+      prelabelPolicy.isLoading ||
+      !prelabelPolicy.data?.enabled ||
+      prelabelPolicy.data.trigger !== "on_open"
+    ) {
+      return;
+    }
+    const key = `${projectId}:${taskId}:${focus?.task?.updated_at ?? taskGeneration}`;
+    if (openedPrelabelKey.current === key) return;
+    openedPrelabelKey.current = key;
+    mzsRequest<Job>("POST", `/projects/${projectId}/tasks/${taskId}/prelabels`, {
+      body: { reason: "on_open" },
+      idempotencyKey: `on-open:${key}`,
+    })
+      .then(({ data }) => {
+        if (data?.id && taskId === focus?.task?.id && taskGeneration === focus?.taskGeneration)
+          setOpened({ id: data.id, context });
+      })
+      .catch(() => undefined);
+  }, [
+    focus,
+    focus?.busy,
+    canRunPrelabel,
+    context,
+    taskGeneration,
+    prelabelPolicy.data,
+    prelabelPolicy.isLoading,
+    projectId,
+    taskId,
+  ]);
   const inFlight = useRef(false);
   /** 项目与任务计数在 DM 里是冻结 JSON，不会触发 observer：监听数据事件强制重读。 */
   const [, forceRefresh] = useReducer((value: number) => value + 1, 0);
@@ -211,7 +279,7 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle }: MzsDmBarProps
               size="small"
               look="outlined"
               variant="neutral"
-              onClick={() => setPrelabelOpen(true)}
+              onClick={openPrelabel}
               leading={<SparkleIcon />}
               data-testid="mzs-dm-prelabel"
             >
@@ -236,7 +304,7 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle }: MzsDmBarProps
         open={prelabelOpen}
         onOpenChange={setPrelabelOpen}
         selectedTaskIds={selectedIds}
-        onSubmitted={setJobId}
+        onSubmitted={(id) => setManual({ id, context: jobStartContext.current })}
       />
     </>
   );

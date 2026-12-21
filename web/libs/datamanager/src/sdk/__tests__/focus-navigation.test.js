@@ -19,9 +19,7 @@ function setup() {
     task: tasks.selected,
     currentAnnotation: annotation,
     lsf: { annotationStore: { annotations: [annotation] }, setFlags: mock() },
-    selectTask: mock(async (task) => {
-      wrapper.task = task;
-    }),
+    presentFocusTask: mock((_task, _target, commit) => commit(wrapper)),
   };
   const dm = {
     mode: "labeling",
@@ -36,18 +34,54 @@ function setup() {
 
 describe("focused labeling", () => {
   it("opens only after the complete task arrives and preserves list query parameters", async () => {
-    const { dm, focus, tasks } = setup();
+    const { dm, focus, tasks, wrapper } = setup();
     dm.mode = "explorer";
     dm.lsf = null;
     dm.setMode = mock();
     window.history.replaceState(null, "", "?tab=7&page=2&sort=id&filter=done");
     const opening = focus.request({ id: 2 });
     expect(dm.setMode).not.toHaveBeenCalled();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(tasks.setSelected).not.toHaveBeenCalled();
+    dm.lsf = wrapper;
+    focus.initial.commit(wrapper);
+    focus.initial.resolve();
     await opening;
     expect(dm.setMode).toHaveBeenCalledWith("labeling");
     expect(tasks.setSelected).toHaveBeenCalledWith(expect.objectContaining({ id: 2 }));
     expect(window.location.search).toContain("tab=7&page=2&sort=id&filter=done&task=2");
     window.history.replaceState(null, "", "/");
+  });
+
+  it("leaves the list selected and its URL unchanged when first mount fails", async () => {
+    const { dm, focus, tasks } = setup();
+    dm.mode = "explorer";
+    dm.lsf = null;
+    dm.setMode = mock((mode) => {
+      if (mode === "labeling") focus.initial.reject(new Error("invalid configuration"));
+    });
+    const url = window.location.href;
+    expect(await focus.request({ id: 2 })).toBe(false);
+    expect(dm.setMode).toHaveBeenLastCalledWith("explorer");
+    expect(tasks.setSelected).not.toHaveBeenCalled();
+    expect(window.location.href).toBe(url);
+    expect(focus.busy).toBe(false);
+  });
+
+  it("does not commit a queue response after the editor was replaced", async () => {
+    const { focus, dm, wrapper, tasks, annotation } = setup();
+    dm.isLabelStream = true;
+    annotation.needsDraftSave = () => false;
+    const pending = Promise.withResolvers();
+    tasks.loadNextTask = mock(() => pending.promise);
+    const request = focus.request({ queue: true });
+    dm.lsf = { ...wrapper };
+    pending.resolve({ id: 2, data: {} });
+    await request;
+    expect(tasks.loadNextTask).toHaveBeenCalledWith({ stage: true, select: false });
+    expect(tasks.setSelected).not.toHaveBeenCalled();
+    expect(wrapper.presentFocusTask).not.toHaveBeenCalled();
   });
 
   it("keeps stream history separate from the task list", () => {
@@ -68,7 +102,7 @@ describe("focused labeling", () => {
     const pending = focus.move(1);
     focus.choose("save");
     await pending;
-    expect(wrapper.selectTask).not.toHaveBeenCalled();
+    expect(wrapper.presentFocusTask).not.toHaveBeenCalled();
   });
 
   it("cancels a close without changing the task, saving or losing history", async () => {
@@ -109,7 +143,7 @@ describe("focused labeling", () => {
       focus.choose("save");
       await retry;
       expect(wrapper.task.id).toBe(2);
-      expect(wrapper.selectTask).toHaveBeenCalledTimes(1);
+      expect(wrapper.presentFocusTask).toHaveBeenCalledTimes(1);
     });
   }
 
@@ -121,7 +155,7 @@ describe("focused labeling", () => {
     await pending;
     expect(tasks.applyTaskSnapshot).not.toHaveBeenCalled();
     expect(tasks.setSelected).not.toHaveBeenCalled();
-    expect(wrapper.selectTask).not.toHaveBeenCalled();
+    expect(wrapper.presentFocusTask).not.toHaveBeenCalled();
     expect(annotation.startAutosave).toHaveBeenCalled();
   });
 
@@ -136,6 +170,6 @@ describe("focused labeling", () => {
     first.resolve({ id: 2, data: {} });
     await Promise.all([pending, latest]);
     expect(wrapper.task.id).toBe(5);
-    expect(wrapper.selectTask).toHaveBeenCalledTimes(1);
+    expect(wrapper.presentFocusTask).toHaveBeenCalledTimes(1);
   });
 });

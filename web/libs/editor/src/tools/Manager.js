@@ -34,6 +34,21 @@ class ToolsManager {
     INSTANCES.clear();
   }
 
+  // A staged task must not reuse tools bound to the outgoing control nodes.
+  static stageTask() {
+    const previous = new Map(INSTANCES);
+    INSTANCES.clear();
+    return {
+      rollback() {
+        ToolsManager.removeAllTools();
+        previous.forEach((manager, name) => INSTANCES.set(name, manager));
+      },
+      commit() {
+        previous.forEach((manager) => manager.removeAllTools());
+      },
+    };
+  }
+
   /**
    * Reset any active drawing across all tool managers.
    * Called during annotation switching to properly clean up multi-click drawing

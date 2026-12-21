@@ -1,6 +1,6 @@
 /* global LSF_VERSION */
 
-import { destroy, detach, flow, getEnv, getParent, getSnapshot, isRoot, types, walk } from "mobx-state-tree";
+import { destroy, detach, flow, getEnv, getParent, getSnapshot, isAlive, isRoot, types, walk } from "mobx-state-tree";
 
 import { uniqBy } from "@humansignal/core/lib/utils/lodash-replacements";
 import InfoModal from "../components/Infomodal/Infomodal";
@@ -811,7 +811,7 @@ export default types
         const results = await getEnv(self).events.invoke(event, self, entity);
         if (results?.includes(false)) return;
         self.incrementQueuePosition();
-        entity.dropDraft();
+        if (isAlive(entity)) entity.dropDraft();
       });
     }
 
@@ -831,8 +831,9 @@ export default types
         if (allowedToSave && allowedToSave.some((x) => x === false)) return;
         const results = await getEnv(self).events.invoke("updateAnnotation", self, entity, extraData);
         if (results?.includes(false)) return;
-        entity.setAcceptedState?.(null);
         self.incrementQueuePosition();
+        if (!isAlive(entity)) return;
+        entity.setAcceptedState?.(null);
         entity.dropDraft();
         !entity.sentUserGenerate && entity.sendUserGenerate();
       });
@@ -977,6 +978,39 @@ export default types
 
       self.annotationStore = AnnotationStore.create({ annotations: [] });
       self.initialized = false;
+    }
+
+    // One synchronous MST action: observers see either the initialized destination
+    // or the original live tree, including volatile undo history and draft timers.
+    function presentTask(task, selectAndCommit) {
+      const history = getSnapshot(self.taskHistory);
+      const previousTask = self.task && detach(self.task);
+      const previous = detach(self.annotationStore);
+      const tools = ToolsManager.stageTask();
+      const initialized = self.initialized;
+      const initOk = window.STORE_INIT_OK;
+      try {
+        destroySharedStore();
+        self.assignTask(task);
+        self.initializeStore(task);
+        if (self.annotationStore.validation?.length || !self.annotationStore.initialized) {
+          throw new Error("Task initialization failed");
+        }
+        selectAndCommit();
+      } catch (error) {
+        tools.rollback();
+        destroySharedStore();
+        self.task = previousTask;
+        self.taskHistory = history;
+        self.annotationStore = previous;
+        self.initialized = initialized;
+        window.STORE_INIT_OK = initOk;
+        previous.selected?.setupHotKeys();
+        throw error;
+      }
+      tools.commit();
+      destroy(previous);
+      if (previousTask) destroy(previousTask);
     }
 
     function resetAnnotationStore() {
@@ -1251,6 +1285,7 @@ export default types
       afterCreate,
       assignTask,
       assignConfig,
+      presentTask,
       resetState,
       resetAnnotationStore,
       initializeStore,

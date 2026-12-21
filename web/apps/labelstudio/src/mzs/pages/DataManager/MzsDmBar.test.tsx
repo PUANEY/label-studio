@@ -3,7 +3,8 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import assert from "node:assert/strict";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ToastProvider } from "@humansignal/ui";
 import { MzsDmBar } from "./MzsDmBar";
@@ -45,7 +46,7 @@ const I18nModule = await import("../../i18n");
 /** 共享进程里跑多个测试文件：用完恢复初始 locale，避免污染原生英文断言。 */
 const initialLocale = I18nModule.getLocale();
 
-const renderBar = async (view: ReturnType<typeof makeView>) => {
+const renderBar = async (view: ReturnType<typeof makeView>, focus?: any) => {
   window.localStorage.setItem("mzs.api.mode", "mock");
   const { resetMock } = await import("../../api");
   resetMock();
@@ -53,15 +54,16 @@ const renderBar = async (view: ReturnType<typeof makeView>) => {
   setLocale("zh-CN");
 
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const dm = { store: { mode: "explorer", currentView: view, taskStore: { total: 3 } } };
+  const dm = { store: { mode: "explorer", currentView: view, taskStore: { total: 3 } }, focus };
 
-  render(
+  const renderTree = () => (
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
         <MzsDmBar dm={dm} projectId={45} projectTitle="测试项目" />
       </ToastProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  return { ...render(renderTree()), dm, renderTree };
 };
 
 describe("MzsDmBar 快捷筛选", () => {
@@ -98,5 +100,26 @@ describe("MzsDmBar 快捷筛选", () => {
     await userEvent.click(await screen.findByTestId("mzs-dm-filter-labeled"));
 
     expect(view.createFilter).toHaveBeenCalledTimes(1);
+  });
+
+  it("replays a prediction refresh after focus busy settles", async () => {
+    const focus = {
+      task: { id: 11 },
+      generation: 1,
+      taskGeneration: 1,
+      busy: false,
+      refreshPredictions: mock(async () => undefined),
+    };
+    const view = makeView("and", 0);
+    const rendered = await renderBar(view, focus);
+    assert.equal(focus.refreshPredictions.mock.calls.length, 1);
+
+    focus.busy = true;
+    rendered.rerender(rendered.renderTree());
+    focus.busy = false;
+    focus.taskGeneration = 2;
+    rendered.rerender(rendered.renderTree());
+
+    await waitFor(() => assert.equal(focus.refreshPredictions.mock.calls.length, 2));
   });
 });

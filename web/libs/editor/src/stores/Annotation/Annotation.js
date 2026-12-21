@@ -439,6 +439,7 @@ const _Annotation = types
     draftId: 0,
     draftSelected: false,
     autosaveDelay: 5000,
+    autosaveGeneration: 0,
     isDraftSaving: false,
     savedDraftRevision: null,
     // This flag indicates that we are accepting suggestions right now (an accepting is started and not finished yet)
@@ -873,6 +874,7 @@ const _Annotation = types
     },
 
     startAutosave: flow(function* () {
+      const generation = self.autosaveGeneration;
       if (!getEnv(self).events.hasEvent("submitDraft")) return;
       // view all must never trigger autosave
       if (self.isReadOnly()) return;
@@ -880,6 +882,7 @@ const _Annotation = types
       // some async tasks should be performed after deserialization
       // so start autosave on next tick
       yield delay(0);
+      if (!isAlive(self) || generation !== self.autosaveGeneration) return;
 
       if (self.autosave) {
         self.autosave.cancel();
@@ -925,6 +928,7 @@ const _Annotation = types
       const savedRevision = self.history.history[self.history.undoIdx];
 
       await getEnv(self).events.invoke("beforeSaveDraft", self.store, self, result);
+      if (!isAlive(self)) return;
 
       self.setDraftSelected();
       self.versions.draft = result;
@@ -1003,9 +1007,19 @@ const _Annotation = types
     },
 
     pauseAutosave() {
+      self.autosaveGeneration++;
       if (!self.autosave) return;
       self.autosave.paused = true;
       self.autosave.cancel();
+    },
+
+    async resumeAutosaveAfterNavigation() {
+      if (!isAlive(self)) return;
+      await self.startAutosave();
+      if (!isAlive(self) || !self.autosave || self.autosave.paused || self.isReadOnly()) return;
+
+      // Pausing cancelled the trailing save. Keep may not produce another snapshot.
+      if (self.needsDraftSave()) self.autosave();
     },
 
     beforeDestroy() {

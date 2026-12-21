@@ -1,4 +1,4 @@
-import { getRoot, protect, types, unprotect } from "mobx-state-tree";
+import { getRoot, isAlive, protect, types, unprotect } from "mobx-state-tree";
 import ProcessAttrsMixin from "./ProcessAttrs";
 import { parseValue } from "../utils/data";
 import { guidGenerator } from "../utils/unique";
@@ -66,7 +66,7 @@ const DynamicChildrenMixin = types
           self.updateDynamicChildren(store);
         } else {
           setTimeout(() => {
-            self.updateDynamicChildren(store);
+            if (isAlive(self)) self.updateDynamicChildren(store);
           });
         }
       },
