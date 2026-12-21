@@ -9,7 +9,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("mzs", "0004_project_ops"),
+        ("mzs", "0006_prelabel_output"),
         ("organizations", "0008_organization_token_expires_at"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]

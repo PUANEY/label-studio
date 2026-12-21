@@ -622,6 +622,9 @@ def test_import_sync_hook_queues_committed_tasks_once(actor, inference, django_c
 
     # nothing is queued when the policy does not ask for import_sync or the actor cannot run prelabeling
     third = image_task(project, user, name='c.png')
+    with django_capture_on_commit_callbacks(execute=True):
+        hooks.tasks_created(project, [third.pk])
+    assert Job.objects.filter(project_id=project.pk).count() == 1, 'actorless sync must not borrow a member identity'
     PrelabelPolicy.objects.filter(project=project).update(trigger='manual')
     with django_capture_on_commit_callbacks(execute=True):
         hooks.tasks_created(project, [third.pk], user=user)

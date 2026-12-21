@@ -198,17 +198,16 @@ def schedule_import_sync(project_id, task_ids, *, user=None):
     """import_sync trigger: queue prelabeling for tasks whose creation just committed.
 
     Called after the native import, reimport and storage-sync paths emit ``TASKS_CREATED``. The
-    submitting member is the importing user, or the organization's service user for background
-    storage syncs; a member without ``prelabel.run`` never causes a run. Returns the job or ``None``.
+    An authenticated importing member must have ``prelabel.run``. Background syncs without
+    a recorded actor are skipped until they have a scoped service identity.
     """
     ids = sorted({task_id for task_id in (task_ids or ()) if task_id})
-    if not ids:
+    if not ids or user is None:
         return None
-    project = Project.objects.filter(pk=project_id).select_related('organization').first()
+    project = Project.objects.filter(pk=project_id).first()
     if project is None:
         return None
-    actor = user or project.organization.created_by
-    member = effective_member(actor)
+    member = effective_member(user)
     if member is None or not SUBMIT_CODES <= permission_codes(member):
         logger.info('mzs prelabel: import_sync skipped for project %s (no authorized actor)', project_id)
         return None
