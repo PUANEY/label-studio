@@ -240,6 +240,7 @@ const AnnotationStoreModel = types
     }
 
     function deleteAnnotation(annotation) {
+      const pk = annotation.pk;
       getEnv(self).events.invoke("deleteAnnotation", self.store, annotation);
 
       /**
@@ -250,7 +251,7 @@ const AnnotationStoreModel = types
       /**
        * Clear any other parent_annotations connected to this annotation
        */
-      self.clearDeletedParents(annotation);
+      self.clearDeletedParents({ pk });
 
       self.selected = null;
       /**
@@ -421,6 +422,9 @@ const AnnotationStoreModel = types
       return node;
     }
 
+    const predictionVersions = new WeakMap();
+    const predictionVersion = (p) => JSON.stringify([p.model_version, p.score, p.updated_at, p.result]);
+
     function addPrediction(options = {}) {
       options.editable = false;
       options.type = "prediction";
@@ -429,7 +433,31 @@ const AnnotationStoreModel = types
 
       self.predictions.push(item);
 
-      return self.predictions.at(-1);
+      const model = self.predictions.at(-1);
+      predictionVersions.set(model, predictionVersion(options));
+      return model;
+    }
+
+    function reconcilePredictions(predictions) {
+      const previous = new Map(self.predictions.map((model) => [model.pk, model]));
+      const selected = self.selected?.type === "prediction" ? self.selected : null;
+      const next = predictions.map((prediction) => {
+        const existing = previous.get(prediction.pk);
+        if (existing && predictionVersions.get(existing) === predictionVersion(prediction)) return existing;
+        const model = addPrediction(prediction);
+        model.deserializeResults(
+          prediction.result.map((result) => ({ ...result, origin: "prediction" })),
+          { hidden: true },
+        );
+        return model;
+      });
+      if (selected && !next.includes(selected)) {
+        const replacement = next.find((model) => model.pk === selected.pk) ?? next[0];
+        if (replacement) selectPrediction(replacement.id);
+        else if (self.annotations.length) selectAnnotation(self.annotations[0].id, { retainHistory: true });
+        else self.selected = null;
+      }
+      self.predictions.replace(next);
     }
 
     function addAnnotation(options = {}) {
@@ -648,6 +676,7 @@ const AnnotationStoreModel = types
       upsertToName,
 
       addPrediction,
+      reconcilePredictions,
       addAnnotation,
       createAnnotation,
       addAnnotationFromPrediction,

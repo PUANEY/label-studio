@@ -81,6 +81,16 @@ describe("tasks DataStore", () => {
     TasksStoreMock = tasksMod.create([]);
   });
 
+  it("removes only the acknowledged draft from the frozen task cache", () => {
+    const tasks = TasksStoreMock.create({ list: [{ id: 11, drafts: [{ id: 41 }, { id: 42 }] }] });
+    const task = tasks.list[0];
+    const before = task.drafts;
+    task.deleteDraft(41);
+    expect(task.drafts).toEqual([{ id: 42 }]);
+    expect(before).toHaveLength(2);
+    destroy(tasks);
+  });
+
   it("preserves Data Manager user chips when quick view task details have empty chip arrays", () => {
     const rootModel = types
       .model("Root", {

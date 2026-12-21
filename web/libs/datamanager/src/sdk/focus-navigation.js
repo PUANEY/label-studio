@@ -1,7 +1,8 @@
 import { extendObservable, runInAction, when } from "mobx";
+import { isAlive, isStateTreeNode } from "mobx-state-tree";
 import { t } from "../i18n";
 import { History } from "../utils/history";
-import { predictionToLSF } from "./lsf-utils";
+import { refreshPredictions } from "./focus-predictions";
 
 export function acknowledged(result) {
   const status = result?.$meta?.status ?? result?.status;
@@ -16,7 +17,11 @@ export class FocusNavigation {
 
   constructor(dm) {
     this.dm = dm;
-    extendObservable(this, { prompt: null, busy: false, target: null }, {}, { deep: false });
+    extendObservable(this, { prompt: null, busy: false, target: null, taskGeneration: 0 }, {}, { deep: false });
+  }
+
+  get task() {
+    return this.dm.store?.taskStore?.selected;
   }
 
   get rows() {
@@ -58,29 +63,36 @@ export class FocusNavigation {
 
   dispose() {
     this.generation++;
+    this.initial?.reject(new Error("Editor disposed"));
     this.choose("keep");
   }
 
-  async request(target) {
+  async request(target, { submitted, startup = false } = {}) {
     const dm = this.dm;
     const wrapper = dm.lsf;
     const editor = wrapper?.lsf;
-    if (this.prompt || this.committing || editor?.isSubmitting || wrapper?.submitting) return;
+    if (this.prompt || this.committing || (!submitted && (editor?.isSubmitting || wrapper?.submitting))) return false;
     if (this.busy) {
       runInAction(() => (this.target = target));
       return;
     }
-    if (editor?.isLoading && !editor.noTask) return;
+    if (editor?.isLoading && !editor.noTask && !startup && !submitted) return false;
     if (!target.exit && dm.mode !== "explorer" && !editor) return;
     if (editor?.commentStore?.hasUnsaved && !target.commentsConfirmed) {
+      const generation = this.generation;
       dm.store.showConfirm({
         title: t("dm.focus.comments"),
-        onOk: () => this.request({ ...target, commentsConfirmed: true }),
+        onOk: () => {
+          if (this.generation === generation && dm.lsf === wrapper) {
+            return this.request({ ...target, commentsConfirmed: true }, { submitted, startup });
+          }
+        },
         okText: t("settings.unsavedDiscard"),
       });
       return;
     }
     const generation = ++this.generation;
+    const current = () => generation === this.generation && dm.lsf === wrapper && wrapper?.lsf === editor;
     runInAction(() => {
       this.busy = true;
       this.target = target;
@@ -90,9 +102,9 @@ export class FocusNavigation {
     let errorKey = "system.draftSaveFailed";
     try {
       editor?.setFlags({ isLoading: true });
-      wrapper?.currentAnnotation?.syncPendingControlsForDraft?.();
+      if (!submitted) wrapper?.currentAnnotation?.syncPendingControlsForDraft?.();
       for (const annotation of annotations) {
-        if (annotation.isReadOnly?.()) continue;
+        if (annotation === submitted || annotation.isReadOnly?.()) continue;
         if (annotation.autosave?.paused && annotation.history?.isFrozen) return;
         annotation.pauseAutosave();
         paused.push(annotation);
@@ -100,49 +112,59 @@ export class FocusNavigation {
       if (paused.some((a) => a.isDraftSaving)) {
         await when(() => paused.every((a) => !a.isDraftSaving), { timeout: 30000 });
       }
-      if (generation !== this.generation) return;
+      if (!current()) return false;
       const dirty = paused.filter((a) => a.needsDraftSave());
       const versions = paused.map((a) => a.history?.history?.[a.history.undoIdx]);
       if (dirty.length) {
         const choice = await new Promise((resolve) => runInAction(() => (this.prompt = resolve)));
-        if (choice === "keep" || generation !== this.generation) return;
+        if (choice === "keep" || !current()) return false;
         if (choice === "save") {
           for (const annotation of dirty) {
             const id = annotation.draftId;
             const result = await annotation.saveDraftImmediatelyWithResults();
-            if (generation !== this.generation) return;
+            if (!current()) return false;
             if (!acknowledged(result) || !(id || result.id > 0)) throw new Error("Unconfirmed draft");
           }
         }
       }
       errorKey = "dm.focus.loadFailed";
-      while (generation === this.generation) {
+      while (current()) {
         const next = this.target;
         let data;
         try {
-          if (!next.exit) data = await this.fetchTask(next.id);
+          if (!next.exit) data = await this.fetchTask(next);
         } catch (error) {
           if (next !== this.target) continue;
           throw error;
         }
-        if (generation !== this.generation) return;
+        if (!current()) return false;
         if (next !== this.target) continue;
-        if (paused.some((a, i) => a.history?.history?.[a.history.undoIdx] !== versions[i])) return;
+        if (paused.some((a, i) => a.history?.history?.[a.history.undoIdx] !== versions[i])) return false;
         this.committing = true;
         if (next.exit) {
           await dm.store.closeLabeling({ focusApproved: true });
+        } else if (next.queue && !data) {
+          editor.setFlags({ noTask: true });
+          dm.invoke("labelStreamFinished");
+          return false;
         } else {
-          await this.present(data, next);
+          await this.present(data, next, current);
         }
         paused.length = 0;
         return true;
       }
     } catch {
-      if (generation === this.generation) dm.invoke("toast", { type: "error", message: t(errorKey) });
+      if (generation === this.generation && (!wrapper || current()))
+        dm.invoke("toast", { type: "error", message: t(errorKey) });
+      return false;
     } finally {
       if (generation === this.generation && dm.lsf === wrapper) {
         editor?.setFlags({ isLoading: false });
-        for (const annotation of paused) annotation.startAutosave();
+        for (const annotation of paused) {
+          if (isStateTreeNode(annotation) && !isAlive(annotation)) continue;
+          if (annotation.resumeAutosaveAfterNavigation) annotation.resumeAutosaveAfterNavigation();
+          else annotation.startAutosave();
+        }
       }
       this.committing = false;
       runInAction(() => {
@@ -152,69 +174,91 @@ export class FocusNavigation {
     }
   }
 
-  async fetchTask(taskID) {
+  async fetchTask({ id: taskID, queue, comment }) {
     // Request complete annotations here: a second lazy GET after reset would
     // make a destination failure destructive. Never prefetch adjacent tasks.
     const params = { taskID, annotations_ordering: "-id" };
+    if (comment) params.with_comment = comment;
     if (this.dm.isLabelStream) params.interaction = "labelstream";
-    const data = await this.dm.apiCall("task", params);
+    const data = queue
+      ? await this.dm.store.taskStore.loadNextTask({ select: false, stage: true })
+      : await this.dm.apiCall("task", params);
+    const status = data?.$meta?.status ?? data?.status;
+    if (queue && status === 404) return null;
     if (
       !data?.data ||
-      data.id !== taskID ||
+      !data.id ||
+      (!queue && data.id !== taskID) ||
       data.error ||
       data.isCanceled ||
-      data.$meta?.status >= 400 ||
-      data.annotations?.some((a) => a.is_stub)
+      status >= 400 ||
+      data.annotations?.some((a) => a.is_stub || !Array.isArray(a.result)) ||
+      data.predictions?.some((p) => !Array.isArray(p.result)) ||
+      data.drafts?.some((d) => !Array.isArray(d.result))
     ) {
       throw new Error("Task unavailable");
     }
     return { annotations: [], predictions: [], drafts: [], ...data };
   }
 
-  async present(data, next) {
+  async present(data, next, current) {
     const dm = this.dm;
     const tasks = dm.store.taskStore;
-    const task = tasks.applyTaskSnapshot(data);
-    if (dm.lsf) {
-      const annotation = next.annotation ?? (dm.isLabelStream ? task.annotations[0]?.id : "auto");
-      await dm.lsf.selectTask(task, annotation, true);
-      if (next.delta) dm.lsf.lsf.incrementQueuePosition(next.delta);
-    } else {
-      this.initial = next;
-      dm.setMode("labeling");
+    const wrapper = dm.lsf;
+    const generation = this.generation;
+    const commit = (owner) => {
+      if (this.generation !== generation || owner !== dm.lsf) throw new Error("Stale task");
+      const assignedFinished = next.queue && tasks.selected?.assigned_task && data.assigned_task === false;
+      const task = tasks.applyTaskSnapshot(data);
+      if (!task) throw new Error("Missing task");
+      const route = { ...next, id: task.id };
+      this.updateUrl(route, next.replace ?? !!wrapper);
+      this.route = route;
+      owner.task = task;
+      owner.lsf.setFlags({ noTask: false });
+      if (next.queue) owner.lsf.moveTaskToHistoryEnd?.(task.id);
+      if (next.delta) owner.lsf.incrementQueuePosition(next.delta);
+      runInAction(() => this.taskGeneration++);
+      tasks.setSelected(task);
+      if (assignedFinished) dm.invoke("assignedStreamFinished");
+    };
+    if (wrapper) {
+      if (!current()) return;
+      wrapper.presentFocusTask(data, next, commit);
+      return;
     }
-    tasks.setSelected(task);
-    this.updateUrl(task.id, next.annotation, next.replace ?? !!dm.lsf);
+    // Mount the first editor with pending data, not a published DM selection.
+    let timeout;
+    try {
+      await new Promise((resolve, reject) => {
+        this.initial = { data, next, commit, resolve, reject };
+        timeout = setTimeout(() => reject(new Error("Editor initialization timed out")), 30000);
+        dm.setMode("labeling");
+      });
+    } catch (error) {
+      if (generation === this.generation) dm.setMode("explorer");
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+      this.initial = null;
+    }
   }
 
-  updateUrl(task, annotation, replace = true) {
-    const params = this.dm.isLabelStream ? { labeling: 1 } : { task, annotation, region: null, interaction: null };
+  updateUrl({ id: task, annotation, region, viewAll }, replace = true) {
+    const params = this.dm.isLabelStream
+      ? { labeling: 1, task: null, annotation: null, region: null, viewAll: null }
+      : {
+          task,
+          annotation: annotation === "auto" ? null : annotation,
+          region,
+          viewAll: viewAll ? 1 : null,
+          interaction: null,
+          labeling: null,
+        };
     History.navigate(params, replace);
   }
 
-  async refreshPredictions() {
-    const wrapper = this.dm.lsf;
-    const taskId = wrapper?.task?.id;
-    if (!taskId || !wrapper.lsf || this.busy) return;
-    const generation = this.generation;
-    const response = await this.dm.apiCall("taskPredictions", { task: taskId });
-    if (generation !== this.generation || wrapper !== this.dm.lsf || response?.error) return;
-    this.addPredictions(taskId, response?.results ?? response ?? []);
-  }
-
-  // Add only new predictions, never select them or reinitialize the annotation store.
-  addPredictions(taskId, predictions) {
-    const wrapper = this.dm.lsf;
-    if (!wrapper || wrapper.task?.id !== taskId || this.busy || !Array.isArray(predictions)) return;
-    const store = wrapper.lsf.annotationStore;
-    for (const prediction of predictions) {
-      if (!Array.isArray(prediction.result) || (prediction.task && prediction.task !== taskId)) continue;
-      if (store.predictions.some((p) => p.pk === String(prediction.id))) continue;
-      const model = store.addPrediction(predictionToLSF(prediction));
-      model.deserializeResults(
-        prediction.result.map((r) => ({ ...r, origin: "prediction" })),
-        { hidden: true },
-      );
-    }
+  refreshPredictions() {
+    return refreshPredictions(this);
   }
 }

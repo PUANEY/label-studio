@@ -483,6 +483,64 @@ describe("Annotation model", () => {
         }
       }
 
+      it("reschedules a cancelled autosave on Keep without changing undo history", async () => {
+        const { annotation, store, env } = createStoreWithAnnotation({ pk: "1" });
+        env.events.hasEvent = mock((name) => name === "submitDraft");
+        annotation.saveDraft = mock();
+        await annotation.startAutosave();
+        pushDuplicateHistoryState(store, annotation);
+        const history = getSnapshot(annotation.history);
+        annotation.autosave();
+        annotation.pauseAutosave();
+
+        await annotation.resumeAutosaveAfterNavigation();
+
+        expect(getSnapshot(annotation.history)).toEqual(history);
+        expect(annotation.saveDraft).not.toHaveBeenCalled();
+        annotation.saveDraftImmediately();
+        expect(annotation.saveDraft).toHaveBeenCalledTimes(1);
+      });
+
+      it("does not resume over a second navigation pause", async () => {
+        const { annotation, env } = createStoreWithAnnotation({ pk: "1" });
+        env.events.hasEvent = mock((name) => name === "submitDraft");
+        await annotation.startAutosave();
+        annotation.pauseAutosave();
+        const resume = annotation.resumeAutosaveAfterNavigation();
+        annotation.pauseAutosave();
+        await resume;
+        expect(annotation.autosave.paused).toBe(true);
+      });
+
+      it("resumes without rewriting a revision saved before navigation failed", async () => {
+        const { annotation, store, env } = createStoreWithAnnotation({ pk: "1" });
+        env.events.hasEvent = mock((name) => name === "submitDraft");
+        annotation.saveDraft = mock();
+        await annotation.startAutosave();
+        pushDuplicateHistoryState(store, annotation);
+        annotation.pauseAutosave();
+        annotation.onDraftSaved({ id: 42 }, annotation.history.history[annotation.history.undoIdx]);
+
+        await annotation.resumeAutosaveAfterNavigation();
+
+        expect(annotation.autosave.paused).toBe(false);
+        annotation.saveDraftImmediately();
+        expect(annotation.saveDraft).not.toHaveBeenCalled();
+      });
+
+      it("stops resuming when the annotation is destroyed during autosave startup", async () => {
+        const { annotation, store, env } = createStoreWithAnnotation({ pk: "1" });
+        env.events.hasEvent = mock((name) => name === "submitDraft");
+        setLivelinessChecking("error");
+        try {
+          const resume = annotation.resumeAutosaveAfterNavigation();
+          store.annotationStore.resetAnnotations();
+          await expect(resume).resolves.toBeUndefined();
+        } finally {
+          setLivelinessChecking("warn");
+        }
+      });
+
       it("is false when there is no undo history beyond the initial state", () => {
         const { annotation } = createStoreWithAnnotation();
         expect(annotation.needsDraftSave()).toBe(false);

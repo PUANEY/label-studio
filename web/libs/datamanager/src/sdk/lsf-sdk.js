@@ -9,6 +9,7 @@ import { redistributedAnnotationDetail } from "./operation-error-toast";
 // import { LSFHistory } from "./lsf-history";
 import { annotationToServer, formatDraftCreatedUsernameFromUser, taskToLSFormat } from "./lsf-utils";
 import { when, runInAction } from "mobx";
+import { isAlive, isStateTreeNode } from "mobx-state-tree";
 
 import { imageCache } from "@humansignal/core";
 import {
@@ -295,12 +296,16 @@ export class LSFWrapper {
     } catch (err) {
       console.error("Failed to initialize LabelStudio", settings);
       console.error(err);
+      this.datamanager.focus?.initial?.reject(err);
     }
   }
 
   /** @private */
   async preloadTask() {
     const { comment: commentId, task: taskID } = this.preload;
+    if (this.datamanager.focus) {
+      return this.datamanager.focus.request({ id: Number(taskID), comment: commentId }, { startup: true });
+    }
     const api = this.datamanager.api;
     const params = { taskID };
 
@@ -331,9 +336,17 @@ export class LSFWrapper {
   }
 
   /** @private */
-  async loadTask(taskID, annotationID, fromHistory = false) {
+  async loadTask(taskID, annotationID, fromHistory = false, options) {
     if (!this.lsf) {
       return console.error("Make sure that LSF was properly initialized");
+    }
+
+    if (this.datamanager.focus) {
+      if (this.datamanager.lsf !== this) return false;
+      return this.datamanager.focus.request(
+        { id: taskID, annotation: annotationID, queue: !isDefined(taskID) },
+        options,
+      );
     }
 
     const nextAction = async () => {
@@ -382,14 +395,7 @@ export class LSFWrapper {
       return;
     }
 
-    if (!this.datamanager.focus) return nextAction();
-    try {
-      await nextAction();
-      return !this.lsf.noTask;
-    } catch {
-      this.datamanager.invoke("toast", { type: "error", message: t("dm.focus.loadFailed") });
-      return false;
-    }
+    return nextAction();
   }
 
   exitStream() {
@@ -397,6 +403,7 @@ export class LSFWrapper {
   }
 
   async selectTask(task, annotationID, fromHistory = false) {
+    if (this.datamanager.focus) return this.loadTask(task.id, annotationID, fromHistory);
     const needsAnnotationsMerge = task && this.task?.id === task.id;
     const annotations = needsAnnotationsMerge ? [...this.annotations] : [];
 
@@ -413,6 +420,7 @@ export class LSFWrapper {
 
   async setLSFTask(task, annotationID, fromHistory, selectPrediction = false) {
     if (!this.lsf) return;
+    if (this.datamanager.focus) return this.loadTask(task.id, annotationID, fromHistory);
 
     // Present the task we were given. Only selectTask() refreshes this.task, and the direct task URL
     // path (AppStore.setTask) calls this method without it, so the copy can be missing or stale (FIT-3936).
@@ -463,24 +471,7 @@ export class LSFWrapper {
           this.lsf.resetAnnotationStore();
         }
 
-        this.lsf.toggleInterface("postpone", this.task.allow_postpone !== false);
-        this.lsf.toggleInterface("topbar:task-counter", true);
-
-        if (isFF(FF_FIT_1304_STRICT_OVERLAP)) {
-          const overlapReached = this.task.overlap_reached === true;
-          this.overlapReached = overlapReached;
-          this.overlapReachedMessage =
-            this.task.overlap_reached_message ||
-            "Annotation overlap has been reached for this task. Your draft is preserved but cannot be submitted.";
-
-          this.lsf.setFlags({
-            overlapReached,
-            overlapReachedMessage: this.overlapReachedMessage,
-          });
-        } else {
-          this.overlapReached = false;
-          this.overlapReachedMessage = "";
-        }
+        this.configureTaskInterfaces();
 
         this.lsf.assignTask(task);
       });
@@ -505,6 +496,57 @@ export class LSFWrapper {
     } finally {
       // Always clear loading: early return after waitForPaint, thrown errors, or success (FIT-1570 hardening).
       if (loadSeq === this._setLSFTaskSeq) this.setLoading(false);
+    }
+  }
+
+  configureTaskInterfaces() {
+    this.lsf.toggleInterface("postpone", this.task.allow_postpone !== false);
+    this.lsf.toggleInterface("topbar:task-counter", true);
+    this.overlapReached = false;
+    this.overlapReachedMessage = "";
+    if (isFF(FF_FIT_1304_STRICT_OVERLAP)) {
+      this.overlapReached = this.task.overlap_reached === true;
+      this.overlapReachedMessage =
+        this.task.overlap_reached_message ||
+        "Annotation overlap has been reached for this task. Your draft is preserved but cannot be submitted.";
+      this.lsf.setFlags({ overlapReached: this.overlapReached, overlapReachedMessage: this.overlapReachedMessage });
+    }
+  }
+
+  presentFocusTask(data, target, commit) {
+    const editor = this.lsf;
+    this._hydrateStubAnnotationSeq++;
+    clearTimeout(this._selectAnnotationTimeout);
+    this._selectAnnotationTimeout = null;
+    this._setLSFTaskSeq = (this._setLSFTaskSeq ?? 0) + 1;
+    editor.presentTask(taskToLSFormat(data), () => {
+      this.selectFocusTarget(data, target);
+      commit(this);
+      this.configureTaskInterfaces();
+      editor.setHydrated(true);
+    });
+    this.datamanager.invoke("annotationSet", this.currentAnnotation);
+    if (isFF(FF_FIT_1304_STRICT_OVERLAP)) {
+      this.dismissOverlapToast();
+      if (this.overlapReached) this.showOverlapReachedMessage();
+    }
+    this.loadUserLabels();
+  }
+
+  selectFocusTarget(task, { annotation, region, viewAll, queue } = {}) {
+    const store = this.lsf.annotationStore;
+    const id =
+      annotation ??
+      task.default_selected_annotation ??
+      (this.labelStream ? (queue ? undefined : task.annotations[0]?.id) : "auto");
+    const prediction =
+      !this.annotations.some((a) => a.pk === String(id)) && this.predictions.some((p) => p.pk === String(id));
+    this.selectAnnotationForTask(task, id, isDefined(id), prediction);
+    if (!store.selected || store.validation?.length) throw new Error("Invalid selection");
+    if (viewAll && !store.viewingAll) store.toggleViewingAllAnnotations();
+    if (region) {
+      store.selected.regionStore?.setRegionVisible(region);
+      store.selected.regionStore?.selectRegionByID(region);
     }
   }
 
@@ -555,6 +597,7 @@ export class LSFWrapper {
    * @private
    */
   async ensureAnnotationLoaded(annotationPk) {
+    const current = this.taskGuard();
     // Check if this annotation is a stub in the original task data
     const taskAnnotation = this.task?.annotations?.find((a) => String(a.id) === String(annotationPk));
     if (!taskAnnotation?.is_stub) {
@@ -566,7 +609,7 @@ export class LSFWrapper {
       const taskStore = this.datamanager.store.taskStore;
       const fullAnnotation = await taskStore.loadAnnotation(annotationPk);
 
-      if (fullAnnotation && !fullAnnotation.error) {
+      if (current() && fullAnnotation && !fullAnnotation.error) {
         applyAnnotationHydrationFromApi(this.annotations, annotationPk, fullAnnotation);
         return fullAnnotation;
       }
@@ -578,7 +621,7 @@ export class LSFWrapper {
   }
 
   /** @private */
-  async setAnnotation(annotationID, selectAnnotation = false, selectPrediction = false) {
+  selectAnnotationForTask(task, annotationID, selectAnnotation, selectPrediction) {
     const id = annotationID ? annotationID.toString() : null;
     const { annotationStore: cs } = this.lsf;
     let annotation;
@@ -596,8 +639,8 @@ export class LSFWrapper {
         ? cs.annotations.find((a) => isDefined(a.pk) && !a.skipped && !a.ground_truth && a.user?.id === currentUserId)
         : undefined;
 
-    if (this.task.drafts) {
-      for (const draft of this.task.drafts) {
+    if (task.drafts) {
+      for (const draft of task.drafts) {
         if (activeDrafts.includes(draft.id)) continue;
         let c;
 
@@ -606,7 +649,7 @@ export class LSFWrapper {
         // draft (the API scopes task.drafts to the requesting user).
         const draftIsOwn = draft.created_by?.id == null || draft.created_by.id === currentUserId;
         if (!draft.annotation && ownSubmittedAnnotation && draftIsOwn) {
-          console.warn(`Skipping orphan draft ${draft.id}: owner already has an annotation on task ${this.task.id}`);
+          console.warn(`Skipping orphan draft ${draft.id}: owner already has an annotation on task ${task.id}`);
           continue;
         }
 
@@ -694,6 +737,13 @@ export class LSFWrapper {
         // Otherwise we default the behaviour to being as was before
         cs.selectAnnotation(annotation.id);
       }
+    }
+    return annotation;
+  }
+
+  async setAnnotation(annotationID, selectAnnotation = false, selectPrediction = false) {
+    const annotation = this.selectAnnotationForTask(this.task, annotationID, selectAnnotation, selectPrediction);
+    if (annotation) {
       this.datamanager.invoke("annotationSet", annotation);
 
       // FIT-1570: Stub hydration is debounced in onSelectAnnotation (setTimeout(0)), so it used to run
@@ -731,13 +781,14 @@ export class LSFWrapper {
 
   async loadUserLabels() {
     if (!this.lsf?.userLabels) return;
+    const seq = this._setLSFTaskSeq;
 
     const userLabels = await this.datamanager.apiCall("userLabelsForProject", {
       project: this.project.id,
       expand: "label",
     });
 
-    if (!userLabels) return;
+    if (!userLabels || seq !== this._setLSFTaskSeq) return;
 
     const controls = {};
 
@@ -776,6 +827,9 @@ export class LSFWrapper {
   }
 
   onLabelStudioLoad = async (ls) => {
+    const generation = this.datamanager.focus?.generation;
+    const stale = () =>
+      this.datamanager.focus && (this.datamanager.lsf !== this || this.datamanager.focus.generation !== generation);
     this.datamanager.invoke("labelStudioLoad", ls);
     this.lsf = ls;
 
@@ -796,18 +850,19 @@ export class LSFWrapper {
       ...streamScope,
     });
 
-    if (this.datamanager.focus && this.datamanager.lsf !== this) return;
+    if (stale()) return;
     this.lsf.setTaskHistory(_taskHistory);
 
     await this.loadUserLabels();
+    if (stale()) return;
 
     if (this.canPreloadTask && isFF(FF_DEV_1752)) {
       await this.preloadTask();
     } else if (this.labelStream) {
-      await this.loadTask();
+      await this.loadTask(undefined, undefined, false, { startup: true });
     }
 
-    this.setLoading(false);
+    if (!stale()) this.setLoading(false);
   };
 
   /** @private */
@@ -845,16 +900,17 @@ export class LSFWrapper {
     const focus = this.datamanager.focus;
     if (focus && this._setLSFTaskSeq) return; // setLSFTask selects once after initializeStore
     if (focus && !this.labelStream && this.task) {
-      const { annotation, region, viewAll } = focus.initial ?? {};
-      focus.initial = null;
-      const prediction = annotation && !this.annotations.some((a) => a.pk === String(annotation));
-      await this.setAnnotation(annotation ?? "auto", false, prediction);
-      if (region) {
-        this.currentAnnotation?.regionStore?.setRegionVisible(region);
-        this.currentAnnotation?.regionStore?.selectRegionByID(region);
+      const initial = focus.initial;
+      try {
+        this.selectFocusTarget(this.task, initial?.next);
+        initial?.commit(this);
+        ls.setHydrated(true);
+        this.datamanager.invoke("annotationSet", this.currentAnnotation);
+        initial?.resolve();
+      } catch (error) {
+        if (!initial) throw error;
+        initial.reject(error);
       }
-      if (viewAll) ls.annotationStore.toggleViewingAllAnnotations();
-      ls.setHydrated(true);
       return;
     }
 
@@ -1037,36 +1093,39 @@ export class LSFWrapper {
 
     const isRejectedQueue = isDefined(task.default_selected_annotation);
 
-    if (isRejectedQueue) {
-      // load next task if that one was updated task from rejected queue
-      await this.loadTask();
-    } else {
-      await this.loadTask(this.task.id, annotation.pk, true);
-    }
-  };
-
-  deleteDraft = async (id) => {
-    const response = await this.datamanager.apiCall("deleteDraft", {
-      draftID: id,
+    await this.loadTask(isRejectedQueue ? undefined : task.id, isRejectedQueue ? undefined : annotation.pk, true, {
+      submitted: annotation,
     });
-
-    this.task.deleteDraft(id);
-    return response;
   };
+
+  taskGuard() {
+    const { task, datamanager: dm, _setLSFTaskSeq: seq } = this;
+    const generation = dm.focus?.generation;
+    return () =>
+      this.task === task &&
+      seq === this._setLSFTaskSeq &&
+      (!dm.focus || (dm.lsf === this && generation === dm.focus.generation));
+  }
 
   /**@private */
   onDeleteAnnotation = async (ls, annotation) => {
     const { task } = this;
     const deletedAnnotationPk = annotation.pk;
     const taskId = task.id;
+    const current = this.taskGuard();
+    const draftId = annotation.draftId;
+    const isLocal = annotation.userGenerate && annotation.sentUserGenerate === false;
+    if (this.datamanager.focus?.busy) return;
     let response;
 
-    task.deleteAnnotation(annotation);
+    if (!isLocal) task.deleteAnnotation(annotation);
 
-    if (annotation.userGenerate && annotation.sentUserGenerate === false) {
-      if (annotation.draftId) {
-        response = await this.deleteDraft(annotation.draftId);
+    if (isLocal) {
+      if (draftId) {
+        response = await this.datamanager.apiCall("deleteDraft", { draftID: draftId });
       } else {
+        // The editor removes the node and selects its successor after this event returns.
+        await Promise.resolve();
         response = { ok: true };
       }
     } else {
@@ -1077,17 +1136,22 @@ export class LSFWrapper {
         });
       });
 
-      // this.task.deleteAnnotation(annotation);
-      this.datamanager.invoke("deleteAnnotation", ls, annotation);
+      if (current()) this.datamanager.invoke("deleteAnnotation", ls, annotation);
     }
 
     const status = response?.$meta?.status ?? response?.status;
-    const deleteSucceeded = !response?.error && (status === undefined ? response?.ok !== false : status < 400);
+    const deleteSucceeded =
+      acknowledged(response) ||
+      (status === undefined && response?.ok === true && !response.error && !response.isCanceled);
 
     if (deleteSucceeded) {
       invalidateTaskAgreementCache(taskId);
       invalidateAnnotationCachesForTask(taskId);
 
+      if (isLocal && draftId && (!isStateTreeNode(task) || isAlive(task)) && (current() || this.task !== task)) {
+        task.deleteDraft(draftId);
+      }
+      if (!current() || this.datamanager.focus?.busy) return;
       const isRejectedQueue = isDefined(task.default_selected_annotation);
       const next = this.currentAnnotation;
       const nextAnnotationId = next?.pk ?? next?.id;
@@ -1102,6 +1166,8 @@ export class LSFWrapper {
 
   /**@private */
   onDeletePrediction = async (ls, prediction) => {
+    const current = this.taskGuard();
+    if (this.datamanager.focus?.busy) return;
     const { task } = this;
     const deletedPredictionPk = prediction.pk;
     const taskId = task.id;
@@ -1114,6 +1180,7 @@ export class LSFWrapper {
       });
     });
 
+    if (!current() || this.datamanager.focus?.busy) return;
     this.datamanager.invoke("deletePrediction", ls, prediction);
 
     const status = response?.$meta?.status ?? response?.status;
@@ -1274,8 +1341,10 @@ export class LSFWrapper {
 
   onUnskipTask = async () => {
     const { task, currentAnnotation } = this;
+    const current = this.taskGuard();
+    if (this.datamanager.focus?.busy) return;
 
-    if (!isDefined(currentAnnotation) && !isDefined(currentAnnotation.pk)) {
+    if (!isDefined(currentAnnotation?.pk)) {
       console.error("Annotation must be on unskip");
       return;
     }
@@ -1287,7 +1356,8 @@ export class LSFWrapper {
         annotationID: currentAnnotation.pk,
       });
     });
-    await this.loadTask(task.id);
+    if (!current()) return;
+    await this.loadTask(task.id, undefined, false, { submitted: currentAnnotation });
     this.datamanager.invoke("unskipTask");
   };
 
@@ -1344,10 +1414,12 @@ export class LSFWrapper {
     } else {
       this._debouncedFirstOldSelection = nextAnnotation;
     }
+    const store = this.lsf?.annotationStore;
     this._selectAnnotationTimeout = setTimeout(() => {
       this._selectAnnotationTimeout = null;
       const firstOld = this._debouncedFirstOldSelection;
       this._debouncedFirstOldSelection = undefined;
+      if (store !== this.lsf?.annotationStore || (this.datamanager.focus && store?.selected !== prevAnnotation)) return;
       // prevAnnotation from last call = the final newly selected annotation (correct)
       // firstOld = the selection state before the batch started (null after reset)
       this._invokeSelectAnnotation(prevAnnotation, firstOld, options);
@@ -1355,12 +1427,13 @@ export class LSFWrapper {
   };
 
   _invokeSelectAnnotation = async (prevAnnotation, nextAnnotation, options) => {
+    const current = this.taskGuard();
     // Invoke the DataManager callback first so that history fetch can start immediately.
     // The history endpoint only needs the annotation pk (available on stubs).
     // Hydration (which fetches full annotation data) runs in parallel afterwards.
     if (shouldSaveDraftOnSelectionChange(nextAnnotation)) {
       this.saveDraft(nextAnnotation).then(() => {
-        this.datamanager.invoke("onSelectAnnotation", prevAnnotation, nextAnnotation, options, this);
+        if (current()) this.datamanager.invoke("onSelectAnnotation", prevAnnotation, nextAnnotation, options, this);
       });
     } else {
       this.datamanager.invoke("onSelectAnnotation", prevAnnotation, nextAnnotation, options, this);
@@ -1392,6 +1465,8 @@ export class LSFWrapper {
    * @param {{ showLoadingWhileFetching?: boolean }} [options] - When true, toggles LSF isLoading during fetch (annotation switch path only; initial task load already has loading).
    */
   _hydrateStubAnnotation = async (annotation, options = {}) => {
+    if (this.datamanager.focus && !annotation.is_stub) return; // Focus loads complete results, including valid empty ones.
+    const current = this.taskGuard();
     const { showLoadingWhileFetching = false } = options;
     const needsFullHydration = annotationNeedsHydration(annotation);
     const versionsResult = annotation?.versions?.result;
@@ -1420,7 +1495,7 @@ export class LSFWrapper {
         "fetchAnnotation",
       );
 
-      applyAnnotationHydrationFromApi(this.annotations, annotationPk, fullAnnotation);
+      if (current()) applyAnnotationHydrationFromApi(this.annotations, annotationPk, fullAnnotation);
     } catch (error) {
       // Failed to hydrate annotation - will show stub state
       if (String(error?.message ?? "").includes("timed out")) {
@@ -1493,9 +1568,9 @@ export class LSFWrapper {
     }
 
     if (!loadNext || this.datamanager.isExplorer) {
-      await this.loadTask(taskID, currentAnnotation.pk, true);
+      await this.loadTask(taskID, currentAnnotation.pk, true, { submitted: currentAnnotation });
     } else {
-      await this.loadTask();
+      await this.loadTask(undefined, undefined, false, { submitted: currentAnnotation });
     }
 
     return result;
@@ -1583,13 +1658,14 @@ export class LSFWrapper {
   }
 
   async withinLoadingState(callback) {
+    const current = this.taskGuard();
     this.setLoading(true);
     try {
       if (callback) {
         return await callback.call(this);
       }
     } finally {
-      this.setLoading(false);
+      if (current()) this.setLoading(false);
     }
   }
 

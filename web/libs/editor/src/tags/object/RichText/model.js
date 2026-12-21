@@ -1,4 +1,4 @@
-import { flow, types } from "mobx-state-tree";
+import { flow, isAlive, types } from "mobx-state-tree";
 import { createRef } from "react";
 import Constants from "../../../core/Constants";
 import { customTypes } from "../../../core/CustomTypes";
@@ -193,6 +193,7 @@ const Model = types
       updateValue: flow(function* (store) {
         const valueFromTask = parseValue(self.value, store.task.dataObj);
         const value = yield self.resolveValue(valueFromTask);
+        if (!isAlive(self)) return;
 
         if (self.valuetype === "url") {
           const url = value;
@@ -214,6 +215,7 @@ const Model = types
             if (!ok) throw new Error(`${status} ${statusText}`);
 
             let content = yield response.text();
+            if (!isAlive(self)) return;
 
             // When HTML is loaded via valueType="url" (e.g. from S3), it may contain
             // embedded storage URIs in resource attributes (src, href) that the browser
@@ -225,6 +227,7 @@ const Model = types
 
             self.setRemoteValue(content);
           } catch (error) {
+            if (!isAlive(self)) return;
             const message = messages.ERR_LOADING_HTTP({ attr: self.value, error: String(error), url });
 
             self.annotationStore.addErrors([errorBuilder.generalError(message)]);
