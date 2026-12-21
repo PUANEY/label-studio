@@ -187,6 +187,12 @@ class WorkbenchStart(ProjectView):
         data = validated(StartInput, request.data)
         if 'task_id' in data and not Task.objects.filter(pk=data['task_id'], project_id=project.pk).exists():
             raise Http404
+        if 'task_id' in data:
+            from mzs.prelabel.hooks import task_opened
+
+            # B4 on_open: entering the workbench on a task queues its prediction on the interactive
+            # pool; the editor never waits for inference and callers without prelabel.run get a pure start.
+            task_opened(request, project, Task.objects.get(pk=data['task_id'], project_id=project.pk))
         if 'view_id' in data:
             from data_manager.models import View
 

@@ -28,6 +28,7 @@ from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_sche
 from io_storages.utils import DOCUMENT_SANDBOX_CSP, is_sandboxed_document_type
 from label_studio_sdk.label_interface import LabelInterface
 from mzs.access.legacy_storage import LegacyProjectAccessMixin, enforced, require_access
+from mzs.prelabel.hooks import tasks_created as prelabel_tasks_created
 from projects.import_health import mark_import_job_finished
 from projects.models import Project, ProjectImport, ProjectReimport
 from ranged_fileresponse import RangedFileResponse
@@ -292,6 +293,8 @@ class ImportAPI(LegacyProjectAccessMixin, GetParentObjectMixin, generics.CreateA
         emit_webhooks_for_instance(
             self.request.user.active_organization, project, WebhookAction.TASKS_CREATED, task_instances
         )
+        # B4 prelabel import_sync trigger (queued on commit; never fails the import).
+        prelabel_tasks_created(project, [task.id for task in task_instances], user=self.request.user)
         return task_instances, serializer
 
     def sync_import(self, request, project, preannotated_from_fields, commit_to_project, return_task_ids):

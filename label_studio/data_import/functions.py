@@ -10,6 +10,7 @@ from django.conf import settings
 from django.db import transaction
 from label_studio_sdk.label_interface import LabelInterface
 from mzs.access.legacy_storage import enforced, require_worker_access
+from mzs.prelabel.hooks import tasks_created as prelabel_tasks_created
 from projects.import_health import (
     claim_import_job_in_progress,
     mark_import_job_finished,
@@ -312,6 +313,8 @@ def _async_reimport_background_streaming(reimport, project, organization_id, use
 
             # Emit webhooks for all tasks at once (passing list of IDs)
             emit_webhooks_for_instance(organization_id, project, WebhookAction.TASKS_CREATED, all_created_task_ids)
+            # B4 prelabel import_sync trigger (queued on commit; never fails the reimport).
+            prelabel_tasks_created(project, all_created_task_ids, user=user)
 
             # Update task states for all tasks at once
             all_tasks_queryset = Task.objects.filter(id__in=all_created_task_ids)
@@ -490,6 +493,8 @@ def _async_import_background_streaming(project_import, user, actor_organization_
             emit_webhooks_for_instance(
                 user.active_organization, project, WebhookAction.TASKS_CREATED, all_created_task_ids
             )
+            # B4 prelabel import_sync trigger (queued on commit; never fails the import).
+            prelabel_tasks_created(project, all_created_task_ids, user=user)
 
             recalculate_stats_counts = {
                 'task_count': total_task_count,

@@ -19,6 +19,7 @@ import rq.exceptions
 from core.feature_flags import flag_set
 from core.redis import redis_connected, start_job_async_or_sync
 from mzs.access.legacy_storage import require_worker_access
+from mzs.prelabel.hooks import tasks_created as prelabel_tasks_created
 from core.utils.common import load_func
 from core.utils.iterators import iterate_queryset
 from core.utils.org_urls import build_org_url, get_org_origin, join_origin_and_path
@@ -757,6 +758,8 @@ class ImportStorage(Storage):
                 emit_webhooks_for_instance(
                     self.project.organization, self.project, WebhookAction.TASKS_CREATED, tasks_for_webhook
                 )
+                # B4 prelabel import_sync trigger (queued on commit; never fails the sync).
+                prelabel_tasks_created(self.project, tasks_for_webhook)
                 tasks_for_webhook = []
 
         def flush_bulk():
@@ -866,6 +869,8 @@ class ImportStorage(Storage):
             emit_webhooks_for_instance(
                 self.project.organization, self.project, WebhookAction.TASKS_CREATED, tasks_for_webhook
             )
+            # B4 prelabel import_sync trigger (queued on commit; never fails the sync).
+            prelabel_tasks_created(self.project, tasks_for_webhook)
 
         def report_progress():
             self.info_update_progress(last_sync_count=tasks_created, tasks_existed=tasks_existed)

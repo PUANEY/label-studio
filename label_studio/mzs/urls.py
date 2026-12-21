@@ -1,4 +1,4 @@
-from django.urls import re_path
+from django.urls import include, re_path
 
 from .access.me_api import MeAccess, MePreferences
 from .access.menus_api import MenuDetail, Menus
@@ -52,4 +52,7 @@ urlpatterns = [
     ),
     re_path(r'^system/menus/?$', Menus.as_view(), name='system-menus'),
     re_path(r'^system/menus/(?P<pk>[0-9]{1,19})/?$', MenuDetail.as_view(), name='system-menu'),
+    # B4 model registry, checks, compatibility, project binding and prelabel policy.
+    re_path(r'^', include('mzs.model_registry.urls')),
+    re_path(r'^', include('mzs.prelabel.urls')),
 ]

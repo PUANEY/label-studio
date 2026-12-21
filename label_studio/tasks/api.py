@@ -424,6 +424,13 @@ class TaskAPI(LegacyAccessMixin, generics.RetrieveUpdateDestroyAPIView):
         seconds on tasks with thousands of annotations, so it must run exactly once
         per GET. Instead of re-running it, refresh only the prediction-derived values.
         """
+        from mzs.prelabel.hooks import managed, task_opened
+
+        if managed(project):
+            # B4: a project with MZS prelabeling enabled runs on_open as a single Job executor.
+            # This GET never infers inline; callers without prelabel.run keep a pure read.
+            task_opened(request, project, self.task)
+            return
         if not (project.evaluate_predictions_automatically or project.show_collab_predictions):
             return
 

@@ -1,0 +1,622 @@
+"""B4 model registry tests: registry, checks, compatibility, binding and policy."""
+
+import json
+from urllib.parse import urlsplit
+
+import pytest
+from django.contrib.auth import get_user_model
+from mzs.access.models import MemberAccess, Role
+from mzs.access.services import seed_organization
+from mzs.model_registry import outbound
+from mzs.model_registry.models import ModelEndpoint, ProjectModelBinding
+from mzs.model_registry.services import ModelUnavailable, runnable_binding
+from mzs.project_ops.models import PrelabelPolicy
+from organizations.models import Organization, OrganizationMember
+from projects.models import Project
+from rest_framework.test import APIClient
+
+pytestmark = pytest.mark.django_db
+BASE = '/api/mzs/v1'
+ORIGIN = 'http://inference.test:8090'
+ENDPOINT = f'{ORIGIN}/'
+IMAGE_CONFIG = (
+    '<View><Image name="image" value="$image"/>'
+    '<RectangleLabels name="bboxes" toName="image">'
+    '<Label value="red"/><Label value="green"/><Label value="blue"/></RectangleLabels></View>'
+)
+TEXT_CONFIG = '<View><Text name="text" value="$text"/><Choices name="choice" toName="text"><Choice value="A"/></Choices></View>'
+
+
+class FakeResponse:
+    def __init__(self, status=200, body=b'{}', headers=None):
+        self.status_code = status
+        self.body = body
+        self.headers = headers or {}
+
+    def iter_content(self, chunk_size=4096):
+        for start in range(0, len(self.body), chunk_size):
+            yield self.body[start : start + chunk_size]
+
+    def close(self):
+        pass
+
+
+class FakeSession:
+    """Records every outbound call and refuses anything the guards must forbid."""
+
+    def __init__(self, routes):
+        self.routes = routes
+        self.calls = []
+        self.headers = {}
+
+    def mount(self, prefix, adapter):
+        pass
+
+    def request(self, method, url, headers=None, data=None, timeout=None, allow_redirects=None, stream=None):
+        assert allow_redirects is False, 'redirects must never be followed'
+        assert stream is True, 'responses must be streamed to stay bounded'
+        assert timeout and len(timeout) == 2, 'connect and read timeouts are required'
+        self.calls.append({'method': method, 'url': url, 'headers': headers or {}, 'data': data})
+        path = urlsplit(url).path
+        if path not in self.routes:
+            return FakeResponse(404, b'{}')
+        return self.routes[path]
+
+    def close(self):
+        pass
+
+
+def version_body(model_key='synth-det', model_version='1.0.0', classes=('red', 'green', 'blue')):
+    return json.dumps(
+        {
+            'service_version': '0.1.0',
+            'protocol_version': '1',
+            'adapter': 'native_v1',
+            'model_key': model_key,
+            'model_version': model_version,
+            'runtime': {'provider': 'onnxruntime', 'device': 'cpu', 'arch': 'arm64'},
+            'capabilities': {
+                'modalities': ['image'],
+                'control_types': ['RectangleLabels'],
+                'modes': ['batch', 'interactive'],
+            },
+            'models': [
+                {
+                    'model_key': model_key,
+                    'model_version': model_version,
+                    'capabilities': {
+                        'modalities': ['image'],
+                        'control_types': ['RectangleLabels'],
+                        'modes': ['batch', 'interactive'],
+                    },
+                    'classes': list(classes),
+                }
+            ],
+        }
+    ).encode()
+
+
+def native_routes(model_version='1.0.0', classes=('red', 'green', 'blue')):
+    return {
+        '/health/ready': FakeResponse(200, b'{"status":"ready"}'),
+        '/v1/version': FakeResponse(200, version_body(model_version=model_version, classes=classes)),
+    }
+
+
+@pytest.fixture
+def routes(monkeypatch):
+    """Install a fake transport and expose the recorded calls."""
+    state = {'routes': native_routes(), 'sessions': []}
+
+    def factory():
+        session = FakeSession(state['routes'])
+        state['sessions'].append(session)
+        return session
+
+    monkeypatch.setattr(outbound, '_session', factory)
+    return state
+
+
+def calls(routes):
+    return [call for session in routes['sessions'] for call in session.calls]
+
+
+@pytest.fixture
+def actor(settings):
+    settings.MZS_ACCESS_ENFORCED = True
+    settings.MZS_MODEL_ALLOWED_ORIGINS = [ORIGIN]
+    settings.MZS_MODEL_CREDENTIAL_ENV = ['MZS_TEST_INFERENCE_TOKEN']
+    org = Organization.objects.create(title='B4')
+    user = get_user_model().objects.create_user(email='b4@example.test', active_organization=org)
+    member = OrganizationMember.objects.create(organization=org, user=user)
+    seed_organization(org.pk)
+    access, _ = MemberAccess.objects.get_or_create(member=member)
+    access.roles.add(Role.objects.get(organization=org, key='admin'))
+    client = APIClient()
+    client.force_authenticate(user)
+    return org, user, client
+
+
+def manager_client(org):
+    user = get_user_model().objects.create_user(email='b4-manager@example.test', active_organization=org)
+    member = OrganizationMember.objects.create(organization=org, user=user)
+    access, _ = MemberAccess.objects.get_or_create(member=member)
+    access.roles.add(Role.objects.get(organization=org, key='manager'))
+    client = APIClient()
+    client.force_authenticate(user)
+    return client
+
+
+def create_model(client, **overrides):
+    body = {
+        'name': 'Detection',
+        'endpoint': ENDPOINT,
+        'adapter': 'native_v1',
+        'model_key': 'synth-det',
+        'enabled': True,
+        **overrides,
+    }
+    return client.post(f'{BASE}/models', body, format='json', HTTP_IDEMPOTENCY_KEY=body['name'])
+
+
+def make_project(org, user, label_config=IMAGE_CONFIG, title='Detection project'):
+    return Project.objects.create(title=title, organization=org, created_by=user, label_config=label_config)
+
+
+def project_version(client, project):
+    return client.get(f'{BASE}/projects/{project.pk}').json()['project']['version']
+
+
+def bind(client, project, model_id, label_map, revision, **extra):
+    return client.put(
+        f'{BASE}/projects/{project.pk}/model-binding',
+        {'model_id': model_id, 'label_map': label_map, 'expected_endpoint_revision': revision, **extra},
+        format='json',
+        HTTP_IF_MATCH=f'"{project_version(client, project)}"',
+    )
+
+
+def test_create_checks_connectivity_and_scopes_the_endpoint(actor, routes):
+    org, _, client = actor
+    response = create_model(client)
+    assert response.status_code == 201, response.content
+    data = response.json()
+    assert data['health'] == 'healthy'
+    assert data['endpoint'] == ENDPOINT.rstrip('/')
+    assert data['model_version'] == '1.0.0'
+    assert data['runtime'] == {'provider': 'onnxruntime', 'device': 'cpu', 'arch': 'arm64'}
+    assert data['capabilities']['control_types'] == ['RectangleLabels']
+    assert data['bound_project_count'] == 0
+    assert 'credential_ref' not in data
+    assert [urlsplit(call['url']).path for call in calls(routes)] == ['/health/ready', '/v1/version']
+
+    # Idempotent replay, then a different body with the same key.
+    assert create_model(client).json() == data
+    assert create_model(client, model_key='other').status_code == 409
+    assert ModelEndpoint.objects.filter(organization=org).count() == 1
+
+    # The endpoint address is only disclosed to models.manage.
+    manager = manager_client(org)
+    listed = manager.get(f'{BASE}/models').json()
+    assert listed['count'] == 1
+    assert 'endpoint' not in listed['results'][0]
+    assert 'endpoint' not in manager.get(f"{BASE}/models/{data['id']}").json()
+    assert manager.post(f'{BASE}/models', {}, format='json').status_code == 403
+
+
+def test_only_operator_allowed_origins_are_contacted(actor, routes, settings):
+    _, _, client = actor
+    settings.MZS_MODEL_ALLOWED_ORIGINS = ['http://approved.test:9000']
+    assert create_model(client, endpoint='http://evil.test:8090').status_code == 400
+    assert create_model(client, endpoint='http://approved.test:9001').status_code == 400
+    assert create_model(client, endpoint='http://approved.test:9000/../secret').status_code == 400
+    assert create_model(client, endpoint='https://approved.test:9000').status_code == 400
+    assert calls(routes) == []
+    assert not ModelEndpoint.objects.exists()
+
+    settings.MZS_MODEL_ALLOWED_ORIGINS = []
+    assert create_model(client, endpoint=ENDPOINT).status_code == 400
+    assert calls(routes) == []
+
+
+def test_checks_never_follow_redirects_and_stay_bounded(actor, routes):
+    _, _, client = actor
+    model_id = create_model(client).json()['id']
+    routes['routes'] = {'/health/ready': FakeResponse(302, b'', {'Location': 'http://elsewhere.test/'})}
+    accepted = client.post(f'{BASE}/models/{model_id}/checks', {}, format='json', HTTP_IDEMPOTENCY_KEY='c1')
+    assert accepted.status_code == 202
+    report = client.get(f"{BASE}/models/{model_id}/checks/{accepted.json()['check_id']}").json()
+    assert report['status'] == 'failed'
+    assert 'REDIRECT' not in report['message'] or report['message']
+    assert 'elsewhere.test' not in json.dumps(report)
+    assert client.get(f'{BASE}/models/{model_id}').json()['health'] == 'unhealthy'
+
+    routes['routes'] = {
+        '/health/ready': FakeResponse(200, b'{}'),
+        '/v1/version': FakeResponse(200, b'{"padding":"' + b'x' * 200000 + b'"}'),
+    }
+    accepted = client.post(f'{BASE}/models/{model_id}/checks', {}, format='json', HTTP_IDEMPOTENCY_KEY='c2')
+    report = client.get(f"{BASE}/models/{model_id}/checks/{accepted.json()['check_id']}").json()
+    assert report['status'] == 'failed'
+    assert 'size' in report['message']
+    assert client.get(f'{BASE}/models/{model_id}').json()['health'] == 'unhealthy'
+
+    routes['routes'] = native_routes(model_version='1.1.0')
+    accepted = client.post(f'{BASE}/models/{model_id}/checks', {}, format='json', HTTP_IDEMPOTENCY_KEY='c3')
+    assert client.get(f"{BASE}/models/{model_id}/checks/{accepted.json()['check_id']}").json()['status'] == 'succeeded'
+    assert client.get(f'{BASE}/models/{model_id}').json()['model_version'] == '1.1.0'
+    assert client.get(f'{BASE}/models/{model_id}/checks/00000000-0000-0000-0000-000000000000').status_code == 404
+
+
+def test_credentials_come_from_approved_environment_secret_names(actor, routes, monkeypatch):
+    _, _, client = actor
+    monkeypatch.setenv('MZS_TEST_INFERENCE_TOKEN', 's3cr3t-value')
+    assert create_model(client, credential_ref='DJANGO_SECRET_KEY').status_code == 400
+    assert create_model(client, credential_ref='not a name').status_code == 400
+    assert calls(routes) == []
+
+    response = create_model(client, credential_ref='MZS_TEST_INFERENCE_TOKEN')
+    assert response.status_code == 201
+    assert 's3cr3t-value' not in response.content.decode()
+    assert 'credential_ref' not in response.json()
+    version_call = [call for call in calls(routes) if urlsplit(call['url']).path == '/v1/version'][0]
+    assert version_call['headers']['Authorization'] == 'Bearer s3cr3t-value'
+    stored = ModelEndpoint.objects.get(pk=response.json()['id'])
+    assert stored.credential_ref == 'MZS_TEST_INFERENCE_TOKEN'
+
+    # A configured but unavailable secret fails the check closed, without leaking anything.
+    monkeypatch.delenv('MZS_TEST_INFERENCE_TOKEN')
+    accepted = client.post(
+        f"{BASE}/models/{stored.pk}/checks", {}, format='json', HTTP_IDEMPOTENCY_KEY='c1'
+    )
+    report = client.get(f"{BASE}/models/{stored.pk}/checks/{accepted.json()['check_id']}").json()
+    assert report['status'] == 'failed'
+    assert 'credential' in report['message'].lower()
+
+
+def test_compatibility_uses_config_modality_controls_and_labels(actor, routes):
+    org, user, client = actor
+    model_id = create_model(client).json()['id']
+    image = make_project(org, user)
+    text = make_project(org, user, label_config=TEXT_CONFIG, title='Text project')
+
+    ok = client.post(
+        f'{BASE}/models/{model_id}/compatibility', {'project_id': image.pk}, format='json'
+    ).json()
+    assert ok['compatible'] is True
+    assert ok['issues'] == []
+    assert ok['proposed_label_map'] == {'red': 'red', 'green': 'green', 'blue': 'blue'}
+    assert ok['model_version'] == '1.0.0'
+    assert ok['endpoint_revision'] == 1
+
+    bad = client.post(f'{BASE}/models/{model_id}/compatibility', {'project_id': text.pk}, format='json').json()
+    assert bad['compatible'] is False
+    assert {issue['code'] for issue in bad['issues']} & {'UNSUPPORTED_CONTROL_TYPE', 'UNSUPPORTED_MODALITY'}
+
+    draft = client.post(
+        f'{BASE}/models/{model_id}/compatibility', {'label_config': IMAGE_CONFIG}, format='json'
+    )
+    assert draft.status_code == 200
+    assert client.post(f'{BASE}/models/{model_id}/compatibility', {}, format='json').status_code == 400
+    assert (
+        client.post(
+            f'{BASE}/models/{model_id}/compatibility',
+            {'project_id': image.pk, 'label_config': IMAGE_CONFIG},
+            format='json',
+        ).status_code
+        == 400
+    )
+    assert client.post(f'{BASE}/models/{model_id}/compatibility', {'label_config': '<bad'}, format='json').status_code == 400
+
+
+def test_ambiguous_labels_are_flagged_and_never_proposed(actor, routes):
+    org, user, client = actor
+    model_id = create_model(client).json()['id']
+    ambiguous_config = IMAGE_CONFIG.replace('<Label value="red"/>', '<Label value="red"/><Label value="Red"/>')
+    project = make_project(org, user, label_config=ambiguous_config, title='Ambiguous')
+    result = client.post(
+        f'{BASE}/models/{model_id}/compatibility', {'project_id': project.pk}, format='json'
+    ).json()
+    assert 'red' not in result['proposed_label_map']
+    assert any(issue['code'] == 'AMBIGUOUS_LABEL' for issue in result['issues'])
+
+    # An explicit human mapping is accepted; an invalid one is not.
+    assert bind(client, project, model_id, {'red': 'Red'}, 1).status_code == 200
+    assert bind(client, project, model_id, {'red': 'missing'}, 1).status_code == 422
+    assert bind(client, project, model_id, {'unknown-class': 'red'}, 1).status_code == 422
+
+
+def test_binding_revalidates_health_revision_and_config(actor, routes):
+    org, user, client = actor
+    model_id = create_model(client).json()['id']
+    project = make_project(org, user)
+    text = make_project(org, user, label_config=TEXT_CONFIG, title='Text project')
+
+    assert client.get(f'{BASE}/projects/{project.pk}/model-binding').status_code == 200
+    assert client.get(f'{BASE}/projects/{project.pk}/model-binding').json() is None
+
+    bound = bind(client, project, model_id, {'red': 'red'}, 1)
+    assert bound.status_code == 200, bound.content
+    assert bound.json()['model_id'] == model_id
+    assert bound.json()['endpoint_revision'] == 1
+    assert bound.json()['requires_revalidation'] is False
+    assert client.get(f'{BASE}/projects/{project.pk}/model-binding').json() == bound.json()
+    assert ModelEndpoint.objects.get(pk=model_id).bindings.count() == 1
+
+    assert bind(client, project, model_id, {'red': 'red'}, 2).json()['error']['code'] == 'MODEL_REVISION_CHANGED'
+    assert bind(client, text, model_id, {'red': 'red'}, 1).json()['error']['code'] == 'INCOMPATIBLE_CONFIG'
+    assert not ProjectModelBinding.objects.filter(project_id=text.pk).exists()
+
+    # Stale If-Match and missing If-Match.
+    stale = client.put(
+        f'{BASE}/projects/{project.pk}/model-binding',
+        {'model_id': model_id, 'label_map': {}, 'expected_endpoint_revision': 1},
+        format='json',
+        HTTP_IF_MATCH='"999"',
+    )
+    assert stale.json()['error']['code'] == 'VERSION_CONFLICT'
+    missing = client.put(
+        f'{BASE}/projects/{project.pk}/model-binding',
+        {'model_id': model_id, 'label_map': {}, 'expected_endpoint_revision': 1},
+        format='json',
+    )
+    assert missing.status_code == 400
+
+    # Unhealthy and disabled models cannot be bound.
+    routes['routes'] = {'/health/ready': FakeResponse(503, b'{}')}
+    client.post(f'{BASE}/models/{model_id}/checks', {}, format='json', HTTP_IDEMPOTENCY_KEY='down')
+    assert bind(client, project, model_id, {'red': 'red'}, 1).json()['error']['code'] == 'MODEL_UNAVAILABLE'
+    routes['routes'] = native_routes()
+    client.post(f'{BASE}/models/{model_id}/checks', {}, format='json', HTTP_IDEMPOTENCY_KEY='up')
+    version = client.get(f'{BASE}/models/{model_id}').json()['version']
+    client.patch(
+        f'{BASE}/models/{model_id}', {'enabled': False}, format='json', HTTP_IF_MATCH=f'"{version}"'
+    )
+    assert bind(client, project, model_id, {'red': 'red'}, 1).json()['error']['code'] == 'MODEL_UNAVAILABLE'
+
+
+def test_bound_models_cannot_be_deleted_and_drift_requires_revalidation(actor, routes):
+    org, user, client = actor
+    model_id = create_model(client).json()['id']
+    project = make_project(org, user)
+    assert bind(client, project, model_id, {'red': 'red'}, 1).status_code == 200
+
+    version = client.get(f'{BASE}/models/{model_id}').json()['version']
+    blocked = client.delete(
+        f'{BASE}/models/{model_id}', HTTP_IDEMPOTENCY_KEY='del', HTTP_IF_MATCH=f'"{version}"'
+    )
+    assert blocked.status_code == 409
+    assert blocked.json()['error']['code'] == 'MODEL_BOUND'
+
+    # A new model version marks the binding as needing revalidation.
+    routes['routes'] = native_routes(model_version='2.0.0')
+    client.post(f'{BASE}/models/{model_id}/checks', {}, format='json', HTTP_IDEMPOTENCY_KEY='drift')
+    binding = client.get(f'{BASE}/projects/{project.pk}/model-binding').json()
+    assert binding['requires_revalidation'] is True
+    assert binding['model_version'] == '1.0.0'
+
+    # The prelabel worker gate refuses to run until the binding is revalidated.
+    PrelabelPolicy.objects.update_or_create(project=project, defaults={'enabled': True})
+    with pytest.raises(ModelUnavailable) as failure:
+        runnable_binding(project, mode='batch')
+    assert failure.value.code == 'MODEL_REVISION_CHANGED'
+
+    # Rebinding against the current revision clears the flag.
+    assert bind(client, project, model_id, {'red': 'red'}, 1).json()['requires_revalidation'] is False
+    assert runnable_binding(project, mode='batch').model_version == '2.0.0'
+
+    # Editing the connection bumps the revision and invalidates the binding again.
+    routes['routes'] = {
+        '/v2/health/ready': FakeResponse(200, b'{"status":"ready"}'),
+        '/v2/v1/version': FakeResponse(200, version_body(model_version='2.0.0')),
+    }
+    version = client.get(f'{BASE}/models/{model_id}').json()['version']
+    patched = client.patch(
+        f'{BASE}/models/{model_id}', {'endpoint': f'{ORIGIN}/v2'}, format='json', HTTP_IF_MATCH=f'"{version}"'
+    )
+    assert patched.status_code == 200
+    assert patched.json()['endpoint'] == f'{ORIGIN}/v2'
+    assert patched.json()['health'] == 'healthy'
+    assert client.get(f'{BASE}/projects/{project.pk}/model-binding').json()['requires_revalidation'] is True
+    assert bind(client, project, model_id, {'red': 'red'}, 1).json()['error']['code'] == 'MODEL_REVISION_CHANGED'
+    assert bind(client, project, model_id, {'red': 'red'}, 2).json()['requires_revalidation'] is False
+
+    # Unbind, then delete.
+    cleared = client.put(
+        f'{BASE}/projects/{project.pk}/model-binding',
+        {'model_id': None},
+        format='json',
+        HTTP_IF_MATCH=f'"{project_version(client, project)}"',
+    )
+    assert cleared.status_code == 200
+    assert cleared.json() is None
+    assert not PrelabelPolicy.objects.get(project=project).enabled
+    version = client.get(f'{BASE}/models/{model_id}').json()['version']
+    removed = client.delete(
+        f'{BASE}/models/{model_id}', HTTP_IDEMPOTENCY_KEY='del', HTTP_IF_MATCH=f'"{version}"'
+    )
+    assert removed.status_code == 204
+    assert not ModelEndpoint.objects.filter(pk=model_id).exists()
+
+
+def test_policy_requires_a_compatible_binding(actor, routes):
+    org, user, client = actor
+    model_id = create_model(client).json()['id']
+    project = make_project(org, user)
+    path = f'{BASE}/projects/{project.pk}/prelabel-policy'
+    body = {
+        'enabled': True,
+        'trigger': 'manual',
+        'display_threshold': 0.35,
+        'auto_accept': False,
+        'accept_threshold': 0.9,
+    }
+
+    policy = client.get(path).json()
+    assert policy == {
+        'enabled': False,
+        'trigger': 'manual',
+        'display_threshold': 0.35,
+        'auto_accept': False,
+        'accept_threshold': 1.0,
+        'version': 1,
+    }
+    denied = client.put(path, body, format='json', HTTP_IF_MATCH='"1"')
+    assert denied.status_code == 409
+    assert denied.json()['error']['code'] == 'PRELABEL_UNAVAILABLE'
+
+    assert bind(client, project, model_id, {'red': 'red'}, 1).status_code == 200
+    invalid = client.put(
+        path, {**body, 'accept_threshold': 0.1}, format='json', HTTP_IF_MATCH='"1"'
+    )
+    assert invalid.status_code == 400
+    enabled = client.put(path, body, format='json', HTTP_IF_MATCH='"1"')
+    assert enabled.status_code == 200
+    assert enabled.json()['enabled'] is True
+    assert enabled.json()['version'] == 2
+    assert client.put(path, body, format='json', HTTP_IF_MATCH='"1"').json()['error']['code'] == 'VERSION_CONFLICT'
+
+    # on_open needs the interactive mode the model reported.
+    interactive = client.put(
+        path, {**body, 'trigger': 'on_open'}, format='json', HTTP_IF_MATCH='"2"'
+    )
+    assert interactive.status_code == 200
+
+    # A changed label config makes the validated binding unusable for an enabled policy.
+    project.label_config = IMAGE_CONFIG.replace('green', 'yellow')
+    project.save(update_fields=['label_config'])
+    stale = client.put(path, body, format='json', HTTP_IF_MATCH='"3"')
+    assert stale.json()['error']['code'] == 'INCOMPATIBLE_CONFIG'
+    with pytest.raises(ModelUnavailable) as failure:
+        runnable_binding(project, mode='batch')
+    assert failure.value.code == 'INCOMPATIBLE_CONFIG'
+
+    # Disabling keeps the configuration and stops new runs.
+    disabled = client.put(path, {**body, 'enabled': False}, format='json', HTTP_IF_MATCH='"3"')
+    assert disabled.json()['enabled'] is False
+    assert disabled.json()['display_threshold'] == 0.35
+    with pytest.raises(ModelUnavailable) as failure:
+        runnable_binding(project, mode='batch')
+    assert failure.value.code == 'PRELABEL_DISABLED'
+
+
+def test_auto_accept_and_binding_need_their_own_capabilities(actor, routes):
+    org, user, client = actor
+    model_id = create_model(client).json()['id']
+    project = make_project(org, user)
+    manager = manager_client(org)
+    assert manager.get(f'{BASE}/models').status_code == 200
+    assert manager.post(f'{BASE}/models/{model_id}/checks', {}, format='json').status_code == 403
+
+    version = project_version(manager, project)
+    binding = manager.put(
+        f'{BASE}/projects/{project.pk}/model-binding',
+        {'model_id': model_id, 'label_map': {'red': 'red'}, 'expected_endpoint_revision': 1},
+        format='json',
+        HTTP_IF_MATCH=f'"{version}"',
+    )
+    assert binding.status_code == 200
+
+    policy_path = f'{BASE}/projects/{project.pk}/prelabel-policy'
+    body = {
+        'enabled': True,
+        'trigger': 'manual',
+        'display_threshold': 0.35,
+        'auto_accept': True,
+        'accept_threshold': 0.9,
+    }
+    denied = manager.put(policy_path, body, format='json', HTTP_IF_MATCH='"1"')
+    assert denied.status_code == 403
+    assert manager.put(policy_path, {**body, 'auto_accept': False}, format='json', HTTP_IF_MATCH='"1"').status_code == 200
+
+
+def test_models_and_bindings_are_tenant_scoped(actor, routes):
+    org, user, client = actor
+    model_id = create_model(client).json()['id']
+    project = make_project(org, user)
+
+    other = Organization.objects.create(title='Other')
+    other_user = get_user_model().objects.create_user(email='other@example.test', active_organization=other)
+    other_member = OrganizationMember.objects.create(organization=other, user=other_user)
+    seed_organization(other.pk)
+    access, _ = MemberAccess.objects.get_or_create(member=other_member)
+    access.roles.add(Role.objects.get(organization=other, key='admin'))
+    other_client = APIClient()
+    other_client.force_authenticate(other_user)
+    other_project = make_project(other, other_user, title='Other project')
+
+    assert other_client.get(f'{BASE}/models').json()['count'] == 0
+    assert other_client.get(f'{BASE}/models/{model_id}').status_code == 404
+    assert other_client.patch(
+        f'{BASE}/models/{model_id}', {'name': 'Stolen'}, format='json', HTTP_IF_MATCH='"1"'
+    ).status_code == 404
+    assert other_client.post(
+        f'{BASE}/models/{model_id}/compatibility', {'project_id': project.pk}, format='json'
+    ).status_code == 404
+    assert bind(other_client, other_project, model_id, {'red': 'red'}, 1).status_code == 404
+    assert client.post(
+        f'{BASE}/models/{model_id}/compatibility', {'project_id': other_project.pk}, format='json'
+    ).status_code == 404
+    assert client.get(f'{BASE}/projects/{other_project.pk}/model-binding').status_code == 404
+
+
+def test_m1_project_creation_still_refuses_an_enabled_policy(actor, routes):
+    _, _, client = actor
+    response = client.post(
+        f'{BASE}/projects',
+        {'title': 'M1', 'label_config': IMAGE_CONFIG, 'prelabel': {'enabled': True}},
+        format='json',
+        HTTP_IDEMPOTENCY_KEY='m1',
+    )
+    assert response.status_code == 409
+    assert response.json()['error']['code'] == 'PRELABEL_UNAVAILABLE'
+
+
+def test_periodic_check_command_reuses_the_check_queue(actor, routes):
+    from io import StringIO
+
+    from django.core.management import call_command
+
+    _, _, client = actor
+    model_id = create_model(client).json()['id']
+    version = client.get(f'{BASE}/models/{model_id}').json()['version']
+    client.patch(f'{BASE}/models/{model_id}', {'enabled': False}, format='json', HTTP_IF_MATCH=f'"{version}"')
+
+    out, err = StringIO(), StringIO()
+    call_command('mzs_check_models', stdout=out, stderr=err)
+    assert out.getvalue().strip() == 'checked=0 failed=0'
+
+    routes['routes'] = {'/health/ready': FakeResponse(503, b'{}')}
+    out, err = StringIO(), StringIO()
+    call_command('mzs_check_models', '--include-disabled', stdout=out, stderr=err)
+    assert out.getvalue().strip() == 'checked=1 failed=1'
+    assert '503' in err.getvalue()
+    assert ModelEndpoint.objects.get(pk=model_id).health_status == 'unhealthy'
+
+
+def test_route_gate_covers_the_registry_routes(settings, rf):
+    from django.urls import resolve
+
+    from mzs.access.route_gate import RouteGateMiddleware
+
+    settings.MZS_ACCESS_ENFORCED = True
+    for method, path, allowed in [
+        ('GET', f'{BASE}/models', True),
+        ('POST', f'{BASE}/models', True),
+        ('PUT', f'{BASE}/models', False),
+        ('PATCH', f'{BASE}/models/1', True),
+        ('GET', f'{BASE}/models/1/checks', False),
+        ('POST', f'{BASE}/models/1/checks', True),
+        ('GET', f'{BASE}/models/1/checks/00000000-0000-0000-0000-000000000001', True),
+        ('POST', f'{BASE}/models/1/compatibility', True),
+        ('GET', f'{BASE}/projects/1/model-binding', True),
+        ('PUT', f'{BASE}/projects/1/model-binding', True),
+        ('POST', f'{BASE}/projects/1/model-binding', False),
+        ('GET', f'{BASE}/projects/1/prelabel-policy', True),
+        ('PUT', f'{BASE}/projects/1/prelabel-policy', True),
+        ('PATCH', f'{BASE}/projects/1/prelabel-policy', False),
+    ]:
+        request = rf.generic(method, path)
+        match = request.resolver_match = resolve(path)
+        result = RouteGateMiddleware(lambda request: None).process_view(request, match.func, match.args, match.kwargs)
+        assert (result is None) is allowed, (method, path)

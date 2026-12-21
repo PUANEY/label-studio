@@ -25,7 +25,7 @@ from projects.functions.summary_delta import (
     use_summary_delta,
 )
 from projects.models import Project
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import APIException, PermissionDenied
 from rq.job import Job
 from tasks.functions import touch_tasks_updated_at, update_tasks_counters
 from tasks.models import Annotation, AnnotationDraft, Prediction, Task
@@ -37,12 +37,29 @@ all_permissions = AllPermissions()
 logger = logging.getLogger(__name__)
 
 
+class PredictionManagedByMzs(APIException):
+    """Legacy-envelope 409: this project's predictions are produced by MZS prelabel Jobs."""
+
+    status_code = 409
+
+    def __init__(self):
+        super().__init__(
+            {'detail': 'Predictions for this project are managed by MZS prelabeling jobs.', 'code': 'PRELABEL_MANAGED'}
+        )
+
+
 def retrieve_tasks_predictions(project, queryset, **kwargs):
     """Retrieve predictions by tasks ids
 
     :param project: project instance
     :param queryset: filtered tasks db queryset
     """
+    from mzs.prelabel.hooks import managed
+
+    if managed(project):
+        # B4: one executor per project. A project with MZS prelabeling enabled runs predictions as Jobs
+        # (POST /api/mzs/v1/projects/{id}/prelabels), never through the first native ML backend.
+        raise PredictionManagedByMzs()
     evaluate_predictions(queryset)
     return {'processed_items': queryset.count(), 'detail': 'Retrieved ' + str(queryset.count()) + ' predictions'}
 

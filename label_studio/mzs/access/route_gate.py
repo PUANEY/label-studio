@@ -79,6 +79,18 @@ api/mzs/v1/projects/(?P<pk>[0-9]{1,19})/workbench/start/?$ | mzs.project_ops.api
 api/mzs/v1/projects/(?P<pk>[0-9]{1,19})/purge-preview/?$ | mzs.project_ops.api.PurgePreview | POST OPTIONS
 api/mzs/v1/projects/(?P<pk>[0-9]{1,19})/purges/?$ | mzs.project_ops.api.PurgeSubmit | POST OPTIONS
 
+# MZS model registry, compatibility, binding and prelabel policy API
+api/mzs/v1/models/?$ | mzs.model_registry.api.ModelList | GET POST OPTIONS
+api/mzs/v1/models/(?P<pk>[0-9]{1,19})/?$ | mzs.model_registry.api.ModelDetail | GET PATCH DELETE OPTIONS
+api/mzs/v1/models/(?P<pk>[0-9]{1,19})/checks/?$ | mzs.model_registry.api.ModelChecks | POST OPTIONS
+api/mzs/v1/models/(?P<pk>[0-9]{1,19})/checks/(?P<check_id>[0-9a-fA-F-]{36})/?$ | mzs.model_registry.api.ModelCheckDetail | GET OPTIONS
+api/mzs/v1/models/(?P<pk>[0-9]{1,19})/compatibility/?$ | mzs.model_registry.api.ModelCompatibility | POST OPTIONS
+api/mzs/v1/projects/(?P<pk>[0-9]{1,19})/model-binding/?$ | mzs.model_registry.api.ProjectModelBindingView | GET PUT OPTIONS
+api/mzs/v1/projects/(?P<pk>[0-9]{1,19})/prelabels/preview/?$ | mzs.prelabel.api.PrelabelPreview | POST OPTIONS
+api/mzs/v1/projects/(?P<pk>[0-9]{1,19})/prelabels/?$ | mzs.prelabel.api.PrelabelSubmit | POST OPTIONS
+api/mzs/v1/projects/(?P<pk>[0-9]{1,19})/tasks/(?P<task_id>[0-9]{1,19})/prelabels/?$ | mzs.prelabel.api.TaskPrelabel | POST OPTIONS
+api/mzs/v1/projects/(?P<pk>[0-9]{1,19})/prelabel-policy/?$ | mzs.model_registry.api.ProjectPrelabelPolicyView | GET PUT OPTIONS
+
 # Projects, tasks, data manager, imports, and exports
 ^projects/ | projects.views.project_list | GET
 ^projects/<int:pk>/settings/ | projects.views.project_settings | GET

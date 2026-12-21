@@ -405,7 +405,10 @@ MZS_PROJECT_PURGES_ENABLED = get_bool_env('MZS_PROJECT_PURGES_ENABLED', False)
 MZS_PURGE_CONFIRMATION_TTL_SECONDS = int(os.environ.get('MZS_PURGE_CONFIRMATION_TTL_SECONDS', '900'))
 MZS_PURGE_CHUNK_SIZE = int(os.environ.get('MZS_PURGE_CHUNK_SIZE', '500'))
 # B3 domain handlers resolved by the worker entry point.
-MZS_JOB_HANDLERS = {'maintenance': 'mzs.project_ops.maintenance.run'}
+MZS_JOB_HANDLERS = {
+    'maintenance': 'mzs.project_ops.maintenance.run',
+    'prelabel': 'mzs.prelabel.handler.run',
+}
 
 # OSS version does not support Redis
 REDIS_ENABLED = False
