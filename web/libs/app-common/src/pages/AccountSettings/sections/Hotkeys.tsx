@@ -1,3 +1,4 @@
+import { useI18n } from "../../../i18n";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import {
   ConfirmDialog,
@@ -50,6 +51,7 @@ export const useHotkeySections = (scope?: HotkeyScope | null): Section[] => {
 };
 
 export const HotkeysManager = () => {
+  const { t } = useI18n();
   const [pendingConfirm, setPendingConfirm] = useState<ConfirmDialogContent | null>(null);
   const location = useLocation();
   const [isDirty, setIsDirty] = useState(false);
@@ -66,9 +68,9 @@ export const HotkeysManager = () => {
 
   const handleDirtyNavigation = useCallback(({ continueCallback, cancelCallback }: LeaveBlockerCallbacks) => {
     setPendingConfirm({
-      title: "Discard unsaved hotkey changes?",
-      children: "Changing hotkey scope will discard your unsaved changes.",
-      okText: "Discard Changes",
+      title: t("account.discard_title"),
+      children: t("account.discard_body"),
+      okText: t("account.discard"),
       buttonLook: "negative",
       onOk: () => {
         setIsDirty(false);
@@ -91,16 +93,13 @@ export const HotkeysManager = () => {
         <div className="flex flex-col gap-tight">
           <CardTitle>
             <div className="flex items-center gap-tight">
-              <span>Hotkeys</span>
+              <span>{t("account.hotkeys")}</span>
               <Badge variant="beta" look="solid" shape="rounded">
-                Beta
+                {t("account.hotkeys_beta")}
               </Badge>
             </div>
           </CardTitle>
-          <CardDescription>
-            Customize your keyboard shortcuts to speed up your workflow. Click on any hotkey below to assign a new key
-            combination that works best for you.
-          </CardDescription>
+          <CardDescription>{t("account.hotkeys_description")}</CardDescription>
         </div>
       </CardHeader>
       <CardContent>
@@ -110,10 +109,10 @@ export const HotkeysManager = () => {
           {resolution.status === "project" && (
             <div className="flex flex-col gap-tighter">
               <Typography variant="headline" size="small">
-                Project override for {resolution.projectTitle}
+                {t("account.project_override", { project: resolution.projectTitle })}
               </Typography>
               <Typography variant="body" className="text-neutral-content-subtle">
-                Only shortcuts that differ from your account defaults apply while you work in this project.
+                {t("account.project_override_hint")}
               </Typography>
             </div>
           )}
@@ -143,6 +142,7 @@ interface PropsScopedHotkeysContent {
 }
 
 const ScopedHotkeysContent = ({ scope, onDirtyChange }: PropsScopedHotkeysContent) => {
+  const { t } = useI18n();
   const typedHotkeySections = useHotkeySections(scope);
   const toast = useToast();
   const [importDialogOpen, setImportDialogOpen] = useState(false);
@@ -294,12 +294,14 @@ const ScopedHotkeysContent = ({ scope, onDirtyChange }: PropsScopedHotkeysConten
         setDirtyState(newDirtyState);
 
         const sectionName =
-          sectionId === "settings" ? "Settings" : typedHotkeySections.find((s: Section) => s.id === sectionId)?.title;
+          sectionId === "settings"
+            ? t("editor.settings.modal_title")
+            : typedHotkeySections.find((s: Section) => s.id === sectionId)?.title;
 
         if (toast) {
           toast.show({
             message: getSaveSuccessMessage(
-              sectionName ?? "Hotkeys",
+              sectionName ?? t("account.hotkeys"),
               scope.kind === "project" ? scope.projectId : undefined,
             ),
             type: ToastType.info,
@@ -337,21 +339,21 @@ const ScopedHotkeysContent = ({ scope, onDirtyChange }: PropsScopedHotkeysConten
           onClick={() => setImportDialogOpen(true)}
           disabled={isLoading || isReadOnly}
         >
-          Import
+          {t("account.import")}
         </Button>
         <Button variant="neutral" look="outlined" onClick={handleExportHotkeys} disabled={isLoading || isReadOnly}>
-          Export
+          {t("account.export")}
         </Button>
         <Button variant="negative" look="outlined" onClick={handleScopedReset} disabled={isLoading || isReadOnly}>
-          Reset to Defaults
+          {t("account.reset_defaults")}
         </Button>
       </div>
 
       <ImportDialog open={importDialogOpen} onOpenChange={setImportDialogOpen} onImport={handleScopedImport} />
 
       {hasProjectAccessError && (
-        <Message variant="negative" title="Project unavailable">
-          You no longer have access to this project
+        <Message variant="negative" title={t("account.project_unavailable")}>
+          {t("account.project_access_lost")}
         </Message>
       )}
       <fieldset

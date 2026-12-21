@@ -1,3 +1,4 @@
+import { useI18n } from "../../../i18n";
 import { forwardRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { observer } from "mobx-react";
 import { isAlive } from "mobx-state-tree";
@@ -16,9 +17,9 @@ const { TextArea } = Input;
 
 const HtxTextAreaResultLine = forwardRef(
   ({ idx, value, readOnly, onChange, onDelete, onFocus, validate, control, collapsed, canDelete = true }, ref) => {
+    const { t } = useI18n();
     const rows = Number.parseInt(control.rows);
     const isTextarea = rows > 1;
-    const [stateValue, setStateValue] = useState(value ?? "");
 
     useEffect(() => {
       if (value !== stateValue) {
@@ -82,7 +83,7 @@ const HtxTextAreaResultLine = forwardRef(
             className={cn("textarea-tag").elem("action").toClassName()}
             size="small"
             look="ghost"
-            aria-label="Delete Region"
+            aria-label={t("editor.control.delete_region")}
             data-testid="textarea-region-delete"
             leading={<IconTrash />}
             onClick={() => {

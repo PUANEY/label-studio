@@ -1,3 +1,4 @@
+import { useI18n } from "../../../../i18n";
 import { useState } from "react";
 import { Button, ModalWindow, Message, Typography } from "@humansignal/ui";
 
@@ -37,6 +38,7 @@ interface ImportDialogProps {
  * @returns {React.ReactElement} The ImportDialog component
  */
 export const ImportDialog = ({ open, onOpenChange, onImport }: ImportDialogProps) => {
+  const { t } = useI18n();
   // State for the import text input
   const [importText, setImportText] = useState<string>("");
   // State for validation errors
@@ -152,16 +154,13 @@ export const ImportDialog = ({ open, onOpenChange, onImport }: ImportDialogProps
     }
   };
 
-  const importInstructions =
-    "Paste your exported hotkeys JSON below. This will replace your current hotkeys. Make sure the JSON contains an array of hotkey objects with the required fields.";
-
   const importFormBody = (
     <>
       <label
         htmlFor="import-json"
         className="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70"
       >
-        Hotkeys JSON
+        {t("account.hotkeys_json")}
       </label>
       <textarea
         id="import-json"
@@ -173,7 +172,7 @@ export const ImportDialog = ({ open, onOpenChange, onImport }: ImportDialogProps
       />
 
       {error && (
-        <Message variant="negative" title="Import Error" id="import-error">
+        <Message variant="negative" title={t("account.import_error")} id="import-error">
           {error}
         </Message>
       )}
@@ -185,12 +184,12 @@ export const ImportDialog = ({ open, onOpenChange, onImport }: ImportDialogProps
       open={open}
       onOpenChange={onOpenChange}
       size="small"
-      title="Import Hotkeys"
+      title={t("account.import_title")}
       dataTestId="hotkeys-import-modal"
       footer={
         <div className="flex w-full justify-end gap-tight">
           <Button variant="neutral" onClick={handleCancel} data-testid="hotkeys-import-cancel">
-            Cancel
+            {t("account.import_cancel")}
           </Button>
           <Button
             variant="primary"
@@ -198,7 +197,7 @@ export const ImportDialog = ({ open, onOpenChange, onImport }: ImportDialogProps
             disabled={!importText.trim() || isImporting}
             data-testid="hotkeys-import-submit"
           >
-            Import Hotkeys
+            {t("account.import_submit")}
           </Button>
         </div>
       }
@@ -210,7 +209,7 @@ export const ImportDialog = ({ open, onOpenChange, onImport }: ImportDialogProps
           className="text-neutral-content-subtle m-0"
           id="hotkeys-import-instructions"
         >
-          {importInstructions}
+          {t("account.import_instructions")}
         </Typography>
         {importFormBody}
       </div>

@@ -78,7 +78,9 @@ export const Toast: FC<ToastProps> = ({
               size="small"
               className={clsx(styles.toast__close)}
               leading={<XIcon weight="bold" />}
-              aria-label="Close"
+              aria-label={
+                typeof document !== "undefined" && document.documentElement.lang === "zh-CN" ? "关闭" : "Close"
+              }
               data-testid="toast-close-button"
             />
           </ToastPrimitive.Close>

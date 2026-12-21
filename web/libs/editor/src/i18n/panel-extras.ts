@@ -1,4 +1,6 @@
 export const panelExtras = {
+  "editor.comments.updated": { "en-US": "updated", "zh-CN": "已更新" },
+  "editor.comments.text_input": { "en-US": "Comment input", "zh-CN": "评论输入框" },
   "editor.history.submitted": { "en-US": "Submitted", "zh-CN": "已提交" },
   "editor.history.prediction": { "en-US": "From prediction", "zh-CN": "来自预测" },
   "editor.history.imported": { "en-US": "Imported", "zh-CN": "已导入" },

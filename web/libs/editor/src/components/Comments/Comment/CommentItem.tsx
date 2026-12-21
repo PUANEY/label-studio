@@ -157,7 +157,7 @@ export const CommentItem: FC<CommentItemProps> = observer(
         return (
           <div className={cn("comment-item").elem("date").toClassName()}>
             <Tooltip alignment="top-right" title={new Date(time).toLocaleString()}>
-              <span>{`${isEdited ? "updated" : ""} ${humanDateDiff(time)}`}</span>
+              <span>{`${isEdited ? `${t("editor.comments.updated")} ` : ""}${humanDateDiff(time)}`}</span>
             </Tooltip>
           </div>
         );

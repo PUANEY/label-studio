@@ -1,3 +1,4 @@
+import { useI18n } from "../../../i18n";
 import { createRef, useCallback } from "react";
 import { Button, Typography } from "@humansignal/ui";
 import { Form, Input } from "antd";
@@ -372,6 +373,7 @@ const TextAreaModel = types.compose(
 );
 
 const HtxTextArea = observer(({ item }) => {
+  const { t } = useI18n();
   const rows = Number.parseInt(item.rows);
   const onFocus = useCallback(
     (ev, model) => {
@@ -450,9 +452,9 @@ const HtxTextArea = observer(({ item }) => {
         >
           <Form.Item style={itemStyle}>
             {rows === 1 ? (
-              <Input {...props} aria-label="TextArea Input" data-testid="textarea-input" />
+              <Input {...props} aria-label={t("editor.control.text_input")} data-testid="textarea-input" />
             ) : (
-              <TextArea {...props} aria-label="TextArea Input" data-testid="textarea-input" />
+              <TextArea {...props} aria-label={t("editor.control.text_input")} data-testid="textarea-input" />
             )}
             {showAddButton && (
               <div

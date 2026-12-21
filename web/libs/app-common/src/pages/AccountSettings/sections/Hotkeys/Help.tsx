@@ -1,3 +1,4 @@
+import { useI18n } from "../../../../i18n";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { ModalWindow } from "@humansignal/ui";
 import clsx from "clsx";
@@ -72,10 +73,11 @@ const useCurrentHotkeys = (): Hotkey[] =>
   useSyncExternalStore(subscribeToHotkeyChanges, getHelpHotkeysSnapshot, getHelpHotkeysSnapshot);
 
 const HotkeyHelpModal = ({ sectionsToShow }: HotkeyHelpModalProps) => {
+  const { t } = useI18n();
   const hotkeys = useCurrentHotkeys();
   const projectId = getProjectIdFromPathname(window.location.pathname);
   const customizationPath = projectId ? getProjectHotkeysSettingsPath(projectId) : "/user/account/hotkeys";
-  const customizationLabel = projectId ? "Customize for this project" : "Customize hotkeys";
+  const customizationLabel = projectId ? t("account.customize_project") : t("account.customize");
 
   const handleCustomizeClick = useCallback(
     (e: React.MouseEvent) => {
@@ -147,7 +149,7 @@ const HotkeyHelpModal = ({ sectionsToShow }: HotkeyHelpModalProps) => {
                         )}
                       </div>
                       {hotkey.active === false || !hotkey.key ? (
-                        <span className="text-sm text-neutral-content-subtler">Disabled</span>
+                        <span className="text-sm text-neutral-content-subtler">{t("account.disabled")}</span>
                       ) : (
                         <KeyboardKey>{hotkey.key}</KeyboardKey>
                       )}
@@ -168,7 +170,7 @@ const HotkeyHelpModal = ({ sectionsToShow }: HotkeyHelpModalProps) => {
       <div className="flex flex-col">
         <div className="px-wide py-base border-b border-neutral-border">
           <p className="text-sm text-neutral-content-subtler">
-            View all available keyboard shortcuts.&nbsp;
+            {t("account.view_shortcuts")}&nbsp;
             <a
               href={customizationPath}
               onClick={handleCustomizeClick}
@@ -252,15 +254,19 @@ export const HotkeyHelpDialog = ({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   sections?: string | string[];
-}) => (
-  <ModalWindow
-    open={open}
-    onOpenChange={onOpenChange}
-    title="Keyboard Shortcuts"
-    size="large"
-    bodyClassName="!p-0"
-    dataTestId="hotkey-help-modal"
-  >
-    {open && <HotkeyHelpModal sectionsToShow={determineSectionsToShow(sections)} />}
-  </ModalWindow>
-);
+}) => {
+  const { t } = useI18n();
+
+  return (
+    <ModalWindow
+      open={open}
+      onOpenChange={onOpenChange}
+      title={t("account.keyboard_shortcuts")}
+      size="large"
+      bodyClassName="!p-0"
+      dataTestId="hotkey-help-modal"
+    >
+      {open && <HotkeyHelpModal sectionsToShow={determineSectionsToShow(sections)} />}
+    </ModalWindow>
+  );
+};

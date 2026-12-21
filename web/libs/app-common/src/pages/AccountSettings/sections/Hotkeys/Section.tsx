@@ -1,3 +1,4 @@
+import { useI18n } from "../../../../i18n";
 import clsx from "clsx";
 import { Button, Typography } from "@humansignal/ui";
 import { HotkeyItem } from "./Item";
@@ -73,6 +74,7 @@ export const HotkeySection = ({
   onToggleHotkey,
   hasChanges,
 }: HotkeySectionProps) => {
+  const { t } = useI18n();
   /**
    * Groups hotkeys by their subgroup property
    * Hotkeys without a subgroup are placed in the 'default' group
@@ -141,13 +143,13 @@ export const HotkeySection = ({
         ))}
 
         {hotkeys.length === 0 && (
-          <div className="py-wider text-center text-muted-foreground italic">No hotkeys in this section</div>
+          <div className="py-wider text-center text-muted-foreground italic">{t("account.no_hotkeys")}</div>
         )}
       </div>
 
       <div className="flex items-center justify-end">
         <Button variant="primary" onClick={handleSaveSection} disabled={!hasChanges}>
-          Save
+          {t("account.save")}
         </Button>
       </div>
     </section>
