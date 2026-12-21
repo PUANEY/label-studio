@@ -1,10 +1,13 @@
 import hashlib
 import io
 import json
+import os
+import shutil
 import wave
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from pathlib import Path
 from threading import Event
 
 import pytest
@@ -45,7 +48,7 @@ def dataset(actor, settings, tmp_path):
     settings.MEDIA_ROOT = str(tmp_path / "media")
     member, project, client, access = actor
 
-    def create(fmt, *, include_media=None):
+    def create(fmt, *, include_media=None, source_name=None):
         from PIL import Image
 
         audio = fmt == "ASR_MANIFEST"
@@ -84,7 +87,13 @@ def dataset(actor, settings, tmp_path):
                 },
             }
         upload = FileUpload(project=project, user=member.user)
-        upload.file.save(filename, ContentFile(sample.getvalue()))
+        if source_name:
+            # Store the exact source name without the normal random upload prefix.
+            key_path = f"{settings.UPLOAD_DIR}/{project.pk}/{source_name}"
+            upload.file.name = upload.file.storage.save(key_path, ContentFile(sample.getvalue()))
+            upload.save()
+        else:
+            upload.file.save(filename, ContentFile(sample.getvalue()))
         task = Task.objects.create(project=project, data={key: upload.file.url}, file_upload=upload)
         Annotation.objects.create(project=project, task=task, result=[result], completed_by=member.user)
         Annotation.objects.create(project=project, task=task, result=[result], was_cancelled=True)
@@ -307,6 +316,170 @@ def test_changed_source_cannot_publish_or_retry(dataset, monkeypatch):
     assert job.state == "failed" and job.error_code == "SOURCE_CHANGED"
     assert not delivery.files.exists()
     assert action(client, job, "retry", "retry").json()["error"]["code"] == "SOURCE_CHANGED"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("fmt", ["YOLO", "YOLO_WITH_IMAGES"])
+def test_yolo_maps_colliding_chinese_names_to_distinct_labels(dataset, fmt):
+    if connection.vendor != "postgresql":
+        pytest.skip("Requires a PostgreSQL snapshot")
+    client, _, create = dataset
+    _, first = create(fmt, source_name="样本甲.png")
+    delivery, second = create(fmt, source_name="样本乙.png")
+    job = execute(delivery)
+    assert job.state == "succeeded", job.error_code
+    manifest = json.loads(get_bytes(client, f"{url(delivery)}/files/manifest"))
+    mappings = {entry["task_id"]: entry for entry in manifest["source_mappings"]}
+    assert set(mappings) == {first.pk, second.pk}
+    with zipfile.ZipFile(io.BytesIO(get_bytes(client, f"{url(delivery)}/files/package"))) as archive:
+        for task in (first, second):
+            entry = mappings[task.pk]
+            assert entry["source_name"] == task.file_upload.file_name
+            assert entry["label_path"] == f"labels/{task.pk}-media.txt"
+            assert archive.read(entry["label_path"])
+            if fmt == "YOLO_WITH_IMAGES":
+                assert entry["image_path"] == f"images/{task.pk}-media.png"
+                assert archive.read(entry["image_path"]) == Path(task.file_upload.file.path).read_bytes()
+            else:
+                assert "image_path" not in entry
+
+
+@pytest.mark.django_db(transaction=True)
+def test_snapshot_verifies_content_even_when_file_identity_matches(dataset, monkeypatch):
+    from mzs.delivery import artifacts, snapshot
+    from mzs.delivery.storage import artifact_path
+
+    if connection.vendor != "postgresql":
+        pytest.skip("Requires a PostgreSQL snapshot")
+    _, _, create = dataset
+    delivery, task = create("YOLO_WITH_IMAGES")
+    source = Path(task.file_upload.file.path)
+    initial = source.read_bytes()
+    identity = snapshot.file_identity(source.stat())
+    original = artifacts.convert
+
+    def change_source(*args):
+        source.write_bytes(initial[:-1] + bytes([initial[-1] ^ 1]))
+        # Simulate storage reporting unchanged metadata for a same-size rewrite.
+        monkeypatch.setattr(snapshot, "file_identity", lambda info: identity)
+        return original(*args)
+
+    monkeypatch.setattr(artifacts, "convert", change_source)
+    job = execute(delivery)
+    assert (job.state, job.error_code) == ("failed", "SOURCE_CHANGED")
+    assert not delivery.files.exists()
+    meta = json.loads((artifact_path(delivery.snapshot_key) / "snapshot.json").read_text())
+    assert meta["media"][str(task.pk)]["sha256"] == hashlib.sha256(initial).hexdigest()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("missing", ["sha256", "media"])
+def test_unverifiable_media_cannot_be_published(dataset, monkeypatch, missing):
+    from mzs.delivery import artifacts
+
+    if connection.vendor != "postgresql":
+        pytest.skip("Requires a PostgreSQL snapshot")
+    _, _, create = dataset
+    delivery, task = create("YOLO_WITH_IMAGES")
+    original = artifacts.convert
+
+    def remove_metadata(delivery, snapshot, work):
+        path = snapshot / "snapshot.json"
+        meta = json.loads(path.read_text())
+        if missing == "sha256":
+            del meta["media"][str(task.pk)]["sha256"]
+        else:
+            del meta["media"][str(task.pk)]
+        path.write_text(json.dumps(meta))
+        return original(delivery, snapshot, work)
+
+    monkeypatch.setattr(artifacts, "convert", remove_metadata)
+    job = execute(delivery)
+    assert (job.state, job.error_code) == ("failed", "SOURCE_CHANGED")
+    assert not delivery.files.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_lost_lease_cannot_expire_snapshot(dataset, monkeypatch):
+    from mzs.delivery import artifacts
+
+    if connection.vendor != "postgresql":
+        pytest.skip("Requires a PostgreSQL snapshot")
+    _, _, create = dataset
+    delivery, _ = create("JSON")
+
+    def lose_lease(delivery, snapshot, work):
+        job = delivery.job
+        type(job).objects.filter(pk=job.pk).update(lease_until=timezone.now() - timedelta(seconds=1))
+        (snapshot / "tasks.json").unlink()
+        raise FileNotFoundError
+
+    monkeypatch.setattr(artifacts, "convert", lose_lease)
+    job = execute(delivery)
+    assert (job.state, job.error_code, job.snapshot_status) == ("running", "", "available")
+    assert job.lease_until < timezone.now() and not delivery.files.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("missing", ["directory", "snapshot.json", "tasks.json"])
+def test_missing_snapshot_expires_in_both_details_on_retry(dataset, monkeypatch, missing):
+    from mzs.delivery import artifacts
+    from mzs.delivery.storage import artifact_path
+
+    if connection.vendor != "postgresql":
+        pytest.skip("Requires a PostgreSQL snapshot")
+    client, _, create = dataset
+    delivery, _ = create("JSON")
+
+    def fail(*args):
+        raise ValueError("conversion interrupted")
+
+    with monkeypatch.context() as temporary:
+        temporary.setattr(artifacts, "convert", fail)
+        failed = execute(delivery)
+    assert action(client, failed, "retry", "retry").status_code == 202
+    directory = artifact_path(delivery.snapshot_key)
+    if missing == "directory":
+        shutil.rmtree(directory)
+    else:
+        (directory / missing).unlink()
+    job = execute(delivery)
+    assert (job.state, job.error_code, job.snapshot_status) == ("failed", "SNAPSHOT_EXPIRED", "expired")
+    assert not delivery.files.exists()
+    detail = client.get(f"{BASE}/jobs/{job.pk}").json()
+    assert detail["snapshot_status"] == client.get(url(delivery)).json()["snapshot_status"] == "expired"
+    assert "retry" not in detail["allowed_actions"]
+    response = action(client, job, "retry", "retry-missing")
+    assert response.status_code == 409 and response.json()["error"]["code"] == "SNAPSHOT_EXPIRED"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_gc_preserves_soft_deleted_project_until_each_ttl(dataset):
+    from django.core.management import call_command
+    from mzs.delivery.storage import artifact_path
+    from projects.models import Project
+
+    if connection.vendor != "postgresql":
+        pytest.skip("Requires a PostgreSQL snapshot")
+    client, _, create = dataset
+    delivery, _ = create("JSON")
+    assert execute(delivery).state == "succeeded"
+    snapshot = artifact_path(delivery.snapshot_key)
+    files = [artifact_path(file.storage_key) for file in delivery.files.all()]
+    past = timezone.now() - timedelta(days=2)
+    for directory in {snapshot, *(file.parent for file in files)}:
+        os.utime(directory, (past.timestamp(), past.timestamp()))
+    Project.objects.filter(pk=delivery.project_id).update(deleted_at=timezone.now())
+    assert client.get(f"{url(delivery)}/files/package").status_code == 404
+    call_command("mzs_collect_deliveries")
+    assert snapshot.is_dir() and all(file.is_file() for file in files)
+    delivery.snapshot_expires_at = past
+    delivery.save(update_fields=["snapshot_expires_at"])
+    call_command("mzs_collect_deliveries")
+    assert not snapshot.exists() and all(file.is_file() for file in files)
+    delivery.files.update(expires_at=past)
+    call_command("mzs_collect_deliveries")
+    assert not any(file.exists() for file in files)
 
 
 @pytest.mark.django_db(transaction=True)
