@@ -51,9 +51,8 @@ class ImportSyncEvent(models.Model):
     worker process, and a batch job that is already active in the project defers the event instead
     of dropping it; ``mzs_dispatch_import_sync`` drains whatever is still pending.
 
-    ``actor`` is the importing member when the import had one. Without an actor the event may only be
-    submitted by a project-scoped :class:`PrelabelServiceIdentity`; when none is available the event
-    is closed without a job (fail closed).
+    ``actor`` is the importing member when the import had one. Only events explicitly recorded
+    with ``is_background`` may use a project-scoped :class:`PrelabelServiceIdentity`.
     """
 
     class State(models.TextChoices):
@@ -70,6 +69,7 @@ class ImportSyncEvent(models.Model):
     actor = models.ForeignKey(
         'organizations.OrganizationMember', null=True, on_delete=models.SET_NULL, related_name='+'
     )
+    is_background = models.BooleanField(default=False)
     state = models.CharField(max_length=16, choices=State.choices, default=State.PENDING)
     reason = models.CharField(max_length=64, blank=True)
     job = models.ForeignKey('mzs.Job', null=True, on_delete=models.SET_NULL, related_name='+')
@@ -90,8 +90,8 @@ class PrelabelServiceIdentity(models.Model):
     """Project-scoped service identity that may submit ``import_sync`` jobs without a human actor.
 
     Background storage syncs carry no importing user. Rather than borrowing an arbitrary member, an
-    operator names the member that stands in for the project; the member still needs the ordinary
-    ``prelabel.run``/``projects.view`` grants, because the job submission re-checks them.
+    operator names the member that stands in for the project. The member needs all prelabel job
+    grants at submission, claim and publication.
     """
 
     project = models.ForeignKey(

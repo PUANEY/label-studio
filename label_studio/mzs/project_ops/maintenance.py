@@ -72,6 +72,24 @@ def require_writable(project_id):
         raise MaintenanceLocked()
 
 
+def lock_writable_project(project_id, org_id):
+    """Native write boundary: organization → latch → project; keep locks through the mutation."""
+    from rest_framework.exceptions import NotFound
+
+    if not transaction.get_connection().in_atomic_block:
+        raise RuntimeError('A native project write must hold a transaction')
+    if not Organization.objects.select_for_update().filter(pk=org_id).exists():
+        raise NotFound()
+    project = Project.objects.filter(pk=project_id, organization_id=org_id).first()
+    if project is None:
+        raise NotFound()
+    profile = locked_latch(org_id, project)
+    if profile.maintenance_state in ACTIVE:
+        raise MaintenanceLocked()
+    if not Project.objects.select_for_update().filter(pk=project_id, organization_id=org_id).exists():
+        raise NotFound()
+
+
 def require_open(project_id):
     """MZS views: refuse with the frozen error envelope."""
     if gate_active(project_id):
@@ -86,6 +104,28 @@ def locked_latch(org_id, project):
     """
     ProjectProfile.objects.get_or_create(project=project)
     return ProjectProfile.objects.select_for_update().get(project=project)
+
+
+def _item_scope(items, *, lock=False):
+    """Fingerprint each task and all of its child IDs/revisions; no unbounded job-item payload."""
+    children = {task_id: [] for task_id in items}
+    counts = {'tasks': len(items)}
+    for key, model in (('annotations', Annotation), ('predictions', Prediction), ('drafts', AnnotationDraft)):
+        rows = model.objects.filter(task_id__in=items).order_by('pk')
+        if lock:
+            rows = rows.select_for_update()
+        count = 0
+        for task_id, pk, updated_at in rows.values_list('task_id', 'pk', 'updated_at'):
+            children[task_id].append((key, pk, updated_at))
+            count += 1
+        counts[key] = count
+    revisions = {
+        task_id: hashlib.sha256(
+            json.dumps([revision, children[task_id]], separators=(',', ':'), default=str).encode()
+        ).hexdigest()
+        for task_id, revision in items.items()
+    }
+    return revisions, counts
 
 
 def purge_scope(project_id, kind):
@@ -114,15 +154,10 @@ def purge_scope(project_id, kind):
         task_id: updated_at.isoformat() if updated_at is not None else None
         for task_id, updated_at in rows
     }
-    task_ids = list(items)
-    frozen_children = {
-        key: list(model.objects.filter(task_id__in=task_ids).order_by('pk').values_list('pk', 'updated_at'))
-        for key, model in (('annotations', Annotation), ('predictions', Prediction), ('drafts', AnnotationDraft))
-    }
-    children = {'tasks': len(items), **{key: len(rows) for key, rows in frozen_children.items()}}
-    counts = {kind: len(items) if kind == 'tasks' else children[kind]}
+    items, children = _item_scope(items)
+    counts = {kind: children[kind]}
     digest = hashlib.sha256(
-        json.dumps([kind, sorted(items.items()), frozen_children], sort_keys=True, separators=(',', ':'), default=str).encode()
+        json.dumps([kind, sorted(items.items()), children], sort_keys=True, separators=(',', ':')).encode()
     ).hexdigest()
     return {'items': items, 'counts': counts, 'children': children, 'digest': digest}
 
@@ -238,10 +273,10 @@ def _locked_tasks(project_id, task_ids):
 @transaction.atomic
 def _purge_chunk(lease, org_id, project_id, kind, task_ids, actor_id):
     profile, project = _locked_project(org_id, project_id, lease)
-    live = _locked_tasks(project_id, task_ids)
+    live, _ = _item_scope(_locked_tasks(project_id, task_ids), lock=True)
     frozen = dict(lease.pending_items().filter(task_id__in=task_ids).values_list('task_id', 'task_revision'))
-    # Recheck the frozen revisions under the locks. A task that changed after the confirmed preview is
-    # never deleted and never reported as skipped: it fails closed and needs a new preview.
+    # The fingerprint compares task and child row IDs/revisions under the same locks. Old jobs
+    # with timestamp-only revisions fail closed too: the user must confirm a new preview.
     stale = {task_id for task_id, revision in live.items() if frozen.get(task_id) != revision}
     fresh = [task_id for task_id in live if task_id not in stale]
     if profile.maintenance_state != 'purging':
@@ -271,7 +306,12 @@ def _purge_chunk(lease, org_id, project_id, kind, task_ids, actor_id):
 def _finalize(lease, org_id, project_id, kind):
     profile, project = _locked_project(org_id, project_id, lease)
     if kind in ('tasks', 'annotations'):
-        project.summary.reset()
+        # A stale item is intentionally retained. Rebuild from the live project instead of
+        # clearing the cache, otherwise the successful partial purge erases summary data for
+        # tasks/annotations that still exist and need a new confirmation.
+        from projects.functions.utils import recalculate_created_annotations_and_labels_from_scratch
+
+        recalculate_created_annotations_and_labels_from_scratch(project, project.summary, project.organization_id)
     profile.maintenance_state = ''
     profile.maintenance_job = None
     profile.version += 1

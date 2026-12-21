@@ -34,6 +34,9 @@ class Job(models.Model):
     # Preserve historical IDs, but require the live project for authorization.
     project_id = models.PositiveBigIntegerField(null=True)
     actor_member = models.ForeignKey('organizations.OrganizationMember', null=True, on_delete=models.SET_NULL)
+    actor_origin = models.CharField(max_length=16, default='human')
+    # Preserve the exact service identity even after deletion so the job fails closed.
+    service_identity_id = models.PositiveBigIntegerField(null=True)
     capability = models.CharField(max_length=64)
     kind = models.CharField(max_length=16, choices=Kind.choices)
     title = models.CharField(max_length=255)

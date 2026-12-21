@@ -17,7 +17,7 @@ from core.utils.org_urls import get_org_origin
 from core.utils.serializer_to_openapi_params import serializer_to_openapi_params
 from data_manager.functions import filters_ordering_selected_items_exist, get_prepared_queryset
 from django.conf import settings
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.db.models import F
 from django.http import Http404
 from django.utils.decorators import method_decorator
@@ -47,8 +47,10 @@ from mzs.access.legacy import (
     purge_confirmation,
     require,
     require_no_active_job,
+    require_project,
     scoped_projects,
 )
+from organizations.models import Organization
 from projects.models import Project, ProjectImport, ProjectManager, ProjectReimport, ProjectSummary
 from projects.serializers import (
     GetFieldsSerializer,
@@ -441,17 +443,37 @@ class ProjectAPI(LegacyAccessMixin, generics.RetrieveUpdateDestroyAPIView):
         return super(ProjectAPI, self).get(request, *args, **kwargs)
 
     def delete(self, request, *args, **kwargs):
-        # AC-03-09: under MZS enforcement the authorized native deletion confirms the typed project
-        # name against the live title and refuses while a job is still active (the maintenance
-        # latch is already enforced by LegacyAccessMixin). Without enforcement nothing changes.
-        # A refusal returns before the webhook-wrapped deletion, so no PROJECT_DELETED is emitted.
-        if enforced():
-            project = self.get_object()
-            refused = delete_confirmation(request, project) or require_no_active_job(project.pk)
+        if not enforced():
+            return self.delete_with_webhook(request, *args, **kwargs)
+
+        from mzs.project_ops.maintenance import require_writable
+
+        project_id = self.legacy_target.pk
+        org_id = self.legacy_target.organization_id
+        with transaction.atomic():
+            # Job admission and access mutations also lock the organization first.
+            organization = Organization.objects.select_for_update().filter(pk=org_id).first()
+            if organization is None or not User.objects.filter(
+                pk=request.user.pk, active_organization_id=org_id, is_active=True
+            ).exists():
+                raise NotFound()
+            project = Project.objects.select_for_update().filter(pk=project_id, organization_id=org_id).first()
+            if project is None:
+                raise NotFound()
+            require_project(request, project_id, 'projects.delete')
+            self.check_object_permissions(request, project)
+            require_writable(project_id)
+            refused = delete_confirmation(request, project) or require_no_active_job(project_id)
             if refused is not None:
                 return refused
             audit_project_delete(request, project)
-        return self.delete_with_webhook(request, *args, **kwargs)
+            self.perform_destroy(project)
+            transaction.on_commit(
+                lambda: emit_webhooks_for_instance(
+                    organization, project, WebhookAction.PROJECT_DELETED, {'id': project_id}
+                )
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     @api_webhook_for_delete(WebhookAction.PROJECT_DELETED)
     def delete_with_webhook(self, request, *args, **kwargs):

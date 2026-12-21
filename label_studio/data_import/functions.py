@@ -9,7 +9,7 @@ from data_import.uploader import load_tasks_for_async_import_streaming
 from django.conf import settings
 from django.db import transaction
 from label_studio_sdk.label_interface import LabelInterface
-from mzs.access.legacy_storage import enforced, require_worker_access
+from mzs.access.legacy_storage import enforced, require_worker_access, worker_project_write
 from mzs.prelabel.hooks import tasks_created as prelabel_tasks_created
 from projects.import_health import (
     claim_import_job_in_progress,
@@ -239,8 +239,7 @@ def _async_reimport_background_streaming(reimport, project, organization_id, use
         all_created_task_ids = []
 
         # Recheck the actor immediately before removing existing tasks.
-        with transaction.atomic():
-            require_worker_access(user.pk, organization_id, project.pk, 'tasks.create', 'tasks.change')
+        with transaction.atomic(), worker_project_write(user.pk, organization_id, project.pk, 'tasks.create', 'tasks.change'):
             project.remove_tasks_by_file_uploads(reimport.file_upload_ids)
 
         # Process tasks in batches
@@ -256,7 +255,10 @@ def _async_reimport_background_streaming(reimport, project, organization_id, use
             logger.info(f'Processing batch {batch_number} with {len(batch_tasks)} tasks for reimport {reimport.id}')
 
             # Process batch in transaction
-            with transaction.atomic():
+            with (
+                transaction.atomic(),
+                worker_project_write(user.pk, organization_id, project.pk, 'tasks.create', 'tasks.change'),
+            ):
                 # Lock summary for update to avoid race conditions
                 summary = ProjectSummary.objects.select_for_update().get(project=project)
 
@@ -270,8 +272,9 @@ def _async_reimport_background_streaming(reimport, project, organization_id, use
                 serializer.is_valid(raise_exception=True)
                 batch_db_tasks = serializer.save(project_id=project.id)
 
-                # Collect task IDs for later use
-                all_created_task_ids.extend([t.id for t in batch_db_tasks])
+                batch_ids = [task.id for task in batch_db_tasks]
+                all_created_task_ids.extend(batch_ids)
+                prelabel_tasks_created(project, batch_ids, user=user)
 
                 # Update batch counters
                 batch_task_count = len(batch_db_tasks)
@@ -313,8 +316,6 @@ def _async_reimport_background_streaming(reimport, project, organization_id, use
 
             # Emit webhooks for all tasks at once (passing list of IDs)
             emit_webhooks_for_instance(organization_id, project, WebhookAction.TASKS_CREATED, all_created_task_ids)
-            # B4 prelabel import_sync trigger (queued on commit; never fails the reimport).
-            prelabel_tasks_created(project, all_created_task_ids, user=user)
 
             # Update task states for all tasks at once
             all_tasks_queryset = Task.objects.filter(id__in=all_created_task_ids)
@@ -447,7 +448,10 @@ def _async_import_background_streaming(project_import, user, actor_organization_
                         )
 
             if project_import.commit_to_project:
-                with transaction.atomic():
+                with (
+                    transaction.atomic(),
+                    worker_project_write(user.pk, actor_organization_id, project.pk, 'tasks.create'),
+                ):
                     summary = ProjectSummary.objects.select_for_update().get(project=project)
 
                     # BROS-1092: see async_import_background above for rationale.
@@ -459,7 +463,9 @@ def _async_import_background_streaming(project_import, user, actor_organization_
                     serializer.is_valid(raise_exception=True)
                     batch_db_tasks = serializer.save(project_id=project.id)
 
-                    all_created_task_ids.extend([t.id for t in batch_db_tasks])
+                    batch_ids = [task.id for task in batch_db_tasks]
+                    all_created_task_ids.extend(batch_ids)
+                    prelabel_tasks_created(project, batch_ids, user=user)
 
                     batch_task_count = len(batch_db_tasks)
                     batch_annotation_count = len(serializer.db_annotations)
@@ -493,8 +499,6 @@ def _async_import_background_streaming(project_import, user, actor_organization_
             emit_webhooks_for_instance(
                 user.active_organization, project, WebhookAction.TASKS_CREATED, all_created_task_ids
             )
-            # B4 prelabel import_sync trigger (queued on commit; never fails the import).
-            prelabel_tasks_created(project, all_created_task_ids, user=user)
 
             recalculate_stats_counts = {
                 'task_count': total_task_count,

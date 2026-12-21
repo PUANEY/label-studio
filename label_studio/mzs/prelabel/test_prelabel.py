@@ -599,7 +599,11 @@ def test_single_task_entry_on_open_coalescing_and_legacy_handover(actor, inferen
     assert Job.objects.filter(source='on_open', items__task_id=third.pk).count() == 1, 'the same open is coalesced'
 
 
-def test_import_sync_hook_queues_committed_tasks_once(actor, inference, django_capture_on_commit_callbacks):
+def test_import_sync_hook_queues_committed_tasks_once(actor, inference, django_capture_on_commit_callbacks, monkeypatch):
+    def wake(project_id):
+        hooks.drain_import_events(project_id=project_id)
+
+    monkeypatch.setattr(hooks, 'wake_import_consumer', wake)
     org, user, member, client, _ = actor
     project = bound_project(org, user, trigger='import_sync')
     first = image_task(project, user, name='a.png')
@@ -638,8 +642,12 @@ def test_import_sync_hook_queues_committed_tasks_once(actor, inference, django_c
     assert len(inference.calls) == 1
     # a broken registry never fails the import
     MemberAccess.objects.get(member=member).roles.add(Role.objects.get(organization=org, key='admin'))
-    with patch('mzs.prelabel.hooks.schedule_import_sync', side_effect=RuntimeError('boom')):
-        assert hooks.tasks_created(project, [third.pk], user=user) is None
+    fourth = image_task(project, user, name='d.png')
+    with (
+        patch('mzs.prelabel.hooks.wake_import_consumer', side_effect=RuntimeError('boom')),
+        django_capture_on_commit_callbacks(execute=True),
+    ):
+        hooks.tasks_created(project, [fourth.pk], user=user)
 
 
 def test_local_images_are_bounded_contained_and_typed(actor, tmp_path):

@@ -19,7 +19,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import exception_handler as drf_exception_handler
-from tasks.models import Task
+from tasks.editing import lock_task, register_open
 
 from . import maintenance
 from .admission import purge_admission
@@ -264,16 +264,7 @@ class WorkbenchStart(ProjectView):
 
     def post(self, request, pk):
         project = self.project(pk)
-        maintenance.require_open(project.pk)
         data = validated(StartInput, request.data)
-        if 'task_id' in data and not Task.objects.filter(pk=data['task_id'], project_id=project.pk).exists():
-            raise Http404
-        if 'task_id' in data:
-            from mzs.prelabel.hooks import task_opened
-
-            # B4 on_open: entering the workbench on a task queues its prediction on the interactive
-            # pool; the editor never waits for inference and callers without prelabel.run get a pure start.
-            task_opened(request, project, Task.objects.get(pk=data['task_id'], project_id=project.pk))
         if 'view_id' in data:
             from data_manager.models import View
 
@@ -281,14 +272,28 @@ class WorkbenchStart(ProjectView):
                 raise Http404
         with transaction.atomic():
             # Lock order: organization, then the project latch.
-            if not Organization.objects.select_for_update().filter(pk=self.org_id).exists():
+            org_id = self.org_id
+            if not Organization.objects.select_for_update().filter(pk=org_id).exists():
                 raise PermissionDenied()
-            ProjectProfile.objects.get_or_create(project=project)
-            profile = ProjectProfile.objects.select_for_update().get(project=project)
+            self.authorize()
+            if self.org_id != org_id:
+                raise PermissionDenied()
+            project = self.project(pk)
+            profile = maintenance.locked_latch(org_id, project)
+            maintenance.require_open(project.pk)
+            task = None
+            if 'task_id' in data:
+                task = lock_task(data['task_id'], project.pk)
+                if 'annotations.create' in self.codes:
+                    register_open(task, request.user)
             if profile.started_at is None:
                 profile.started_at = profile.last_activity_at = timezone.now()
                 profile.version += 1
                 profile.save(update_fields=['started_at', 'last_activity_at', 'version'])
+        if task is not None:
+            from mzs.prelabel.hooks import task_opened
+
+            task_opened(request, project, task)
         return Response({'project_id': project.pk, 'started_at': profile.started_at.isoformat()})
 
 

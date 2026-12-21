@@ -28,7 +28,7 @@ serializes the two. ``test_prelabel_auto_accept_pg.py`` exercises those interlea
 """
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -38,6 +38,7 @@ from mzs.access.policy import permission_codes
 from mzs.jobs.models import ItemState, Job
 from mzs.jobs.service import live_member
 from mzs.jobs.worker import finish, publish
+from mzs.model_registry.models import ModelEndpoint, ProjectModelBinding
 from mzs.model_registry.services import ModelUnavailable, runnable_binding
 from mzs.project_ops.maintenance import ACTIVE, gate_active
 from mzs.project_ops.models import PrelabelPolicy, ProjectProfile
@@ -53,7 +54,7 @@ from .media import InputError, input_revision, item_inputs
 from .models import PrelabelOutput
 from .selection import skip_reason
 from .service import controls_for
-from .validation import FAILED, OK, SKIPPED, Outcome, validate
+from .validation import FAILED, OK, SKIPPED, Outcome, complete_annotation, validate
 
 logger = logging.getLogger(__name__)
 DEFAULT_BATCH_SIZE = 16  # architecture §6.1: inference batch bound
@@ -158,12 +159,6 @@ def actor_holds(org_id, member_id, code):
     return code in permission_codes(live_member(org_id, member_id))
 
 
-def complete(result, controls):
-    """Every control the bound model is mapped to is present in ``result``."""
-    filled = {(str(region['from_name']), str(region['to_name']), str(region['type']).lower()) for region in result}
-    return all((control.from_name, control.to_name, control.type.lower()) in filled for control in controls)
-
-
 def acceptance(run, outcome, task_id):
     """Decide automatic acceptance for one stored outcome. Call only with the task row locked.
 
@@ -175,11 +170,11 @@ def acceptance(run, outcome, task_id):
         return Decision(False, 'POLICY_OFF')
     if run.source == 'on_open':
         return Decision(False, 'HUMAN_OPENED')
-    if outcome.score is None:
+    if outcome.accept_score is None:
         return Decision(False, 'NO_SCORE')
-    if outcome.score < policy.accept_threshold:
+    if outcome.accept_score < policy.accept_threshold:
         return Decision(False, 'BELOW_ACCEPT_THRESHOLD')
-    if not complete(outcome.result, run.controls):
+    if not outcome.unfiltered or not complete_annotation(outcome.result, run.controls, run.project.label_config):
         return Decision(False, 'INCOMPLETE_OUTPUT')
     if run.actor_member_id is None or not actor_holds(run.org_id, run.actor_member_id, ACCEPT_CAPABILITY):
         return Decision(False, 'CAPABILITY_REQUIRED')
@@ -215,6 +210,35 @@ def _validate(project, config):
     if current != frozen:
         raise _Stop('MODEL_REVISION_CHANGED')
     return policy, bound, schema, controls
+
+
+def _validate_publication(run):
+    """Re-read and hold configuration rows until artifact publication commits."""
+    # Permit a human write holding a task row to finish its project FK check.
+    project = Project.objects.select_for_update(no_key=True).filter(pk=run.project.pk, organization_id=run.org_id).first()
+    if project is None:
+        raise _Stop('INVALID_PRELABEL_SNAPSHOT')
+    policy_row = PrelabelPolicy.objects.select_for_update().filter(project_id=project.pk).first()
+    if policy_row is None or not policy_row.enabled:
+        raise _Stop('PRELABEL_DISABLED')
+    if policy_row.version != run.policy.version or any(
+        getattr(policy_row, field) != getattr(run.policy, field)
+        for field in ('trigger', 'display_threshold', 'auto_accept', 'accept_threshold')
+    ):
+        raise _Stop('POLICY_VERSION_CHANGED')
+    # Health probes take the endpoint lock before marking its bindings stale.
+    endpoint = ModelEndpoint.objects.select_for_update().filter(pk=run.bound.model_id).first()
+    if endpoint is None:
+        raise _Stop('MODEL_UNAVAILABLE')
+    binding = ProjectModelBinding.objects.select_for_update().filter(project_id=project.pk).first()
+    if binding is None:
+        raise _Stop('PRELABEL_UNAVAILABLE')
+    if binding.model_endpoint_id != endpoint.pk:
+        raise _Stop('MODEL_REVISION_CHANGED')
+    policy, bound, schema, controls = _validate(project, run.config)
+    if bound != run.bound:
+        raise _Stop('MODEL_REVISION_CHANGED')
+    return replace(run, project=project, policy=policy, bound=bound, schema=schema, controls=controls)
 
 
 def _accept(run, task, item, outcome, prediction, revision):
@@ -308,7 +332,7 @@ def _store(run, task, item, outcome, revision, decision):
 
 def _publish(lease, run, task_id, outcome, *, pending=None):
     """Fenced publication of one item; ``pending`` is set only for an inferred result to store."""
-    if outcome.state != OK or pending is None:
+    if pending is None:
         if not publish(lease, item_id=task_id, outcome=outcome.item_state, reason=outcome.reason):
             raise _LostFence
         return
@@ -319,6 +343,11 @@ def _publish(lease, run, task_id, outcome, *, pending=None):
         profile = ProjectProfile.objects.select_for_update().get(project_id=run.project.pk)
         if profile.maintenance_state in ACTIVE:
             raise _Stop('MAINTENANCE_LOCKED')
+        run = _validate_publication(run)
+        if outcome.state != OK:
+            if not publish(lease, item_id=task_id, outcome=outcome.item_state, reason=outcome.reason):
+                raise _LostFence
+            return
         task = Task.objects.select_for_update().filter(pk=task_id, project_id=run.project.pk).first()
         reason = (
             'NO_LONGER_ELIGIBLE'
@@ -383,7 +412,8 @@ def _infer(lease, run, batch):
             {'task_id': pending.item.task_id, 'inputs': pending.inputs, 'input_revision': pending.revision}
             for pending in batch
         ],
-        min_score=run.policy.display_threshold,
+        # Automatic acceptance needs to see every region before local display filtering.
+        min_score=0.0 if run.policy.auto_accept and run.source != 'on_open' else run.policy.display_threshold,
     )
     outcomes = validate(
         payload,
@@ -412,6 +442,9 @@ def run(lease):
         if not lease.checkpoint():
             return
         try:
+            project = Project.objects.filter(pk=row['project_id'], organization_id=row['org_id']).first()
+            if project is None:
+                raise _Stop('INVALID_PRELABEL_SNAPSHOT')
             if gate_active(project.pk):
                 raise _Stop('MAINTENANCE_LOCKED')
             pending = list(lease.pending_items()[: batch_size()])

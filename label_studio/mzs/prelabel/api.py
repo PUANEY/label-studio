@@ -4,6 +4,8 @@ from django.db import OperationalError
 from django.http import Http404
 from mzs.access.api_base import AccessError, AccessView, StrictInput, validated
 from mzs.jobs.api import serialize
+from mzs.jobs.models import Kind
+from mzs.jobs.service import execution_codes
 from mzs.project_ops.services import scoped_projects
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
@@ -50,7 +52,7 @@ class PrelabelView(AccessView):
 
     def authorize(self):
         super().authorize()
-        if 'prelabel.run' not in self.codes:
+        if not execution_codes(Kind.PRELABEL) <= self.codes:
             raise PermissionDenied()
 
     def handle_exception(self, exc):

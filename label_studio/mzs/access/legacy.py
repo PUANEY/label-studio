@@ -4,6 +4,7 @@ from functools import wraps
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+from django.db import transaction
 from django.http import Http404
 from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied
@@ -26,6 +27,14 @@ def require(request, *codes, project_id=None):
             raise NotAuthenticated()
         if not all(capable(request, code, project_id) for code in codes):
             raise PermissionDenied()
+        if project_id is not None and getattr(request, '_mzs_native_write', False):
+            from mzs.project_ops.maintenance import lock_writable_project
+
+            # Dynamic project-scoped native writes (including Data Manager and predictions)
+            # resolve their project later than initial(). Hold the latch as soon as it is known.
+            lock_writable_project(project_id, request.user.active_organization_id)
+            if not all(capable(request, code, project_id) for code in codes):
+                raise PermissionDenied()
 
 
 def scoped_projects(request):
@@ -125,6 +134,18 @@ class LegacyAccessMixin:
     # (model, project lookup, URL parameter) for routes with a single fixed object.
     legacy_object = None
 
+    def dispatch(self, request, *args, **kwargs):
+        if not enforced() or request.method in ('GET', 'HEAD', 'OPTIONS'):
+            return super().dispatch(request, *args, **kwargs)
+        # DRF's initial() and the actual mutation need the same transaction. A standalone
+        # initial() check otherwise leaves a race between authorization and the write.
+        request._mzs_native_write = True
+        with transaction.atomic():
+            response = super().dispatch(request, *args, **kwargs)
+            if response.status_code >= 400:
+                transaction.set_rollback(True)
+            return response
+
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
         if not enforced():
@@ -151,8 +172,9 @@ class LegacyAccessMixin:
         else:
             project_id = obj.project_id
         require(request, *codes, project_id=project_id)
-        # B2 maintenance latch: a resolved object mutation may not write into a project under purge.
         if method not in ('GET', 'OPTIONS'):
-            from mzs.project_ops.maintenance import require_writable
-
-            require_writable(project_id)
+            # require() holds the live project latch. Resolve the object again after a
+            # competing maintenance transaction (or a native delete) may have completed.
+            self.legacy_target = get_object_or_404(
+                model.objects.filter(**{project_lookup: project_id}), pk=kwargs[param]
+            )

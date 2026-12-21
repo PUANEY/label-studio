@@ -45,6 +45,14 @@ def make_org(title, email):
     return org, user, member
 
 
+@pytest.fixture(autouse=True)
+def run_woken_consumer(monkeypatch):
+    def wake(project_id):
+        hooks.drain_import_events(project_id=project_id)
+
+    monkeypatch.setattr(hooks, 'wake_import_consumer', wake)
+
+
 @pytest.fixture
 def actor(settings):
     settings.MZS_ACCESS_ENFORCED = True
@@ -183,23 +191,33 @@ def test_actorless_sync_needs_a_project_scoped_service_identity(actor, project, 
     # An identity of another organization is not scoped to this project.
     other_org, _, outsider = make_org('Other', 'outsider@example.test')
     PrelabelServiceIdentity.objects.create(project=project, member=outsider)
+    outsider_task = task(project)
     with django_capture_on_commit_callbacks(execute=True):
-        hooks.tasks_created(project, [created.pk])
-    assert ImportSyncEvent.objects.get(project_id=project.pk).reason == 'SERVICE_IDENTITY_UNAVAILABLE'
+        hooks.tasks_created(project, [outsider_task.pk])
+    assert ImportSyncEvent.objects.get(project_id=project.pk, task_ids=[outsider_task.pk]).reason == (
+        'SERVICE_IDENTITY_UNAVAILABLE'
+    )
     assert not Job.objects.exists()
 
     # A disabled identity never submits either.
     identity = PrelabelServiceIdentity.objects.create(project=project, member=member, enabled=False)
+    disabled_task = task(project)
     with django_capture_on_commit_callbacks(execute=True):
-        hooks.tasks_created(project, [created.pk])
-    assert ImportSyncEvent.objects.get(project_id=project.pk).reason == 'SERVICE_IDENTITY_UNAVAILABLE'
+        hooks.tasks_created(project, [disabled_task.pk])
+    assert ImportSyncEvent.objects.get(project_id=project.pk, task_ids=[disabled_task.pk]).reason == (
+        'SERVICE_IDENTITY_UNAVAILABLE'
+    )
     assert not Job.objects.exists()
 
     identity.enabled = True
     identity.save(update_fields=['enabled'])
+    enabled_task = task(project)
     with django_capture_on_commit_callbacks(execute=True):
-        hooks.tasks_created(project, [created.pk])
-    event = ImportSyncEvent.objects.get(project_id=project.pk)
+        hooks.tasks_created(project, [created.pk])  # A repeat cannot re-arm the closed source event.
+        hooks.tasks_created(project, [enabled_task.pk])
+    event.refresh_from_db()
+    assert event.state == 'closed'
+    event = ImportSyncEvent.objects.get(project_id=project.pk, task_ids=[enabled_task.pk])
     job = Job.objects.get(kind='prelabel', project_id=project.pk)
     assert event.state == 'queued' and job.actor_member_id == member.pk
     assert job.source == 'import_sync' and job.config_snapshot['reason'] == 'import_sync'
@@ -220,10 +238,62 @@ def test_recorded_actor_keeps_its_own_authority(actor, project, django_capture_o
     # The identity itself must still hold the ordinary job grants.
     MemberAccess.objects.get(member=member).roles.add(Role.objects.get(organization=project.organization, key='admin'))
     MemberAccess.objects.get(member=member).roles.clear()
+    storage_task = task(project)
     with django_capture_on_commit_callbacks(execute=True):
-        hooks.tasks_created(project, [created.pk])  # actorless: identity resolves, but has no grants
-    assert ImportSyncEvent.objects.get(project_id=project.pk).reason == 'SERVICE_IDENTITY_UNAVAILABLE'
+        hooks.tasks_created(project, [storage_task.pk])  # actorless: identity resolves, but has no grants
+    assert ImportSyncEvent.objects.get(project_id=project.pk, task_ids=[storage_task.pk]).reason == (
+        'SERVICE_IDENTITY_UNAVAILABLE'
+    )
     assert not Job.objects.exists()
+
+
+def test_unmapped_human_event_cannot_borrow_service_actor(actor, project):
+    from mzs.prelabel.service import process_import_event
+
+    _, _, member = actor
+    unmapped = get_user_model().objects.create_user(email='unmapped@example.test')
+    PrelabelServiceIdentity.objects.create(project=project, member=member)
+    event = record_import_event(project, [task(project).pk], user=unmapped)
+
+    assert process_import_event(event.pk) is None
+    event.refresh_from_db()
+    assert (event.state, event.reason) == ('closed', 'ACTOR_UNAUTHORIZED')
+    assert not Job.objects.exists()
+
+
+@pytest.mark.parametrize('revoke_at', ['claim', 'publish'])
+@pytest.mark.parametrize('revoke', ['disable', 'replace', 'tasks.view'])
+def test_service_identity_is_fenced_at_worker_boundaries(actor, project, revoke_at, revoke):
+    from mzs.jobs.worker import claim
+    from mzs.prelabel.service import process_import_event
+
+    org, _, member = actor
+    identity = PrelabelServiceIdentity.objects.create(project=project, member=member)
+    created = task(project)
+    event = record_import_event(project, [created.pk])
+    job = process_import_event(event.pk)
+
+    def claim_job():
+        return claim(job.pk, job.generation, job.deployment_epoch)
+
+    if revoke_at == 'publish':
+        lease = claim_job()
+        assert lease is not None
+    if revoke == 'disable':
+        PrelabelServiceIdentity.objects.filter(pk=identity.pk).update(enabled=False)
+    elif revoke == 'replace':
+        identity.delete()
+        PrelabelServiceIdentity.objects.create(project=project, member=member)
+    else:
+        role = Role.objects.get(organization=org, key='admin')
+        Role.objects.filter(pk=role.pk).update(permission_codes=[c for c in role.permission_codes if c != revoke])
+
+    if revoke_at == 'claim':
+        assert claim_job() is None
+    else:
+        assert not lease.publish(item_id=created.pk, outcome='succeeded', commit=lambda: pytest.fail('published'))
+    job.refresh_from_db()
+    assert (job.state, job.error_code, job.processed) == ('failed', 'ACCESS_REVOKED', 0)
 
 
 def test_events_are_only_written_for_an_import_sync_policy(actor, project):

@@ -27,11 +27,13 @@ from django.db import connection, transaction
 from django.utils import timezone
 from mzs.jobs.models import Job
 from mzs.jobs.worker import claim, execute
+from mzs.model_registry.models import Health, ModelEndpoint, ProjectModelBinding
 from mzs.prelabel import handler
 from mzs.prelabel.models import PrelabelOutput
 from mzs.prelabel.test_prelabel import actor, bound_project, image_task, inference, region, submit  # noqa: F401
 from mzs.project_ops.models import PrelabelPolicy, ProjectProfile
 from organizations.models import Organization
+from projects.models import Project
 from tasks.models import Annotation, AnnotationDraft, Prediction, Task, TaskLock
 
 pytestmark = [
@@ -371,6 +373,52 @@ def test_cancel_before_the_publication_discards_the_inferred_result(actor, infer
     assert not PrelabelOutput.objects.filter(task=task).exists() and not Annotation.objects.exists(), (
         'a result whose lease was canceled between inference and publication is never written'
     )
+
+
+@pytest.mark.parametrize(
+    ('change', 'error_code'),
+    [
+        ('policy', 'PRELABEL_DISABLED'),
+        ('unbind', 'PRELABEL_UNAVAILABLE'),
+        ('health', 'MODEL_UNAVAILABLE'),
+        ('template', 'INCOMPATIBLE_CONFIG'),
+    ],
+)
+def test_in_flight_configuration_change_discards_prediction(actor, inference, monkeypatch, change, error_code):
+    org, user, _, client, _ = actor
+    project = accepting(org, user)
+    task = image_task(project, user)
+    job = job_over(client, project, 'stale')
+    predict = handler.predict
+    paused = Paused()
+
+    def predict_then_pause(*args, **kwargs):
+        payload = predict(*args, **kwargs)
+        paused.arrive()
+        return payload
+
+    monkeypatch.setattr(handler, 'predict', predict_then_pause)
+    worker = Worker(job).start(monkeypatch)
+    try:
+        paused.wait_reached()
+        if change == 'policy':
+            PrelabelPolicy.objects.filter(project=project).update(enabled=False)
+        elif change == 'unbind':
+            ProjectModelBinding.objects.filter(project=project).delete()
+        elif change == 'health':
+            endpoint_id = ProjectModelBinding.objects.get(project=project).model_endpoint_id
+            ModelEndpoint.objects.filter(pk=endpoint_id).update(health_status=Health.UNKNOWN)
+        else:
+            Project.objects.filter(pk=project.pk).update(label_config=project.label_config + '\n')
+    finally:
+        paused.let_go()
+        worker.join()
+
+    job.refresh_from_db()
+    assert job.error_code == error_code
+    assert not Prediction.objects.filter(task=task).exists()
+    assert not Annotation.objects.filter(task=task).exists()
+    assert not PrelabelOutput.objects.filter(task=task).exists()
 
 
 def test_cancel_queued_behind_a_publication_waits_and_sees_the_moved_version(actor, inference, monkeypatch):

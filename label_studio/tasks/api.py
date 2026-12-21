@@ -27,6 +27,7 @@ from rest_framework import generics, viewsets
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
+from tasks.editing import lock_project_task, register_open
 from tasks.models import Annotation, AnnotationDraft, Prediction, Task
 from tasks.openapi_schema import (
     annotation_response_example,
@@ -343,6 +344,15 @@ class TaskAPI(LegacyAccessMixin, generics.RetrieveUpdateDestroyAPIView):
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
+        if request.method == 'GET' and enforced():
+            from mzs.prelabel.hooks import managed
+
+            target = self.legacy_target
+            if managed(target.project) and capable(request, 'annotations.create', target.project_id):
+                with transaction.atomic():
+                    task = lock_annotation_task(request, target, 'tasks.view', 'annotations.create')
+                    self.check_object_permissions(request, task)
+                    register_open(task, request.user)
         self.task = self.get_object()
 
     def prefetch(self, queryset, request=None):
@@ -1195,7 +1205,11 @@ class AnnotationsListAPI(LegacyAccessMixin, GetParentObjectMixin, generics.ListC
 
     @api_webhook(WebhookAction.ANNOTATION_CREATED)
     def post(self, request, *args, **kwargs):
-        return super(AnnotationsListAPI, self).post(request, *args, **kwargs)
+        if not enforced():
+            return super().post(request, *args, **kwargs)
+        with transaction.atomic():
+            lock_annotation_task(request, self.legacy_target)
+            return super().post(request, *args, **kwargs)
 
     def get_queryset(self):
         user = self.request.user
@@ -1305,6 +1319,15 @@ class AnnotationsListAPI(LegacyAccessMixin, GetParentObjectMixin, generics.ListC
         return annotation
 
 
+def lock_annotation_task(request, task, *capabilities):
+    from mzs.project_ops.maintenance import require_writable
+
+    locked = lock_project_task(task.pk, task.project_id, task.project.organization_id)
+    require_project(request, locked.project_id, *(capabilities or ('annotations.create',)))
+    require_writable(locked.project_id)
+    return locked
+
+
 @extend_schema(exclude=True)
 class AnnotationDraftListAPI(LegacyAccessMixin, generics.ListCreateAPIView):
     legacy_methods = {'GET': ('annotations.view',), 'POST': ('annotations.create',)}
@@ -1341,6 +1364,13 @@ class AnnotationDraftListAPI(LegacyAccessMixin, generics.ListCreateAPIView):
         # list() never runs AnnotationDraft.has_permission: annotators only list their own drafts
         return Annotation.restrict_to_own_work(drafts, self.request.user, self.task.project, author_field='user')
 
+    def create(self, request, *args, **kwargs):
+        if not enforced():
+            return super().create(request, *args, **kwargs)
+        with transaction.atomic():
+            lock_annotation_task(request, self.legacy_target)
+            return super().create(request, *args, **kwargs)
+
     def perform_create(self, serializer):
         task = self.task
         annotation_id = self.kwargs.get('annotation_id')
@@ -1365,6 +1395,18 @@ class AnnotationDraftAPI(LegacyAccessMixin, generics.RetrieveUpdateDestroyAPIVie
             raise NotFound()
     parser_classes = (JSONParser, MultiPartParser, FormParser)
     serializer_class = AnnotationDraftSerializer
+
+    def update(self, request, *args, **kwargs):
+        if not enforced():
+            return super().update(request, *args, **kwargs)
+        with transaction.atomic():
+            lock_annotation_task(request, self.legacy_target.task, 'annotations.change')
+            return super().update(request, *args, **kwargs)
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        return queryset.filter(user=self.request.user) if enforced() else queryset
+
     queryset = AnnotationDraft.objects.all()
     permission_required = ViewClassPermission(
         GET=all_permissions.annotations_view,

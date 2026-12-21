@@ -31,6 +31,10 @@ def queue_name(kind, source):
     return QUEUES[kind]
 
 
+def item_limit():
+    return int(getattr(settings, 'MZS_JOB_MAX_ITEMS', os.environ.get('MZS_JOB_MAX_ITEMS', '10000')))
+
+
 def admission(kind, *, org_id, project_id, source, item_count, exclude_job_id=None):
     """Shared admission for a new submission and for a retry of an existing job.
 
@@ -38,8 +42,7 @@ def admission(kind, *, org_id, project_id, source, item_count, exclude_job_id=No
     prelabel pool. A retry is checked as if it were a new run of the same kind, minus the job
     that is being retried, so a retry never queues behind itself and never doubles the pool.
     """
-    limit = int(getattr(settings, 'MZS_JOB_MAX_ITEMS', os.environ.get('MZS_JOB_MAX_ITEMS', '10000')))
-    if item_count > limit:
+    if item_count > item_limit():
         raise AccessError('RATE_LIMITED', 'Job item limit exceeded.', 429)
     if kind == Kind.PRELABEL and source != 'on_open':
         active = Job.objects.filter(
@@ -108,22 +111,46 @@ def live_member(org_id, member_id):
     )
 
 
-def project_in_org(org_id, project_id):
-    return project_id is None or Project.objects.filter(pk=project_id, organization_id=org_id).exists()
+def project_in_org(org_id, project_id, *, lock=False):
+    if project_id is None:
+        return True
+    projects = Project.objects.select_for_update() if lock else Project.objects
+    return projects.filter(pk=project_id, organization_id=org_id).exists()
 
 
 def execution_codes(kind):
+    if kind == Kind.PRELABEL:
+        return {SUBMIT_CODES[kind], 'projects.view', 'tasks.view'}
     visibility = 'projects.view' if kind == Kind.DELIVERY else VIEW_CODES[kind]
     return {SUBMIT_CODES[kind], visibility}
 
 
+def service_identity_authorized(identity_id, *, project_id, member_id):
+    from mzs.prelabel.models import PrelabelServiceIdentity
+
+    return PrelabelServiceIdentity.objects.select_for_update().filter(
+        pk=identity_id, project_id=project_id, member_id=member_id, enabled=True
+    ).exists()
+
+
 def actor_authorized(job):
     member = live_member(job.org_id, job.actor_member_id)
-    codes = permission_codes(member)
+    if (
+        job.capability != SUBMIT_CODES.get(job.kind)
+        or not execution_codes(job.kind) <= permission_codes(member)
+        or (job.kind == Kind.PRELABEL and job.project_id is None)
+        or not project_in_org(job.org_id, job.project_id, lock=job.kind == Kind.PRELABEL)
+    ):
+        return False
+    if job.actor_origin == 'human':
+        return job.service_identity_id is None
     return (
-        job.capability == SUBMIT_CODES.get(job.kind)
-        and execution_codes(job.kind) <= codes
-        and project_in_org(job.org_id, job.project_id)
+        job.actor_origin == 'service'
+        and job.kind == Kind.PRELABEL
+        and job.source == 'import_sync'
+        and service_identity_authorized(
+            job.service_identity_id, project_id=job.project_id, member_id=job.actor_member_id
+        )
     )
 
 
@@ -171,20 +198,20 @@ def transition(job, state, operation, *, member_id=None, error_code='', requeue_
     audit(job, operation, member_id=member_id)
 
 
-def submit(*, member, project, kind, title, key, items=None, config=None, source='manual'):
+def submit(*, member, project, kind, title, key, items=None, config=None, source='manual', service_identity_id=None):
     """Persist a domain-authorized submission. Domain callers freeze and validate their task IDs before calling.
 
     Returns the same Job identity for a replay. HTTP domain callers storing an accepted response can
     use the replay record in their surrounding transaction.
     """
     try:
-        return _submit(member, project, kind, title, key, items, config, source)
+        return _submit(member, project, kind, title, key, items, config, source, service_identity_id)
     except OperationalError as exc:
         raise AccessError('PERSISTENCE_UNAVAILABLE', 'Job could not be persisted.', 503) from exc
 
 
 @transaction.atomic
-def _submit(member, project, kind, title, key, items, config, source):
+def _submit(member, project, kind, title, key, items, config, source, service_identity_id):
     if kind not in Kind.values or not title or len(title) > 255 or not source or len(source) > 32:
         raise ValidationError('Invalid job kind, title or source.')
     key = checked_key(key, required=True)
@@ -197,9 +224,18 @@ def _submit(member, project, kind, title, key, items, config, source):
     codes = permission_codes(live_member(org_id, member.pk))
     if not execution_codes(kind) <= codes:
         raise PermissionDenied()
-    if (project is not None and project_id is None) or not project_in_org(org_id, project_id):
+    if (project is not None or kind == Kind.PRELABEL) and project_id is None:
         raise Http404()
-    digest = request_hash([kind, project_id, title, source, sorted(items.items()), config])
+    if not project_in_org(org_id, project_id, lock=True):
+        raise Http404()
+    fingerprint = [kind, project_id, title, source, sorted(items.items()), config]
+    if service_identity_id is not None:
+        if kind != Kind.PRELABEL or source != 'import_sync' or not service_identity_authorized(
+            service_identity_id, project_id=project_id, member_id=member.pk
+        ):
+            raise PermissionDenied()
+        fingerprint.append(service_identity_id)
+    digest = request_hash(fingerprint)
     record, entry = replay_entry(member, f'submit:{kind}', key, digest)
     if record is not None:
         return record.job
@@ -218,6 +254,8 @@ def _submit(member, project, kind, title, key, items, config, source):
         org_id=org_id,
         project_id=project_id,
         actor_member=member,
+        actor_origin='service' if service_identity_id is not None else 'human',
+        service_identity_id=service_identity_id,
         capability=SUBMIT_CODES[kind],
         kind=kind,
         title=title,

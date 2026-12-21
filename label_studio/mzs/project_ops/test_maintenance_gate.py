@@ -48,6 +48,59 @@ def purge(client, project, kind, key='purge', version='"1"'):
     )
 
 
+@pytest.fixture
+def django_db_setup(django_db_setup):
+    from django.db import connection
+
+    if connection.vendor != 'postgresql':
+        yield
+        return
+    sql_flush = connection.ops.sql_flush
+
+    def cascade_flush(style, tables, *, reset_sequences=False, allow_cascade=False):
+        return sql_flush(style, tables, reset_sequences=reset_sequences, allow_cascade=True)
+
+    # This module's real-transaction test needs to flush migrated FK dependents too.
+    with patch.object(connection.ops, 'sql_flush', cascade_flush):
+        yield
+
+
+@pytest.mark.django_db(transaction=True)
+def test_native_task_write_holds_latch_until_mutation_commits(actor):
+    from django.db import DatabaseError, connection
+    from tasks.api import TaskAPI
+
+    if connection.vendor != 'postgresql':
+        pytest.skip('row locking needs PostgreSQL')
+    org, user, client = actor
+    project = Project.objects.create(title='Native writer', organization=org, created_by=user)
+    task = Task.objects.create(project=project, data={})
+    profile = ProjectProfile.objects.create(project=project)
+    original = TaskAPI.patch
+    competing = connection.copy()
+    checked = []
+
+    def assert_latch(view, request, *args, **kwargs):
+        # The native initial() gate has returned, but the mutation is yet to run. A
+        # concurrent acceptance cannot take the latch in this interval.
+        with pytest.raises(DatabaseError) as error:
+            with competing.cursor() as cursor:
+                cursor.execute(
+                    'SELECT project_id FROM mzs_project_profile WHERE project_id = %s FOR UPDATE NOWAIT', [profile.pk]
+                )
+        assert error.value.__cause__.sqlstate == '55P03'
+        checked.append(True)
+        return original(view, request, *args, **kwargs)
+
+    try:
+        with patch.object(TaskAPI, 'patch', assert_latch):
+            response = client.patch(f'/api/tasks/{task.pk}/', {'data': {'text': 'changed'}}, format='json')
+        assert response.status_code == 200, response.content
+        assert checked == [True]
+    finally:
+        competing.close()
+
+
 def test_destructive_execution_is_disabled_by_default(actor, settings):
     org, user, client = actor
     settings.MZS_PROJECT_PURGES_ENABLED = False
@@ -97,6 +150,9 @@ def test_token_is_single_use_and_latch_blocks_native_writes(actor):
     # Native writes and a second purge are refused while the latch is held.
     assert client.patch(f'/api/projects/{project.pk}/', {'title': 'x'}, format='json').status_code == 409
     assert client.post(f'/api/tasks/{task.pk}/annotations/', {'result': []}, format='json').status_code == 409
+    assert client.post(
+        '/api/predictions/', {'task': task.pk, 'project': project.pk, 'result': []}, format='json'
+    ).status_code == 409
     assert client.post(f'{root}/workbench/start', {}, format='json').status_code == 409
     job = Job.objects.get(pk=accepted.json()['id'])
     execute(job.pk, job.generation, job.deployment_epoch)
@@ -233,6 +289,29 @@ def test_interrupted_chunk_rolls_back_and_retry_resumes_only_pending_items(actor
     assert client.patch(f'/api/projects/{project.pk}/', {'title': 'x'}, format='json').status_code != 409
 
 
+
+
+def test_partial_task_purge_rebuilds_summary_for_retained_tasks(actor):
+    org, user, client = actor
+    project = Project.objects.create(title='Retained summary', organization=org, created_by=user)
+    kept = Task.objects.create(project=project, data={'text': 'kept'})
+    purged = Task.objects.create(project=project, data={'text': 'purged'})
+    project.summary.update_data_columns(project.tasks.all())
+    job = accept(client, project, 'tasks')
+    Task.objects.filter(pk=kept.pk).update(updated_at=timezone.now() + timedelta(seconds=1))
+
+    execute(job.pk, job.generation, job.deployment_epoch)
+
+    job.refresh_from_db()
+    assert job.state == 'partial_failed'
+    assert Task.objects.filter(pk=kept.pk).exists()
+    assert not Task.objects.filter(pk=purged.pk).exists()
+    summary = project.summary
+    summary.refresh_from_db()
+    assert summary.all_data_columns == {'text': 1}
+    assert summary.common_data_columns == ['text']
+
+
 @pytest.mark.parametrize('kind', ['tasks', 'annotations', 'predictions'])
 def test_changed_task_fails_closed_and_is_never_deleted(actor, kind):
     org, user, client = actor
@@ -279,6 +358,43 @@ def test_changed_task_fails_closed_and_is_never_deleted(actor, kind):
         assert not Annotation.objects.exists()
     else:
         assert not Prediction.objects.exists()
+
+
+@pytest.mark.parametrize('kind', ['tasks', 'annotations', 'predictions'])
+@pytest.mark.parametrize('change', ['draft-edit', 'draft-replace', 'prediction-edit'])
+def test_purge_chunk_rechecks_child_scope_even_without_task_revision_change(actor, settings, kind, change):
+    from tasks.models import AnnotationDraft
+
+    org, user, client = actor
+    settings.MZS_PURGE_CHUNK_SIZE = 1
+    project = Project.objects.create(title='Child revision', organization=org, created_by=user)
+    fresh, stale = (Task.objects.create(project=project, data={}) for _ in range(2))
+    for task in (fresh, stale):
+        Annotation.objects.create(project=project, task=task, result=[])
+        Prediction.objects.create(project=project, task=task, result=[])
+    draft = AnnotationDraft.objects.create(task=stale, user=user, result=[])
+    job = accept(client, project, kind)
+    stale.refresh_from_db()
+    revision = stale.updated_at
+    if change == 'draft-edit':
+        AnnotationDraft.objects.filter(pk=draft.pk).update(updated_at=timezone.now() + timedelta(seconds=1))
+    elif change == 'draft-replace':
+        AnnotationDraft.objects.filter(pk=draft.pk).delete()
+        AnnotationDraft.objects.create(task=stale, user=user, result=[])
+    else:
+        Prediction.objects.filter(task=stale).update(updated_at=timezone.now() + timedelta(seconds=1))
+    stale.refresh_from_db()
+    assert stale.updated_at == revision
+    execute(job.pk, job.generation, job.deployment_epoch)
+    job.refresh_from_db()
+    assert (job.state, job.succeeded, job.failed) == ('partial_failed', 1, 1)
+    item = job.items.get(task_id=stale.pk)
+    assert (item.state, item.terminal_reason) == (ItemState.FAILED, 'INPUT_REVISION_CHANGED')
+    assert Task.objects.filter(pk=stale.pk).exists()
+    assert Annotation.objects.filter(task=stale).count() == 1
+    assert Prediction.objects.filter(task=stale).count() == 1
+    assert AnnotationDraft.objects.filter(task=stale).count() == 1
+    assert ProjectProfile.objects.get(project=project).maintenance_state == ''
 
 
 def test_changed_task_alone_fails_the_job_without_deleting(actor):

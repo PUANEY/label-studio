@@ -17,10 +17,11 @@ from mzs.access.api_base import AccessError
 from mzs.access.legacy import enforced
 from mzs.access.policy import effective_member, permission_codes
 from mzs.jobs.models import Job, Kind
-from mzs.jobs.service import ACTIVE_STATES, live_member, submit
+from mzs.jobs.service import ACTIVE_STATES, execution_codes, item_limit, live_member, submit
 from mzs.model_registry.services import ModelUnavailable, runnable_binding
 from mzs.project_ops.maintenance import require_open
 from mzs.project_ops.models import PrelabelPolicy
+from organizations.models import Organization
 from projects.models import Project
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from tasks.models import Task
@@ -32,13 +33,9 @@ from .selection import active_for_task, eligible, revisions
 
 logger = logging.getLogger(__name__)
 ACTIVE = ('queued', 'running', 'pausing', 'paused')
-SUBMIT_CODES = {'prelabel.run', 'projects.view'}
+SUBMIT_CODES = execution_codes(Kind.PRELABEL)
 IMPORT_SCOPE = 'unlabeled_without_prediction'
 PENDING, QUEUED, CLOSED = ImportSyncEvent.State.PENDING, ImportSyncEvent.State.QUEUED, ImportSyncEvent.State.CLOSED
-
-
-def item_limit():
-    return int(getattr(settings, 'MZS_JOB_MAX_ITEMS', 10000))
 
 
 def policy_of(project):
@@ -133,7 +130,7 @@ def job_config(policy, bound, *, scope, overwrite, reason, mode):
     }
 
 
-def _accept(member, project, *, key, title, source, config, queryset):
+def _accept(member, project, *, key, title, source, config, queryset, service_identity_id=None):
     ids = list(queryset.values_list('id', flat=True)[: item_limit() + 1])
     if len(ids) > item_limit():
         raise AccessError('RATE_LIMITED', 'Job item limit exceeded.', 429)
@@ -149,6 +146,7 @@ def _accept(member, project, *, key, title, source, config, queryset):
         items=items,
         config=config,
         source=source,
+        service_identity_id=service_identity_id,
     )
 
 
@@ -163,6 +161,10 @@ def accept_batch(member, project, *, key, scope, task_ids, overwrite, policy_ver
 
 def accept_single(member, project, task, *, reason, key=None):
     """Explicit single-task AI (``manual``) or the editor's on_open request (``interactive`` queue)."""
+    if authorized_submitter(project, actor_id=member.pk) is None:
+        raise PermissionDenied()
+    if task.project_id != project.pk:
+        raise Http404()
     if key is None:
         # Hook path: a deterministic key lets a redelivered open reuse the same job.
         key = f'on-open:{project.pk}:{task.pk}:{task.updated_at.isoformat()}'
@@ -219,12 +221,8 @@ def batch_active(project):
     )
 
 
-def service_member(project):
-    """The project-scoped service identity allowed to submit without a human actor, else ``None``.
-
-    Fail closed: an operator must name the member for this project, and that member must still be a
-    live member of the project organization holding the ordinary ``prelabel.run`` grants.
-    """
+def service_identity(project):
+    """Resolve the project service identity, with the same grants as a human submitter."""
     identity = (
         PrelabelServiceIdentity.objects.filter(
             project_id=project.pk,
@@ -238,18 +236,13 @@ def service_member(project):
         .select_related('member')
         .first()
     )
-    if identity is None:
-        return None
-    member = identity.member
-    return member if SUBMIT_CODES <= permission_codes(member) else None
+    if identity is not None and SUBMIT_CODES <= permission_codes(identity.member):
+        return identity
+    return None
 
 
 def authorized_submitter(project, *, user=None, actor_id=None):
-    """The member that may submit an ``import_sync`` job for ``project``, or ``None`` (fail closed).
-
-    A recorded actor keeps its own authority: a member that lost ``prelabel.run`` never borrows the
-    service identity. Only an actorless background sync falls back to the project service identity.
-    """
+    """Resolve a human submitter without falling back to project service authority."""
     if actor_id is not None:
         member = live_member(project.organization_id, actor_id)
         return member if member is not None and SUBMIT_CODES <= permission_codes(member) else None
@@ -258,10 +251,10 @@ def authorized_submitter(project, *, user=None, actor_id=None):
         if actor is None or actor.organization_id != project.organization_id:
             return None
         return authorized_submitter(project, actor_id=actor.pk)
-    return service_member(project)
+    return None
 
 
-def _submit_shard(member, project, policy, ids, digest):
+def _submit_shard(member, project, policy, ids, digest, *, service_identity_id=None):
     _, bound, _, _, queryset = plan(project, scope=IMPORT_SCOPE, only=ids, overwrite=False)
     config = job_config(policy, bound, scope=IMPORT_SCOPE, overwrite=False, reason='import_sync', mode='batch')
     return _accept(
@@ -272,6 +265,7 @@ def _submit_shard(member, project, policy, ids, digest):
         source='import_sync',
         config=config,
         queryset=queryset,
+        service_identity_id=service_identity_id,
     )
 
 
@@ -293,19 +287,16 @@ def record_import_event(project, task_ids, *, user=None):
     defaults = {
         'task_ids': ids,
         'actor': actor,
+        'is_background': user is None,
         'state': PENDING,
         'reason': '',
         'job': None,
         'attempts': 0,
         'next_attempt_at': timezone.now(),
     }
-    event, created = ImportSyncEvent.objects.get_or_create(
+    event, _ = ImportSyncEvent.objects.get_or_create(
         project_id=project.pk, digest=shard_digest(ids), defaults=defaults
     )
-    if not created:
-        # A repeated emission of the same shard re-arms it; the deterministic submit key keeps one job.
-        ImportSyncEvent.objects.filter(pk=event.pk).update(updated_at=timezone.now(), **defaults)
-        event.refresh_from_db()
     return event
 
 
@@ -332,12 +323,22 @@ def _finish(event, state, reason='', job=None, *, defer_seconds=0):
 
 @transaction.atomic
 def _run_event(event_id):
+    project_ref = ImportSyncEvent.objects.filter(pk=event_id, state=PENDING).values_list(
+        'project_id', 'project__organization_id'
+    ).first()
+    if project_ref is None:
+        return {'state': None, 'reason': 'NOT_PENDING', 'job': None}
+    project_id, org_id = project_ref
+    if not Organization.objects.select_for_update().filter(pk=org_id).exists():
+        return {'state': None, 'reason': 'PROJECT_GONE', 'job': None}
+    project = Project.objects.select_for_update().filter(pk=project_id, organization_id=org_id).first()
     event = (
-        ImportSyncEvent.objects.select_for_update(skip_locked=True).filter(pk=event_id, state=PENDING).first()
+        ImportSyncEvent.objects.select_for_update(skip_locked=True)
+        .filter(pk=event_id, project_id=project_id, state=PENDING)
+        .first()
     )
     if event is None:
         return {'state': None, 'reason': 'NOT_PENDING', 'job': None}
-    project = Project.objects.filter(pk=event.project_id).first()
     if project is None:
         return _finish(event, CLOSED, 'PROJECT_GONE')
     if not enforced():
@@ -345,15 +346,27 @@ def _run_event(event_id):
     policy = policy_of(project)
     if policy is None or not policy.enabled or policy.trigger != 'import_sync':
         return _finish(event, CLOSED, 'POLICY_DISABLED')
-    member = authorized_submitter(project, actor_id=event.actor_id) if event.actor_id else service_member(project)
+    if event.is_background:
+        identity = service_identity(project) if event.actor_id is None else None
+        member = identity.member if identity is not None else None
+    else:
+        identity = None
+        member = authorized_submitter(project, actor_id=event.actor_id)
     if member is None:
-        reason = 'ACTOR_UNAUTHORIZED' if event.actor_id else 'SERVICE_IDENTITY_UNAVAILABLE'
+        reason = 'SERVICE_IDENTITY_UNAVAILABLE' if event.is_background else 'ACTOR_UNAUTHORIZED'
         return _finish(event, CLOSED, reason)
     # A batch job already active in the project is transient: keep the intent pending and recover it.
     if batch_active(project):
         return _finish(event, PENDING, 'BATCH_ACTIVE', defer_seconds=event_backoff(event.attempts))
     try:
-        job = _submit_shard(member, project, policy, event.task_ids, event.digest)
+        job = _submit_shard(
+            member,
+            project,
+            policy,
+            event.task_ids,
+            event.digest,
+            service_identity_id=identity.pk if identity else None,
+        )
     except (AccessError, ValidationError) as exc:
         code = getattr(exc, 'code', None) or 'INELIGIBLE'
         if code == 'RATE_LIMITED' and batch_active(project):
@@ -425,7 +438,8 @@ def schedule_import_sync(project_id, task_ids, *, user=None, event_id=None):
     project = Project.objects.filter(pk=project_id).first()
     if project is None:
         return None
-    member = authorized_submitter(project, user=user)
+    identity = service_identity(project) if user is None else None
+    member = identity.member if identity is not None else authorized_submitter(project, user=user)
     if member is None:
         logger.info('mzs prelabel: import_sync skipped for project %s (no authorized actor)', project_id)
         return None
@@ -433,8 +447,10 @@ def schedule_import_sync(project_id, task_ids, *, user=None, event_id=None):
     if policy is None or not policy.enabled or policy.trigger != 'import_sync':
         return None
     try:
-        return _submit_shard(member, project, policy, ids, shard_digest(ids))
-    except (AccessError, ValidationError) as exc:
+        return _submit_shard(
+            member, project, policy, ids, shard_digest(ids), service_identity_id=identity.pk if identity else None
+        )
+    except (AccessError, ValidationError, PermissionDenied) as exc:
         # A batch job already active in the project, an unavailable model or nothing eligible:
         # the import itself succeeded, so only record why no run was queued.
         logger.info(
@@ -460,5 +476,5 @@ __all__ = [
     'record_import_event',
     'runnable',
     'schedule_import_sync',
-    'service_member',
+    'service_identity',
 ]

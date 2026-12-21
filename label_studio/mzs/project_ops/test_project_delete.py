@@ -4,14 +4,18 @@ Deletion stays on the authorized native entry (``DELETE /api/projects/{id}/``, `
 and is distinct from the purge flow: no preview token, no If-Match, only the typed project name.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+
 import pytest
 from django.contrib.auth import get_user_model
+from django.db import connection, connections
 from mzs.access.models import AccessAudit, MemberAccess, Role
 from mzs.access.services import seed_organization
 from organizations.models import Organization, OrganizationMember
+from projects.api import ProjectAPI
 from projects.models import Project
 from rest_framework.test import APIClient
-from unittest.mock import patch
 from webhooks.models import WebhookAction
 
 pytestmark = pytest.mark.django_db
@@ -44,10 +48,10 @@ def delete(client, project, name=NO_NAME, *, json=True):
     return client.delete(f'/api/projects/{project.pk}/', data, format='json')
 
 
-def test_typed_name_must_match_the_live_title_and_the_deletion_is_audited(actor):
+def test_typed_name_must_match_the_live_title_and_the_deletion_is_audited(actor, django_capture_on_commit_callbacks):
     _, project, client, _ = actor
     path = f'/api/projects/{project.pk}/'
-    with patch('webhooks.utils.emit_webhooks_for_instance') as webhook:
+    with patch('projects.api.emit_webhooks_for_instance') as webhook:
         for name in ('', 'Other project', None, 123):
             refused = delete(client, project, name)
             assert refused.status_code == 409, refused.content
@@ -68,7 +72,9 @@ def test_typed_name_must_match_the_live_title_and_the_deletion_is_audited(actor)
         # A refused deletion is not a deletion: no PROJECT_DELETED webhook.
         webhook.assert_not_called()
 
-        deleted = delete(client, project, 'Renamed project')
+        with django_capture_on_commit_callbacks(execute=True):
+            deleted = delete(client, project, 'Renamed project')
+            webhook.assert_not_called()
         assert deleted.status_code == 204, deleted.content
         assert not Project.objects.filter(pk=project.pk).exists()
         webhook.assert_called_once()
@@ -141,7 +147,7 @@ def test_delete_is_refused_while_a_job_is_active_and_keeps_finished_history(acto
         assert (refused.status_code, refused.json()['code']) == (409, 'MAINTENANCE_LOCKED'), state
         assert refused.json()['detail'] == 'Another job is still active in this project.'
         assert Project.objects.filter(pk=project.pk).exists()
-    with patch('webhooks.utils.emit_webhooks_for_instance') as webhook:
+    with patch('projects.api.emit_webhooks_for_instance') as webhook:
         assert delete(client, project, project.title).status_code == 409
         webhook.assert_not_called()
 
@@ -151,3 +157,59 @@ def test_delete_is_refused_while_a_job_is_active_and_keeps_finished_history(acto
     assert Job.objects.filter(pk=job.pk, project_id=project.pk).exists()
     assert client.get(f'/api/mzs/v1/jobs/{job.pk}').status_code == 404
     assert client.get('/api/mzs/v1/jobs').json()['count'] == 0
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(('change', 'status'), [('rename', 409), ('revoke', 403), ('submit', 409)])
+def test_delete_revalidates_after_native_initial(actor, change, status):
+    from mzs.jobs.service import submit
+
+    if connection.vendor != 'postgresql':
+        pytest.skip('requires separate PostgreSQL connections')
+    member, project, client, access = actor
+    from mzs.project_ops import maintenance
+
+    original_lock = maintenance.lock_writable_project
+
+    def commit_change():
+        try:
+            if change == 'rename':
+                Project.objects.filter(pk=project.pk).update(title='Renamed concurrently')
+            elif change == 'revoke':
+                access.enabled = False
+                access.save(update_fields=['enabled'])
+            else:
+                submit(member=member, project=project, kind='prelabel', title='Busy', key='concurrent')
+        finally:
+            connections.close_all()
+
+    changed = False
+
+    def lock_after_change(project_id, organization_id):
+        nonlocal changed
+        if not changed:
+            changed = True
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                executor.submit(commit_change).result(timeout=10)
+        return original_lock(project_id, organization_id)
+
+    with patch.object(maintenance, 'lock_writable_project', lock_after_change):
+        refused = delete(client, project, 'Deletable project')
+    assert refused.status_code == status, refused.content
+    assert Project.objects.filter(pk=project.pk).exists()
+    assert not AccessAudit.objects.filter(action='project.delete').exists()
+
+
+def test_delete_and_audit_roll_back_together(actor):
+    _, project, client, _ = actor
+    original_destroy = ProjectAPI.perform_destroy
+
+    def fail_after_delete(view, instance):
+        original_destroy(view, instance)
+        raise RuntimeError('transaction interrupted')
+
+    with patch.object(ProjectAPI, 'perform_destroy', fail_after_delete):
+        response = delete(client, project, project.title)
+    assert response.status_code == 500, response.content
+    assert Project.objects.filter(pk=project.pk).exists()
+    assert not AccessAudit.objects.filter(action='project.delete').exists()

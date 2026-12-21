@@ -28,6 +28,8 @@ class Outcome:
     reason: str = ''
     result: tuple = ()
     score: float | None = None
+    accept_score: float | None = None
+    unfiltered: bool = False
 
     @property
     def item_state(self):
@@ -81,28 +83,56 @@ def _validate_region(entry, controls, label_config):
     return entry
 
 
+def complete_annotation(result, controls, label_config):
+    """Check the entire formal result against the native template and its required controls."""
+    interface = _interface(label_config)
+    if not interface.validate_annotation({'result': list(result)}):
+        return False
+    filled = {
+        (entry['from_name'], entry['to_name'], entry['type'].lower())
+        for entry in result
+        if entry['value'].get(VALUE_LIST_KEY[entry['type'].lower()])
+    }
+    required = interface.to_json_schema()['required']
+    return set(required).issubset({name for name, _, _ in filled}) and all(
+        (control.from_name, control.to_name, control.type.lower()) in filled for control in controls
+    )
+
+
 def _validate_ok(item, controls, label_config, min_score, max_results):
     regions = item.get('result')
     if not isinstance(regions, list) or len(regions) > max_results:
         return Outcome(FAILED, 'INVALID_MODEL_OUTPUT')
-    kept, scores = [], []
+    kept, scores, kept_scores = [], [], []
     for entry in regions:
         try:
             region = _validate_region(entry, controls, label_config)
         except ValueError as exc:
             return Outcome(FAILED, str(exc))
         region_score = _score(region.get('score'))
+        scores.append(region_score)
         if region_score is not None:
             if region_score < min_score:
                 continue
-            scores.append(region_score)
+            kept_scores.append(region_score)
         kept.append(region)
     if not kept:
         return Outcome(SKIPPED, 'NO_RESULT')
     score = _score(item.get('score'))
-    if score is None and scores:
-        score = min(scores)
-    return Outcome(OK, '', tuple(kept), score)
+    accept_score = min(score, *scores) if score is not None and None not in scores else None
+    warnings = item.get('warnings', [])
+    unfiltered = (
+        len(kept) == len(regions)
+        and isinstance(warnings, list)
+        and all(warning in ('CONTEXT_IGNORED', 'CLIPPED_GEOMETRY') for warning in warnings)
+    )
+    return Outcome(
+        OK,
+        result=tuple(kept),
+        score=score if score is not None else min(kept_scores, default=None),
+        accept_score=accept_score,
+        unfiltered=unfiltered,
+    )
 
 
 def validate(

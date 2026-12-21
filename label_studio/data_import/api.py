@@ -289,12 +289,12 @@ class ImportAPI(LegacyProjectAccessMixin, GetParentObjectMixin, generics.CreateA
         project = self.parent_object
         serializer = self.get_serializer(data=tasks, many=True)
         serializer.is_valid(raise_exception=True)
-        task_instances = serializer.save(project_id=self.kwargs['pk'])
+        with transaction.atomic():
+            task_instances = serializer.save(project_id=self.kwargs['pk'])
+            prelabel_tasks_created(project, [task.id for task in task_instances], user=self.request.user)
         emit_webhooks_for_instance(
             self.request.user.active_organization, project, WebhookAction.TASKS_CREATED, task_instances
         )
-        # B4 prelabel import_sync trigger (queued on commit; never fails the import).
-        prelabel_tasks_created(project, [task.id for task in task_instances], user=self.request.user)
         return task_instances, serializer
 
     def sync_import(self, request, project, preannotated_from_fields, commit_to_project, return_task_ids):

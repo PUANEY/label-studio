@@ -18,7 +18,7 @@ import rq
 import rq.exceptions
 from core.feature_flags import flag_set
 from core.redis import redis_connected, start_job_async_or_sync
-from mzs.access.legacy_storage import require_worker_access
+from mzs.access.legacy_storage import enforced, require_worker_access, worker_project_write
 from mzs.prelabel.hooks import tasks_created as prelabel_tasks_created
 from core.utils.common import load_func
 from core.utils.iterators import iterate_queryset
@@ -588,7 +588,7 @@ class ImportStorage(Storage):
         the per-project cache invalidation). If a Task or link save hook is ever added, it must be replicated
         here; lse_data_import/tests/test_bulk_import_hooks.py fails until it is reviewed.
         """
-        with transaction.atomic():
+        with transaction.atomic(), storage._sync_project_write():
             tasks = Task.objects.bulk_create([task for task, _ in pending], batch_size=settings.BATCH_SIZE)
             link_class.objects.bulk_create(
                 [
@@ -598,6 +598,7 @@ class ImportStorage(Storage):
                 batch_size=settings.BATCH_SIZE,
             )
             project.summary.update_data_columns(tasks)
+            prelabel_tasks_created(project, [task.pk for task in tasks], user=getattr(storage, '_sync_user', None))
         return tasks
 
     @classmethod
@@ -606,7 +607,7 @@ class ImportStorage(Storage):
             project, maximum_annotations, max_inner_id, link_object
         )
 
-        with transaction.atomic():
+        with transaction.atomic(), storage._sync_project_write():
             # Save with skip_fsm flag to bypass FSM during bulk import
             task.save(skip_fsm=True)
 
@@ -727,6 +728,7 @@ class ImportStorage(Storage):
                 post_process = load_func(settings.TASK_SERIALIZER_BULK).post_process_annotations
                 post_process(post_process_user, created_annotations, 'imported')
 
+            prelabel_tasks_created(project, [task.pk], user=getattr(storage, '_sync_user', None))
         return task
 
     def _scan_and_create_links(self, link_class):
@@ -758,8 +760,6 @@ class ImportStorage(Storage):
                 emit_webhooks_for_instance(
                     self.project.organization, self.project, WebhookAction.TASKS_CREATED, tasks_for_webhook
                 )
-                # B4 prelabel import_sync trigger (queued on commit; never fails the sync).
-                prelabel_tasks_created(self.project, tasks_for_webhook)
                 tasks_for_webhook = []
 
         def flush_bulk():
@@ -869,8 +869,6 @@ class ImportStorage(Storage):
             emit_webhooks_for_instance(
                 self.project.organization, self.project, WebhookAction.TASKS_CREATED, tasks_for_webhook
             )
-            # B4 prelabel import_sync trigger (queued on commit; never fails the sync).
-            prelabel_tasks_created(self.project, tasks_for_webhook)
 
         def report_progress():
             self.info_update_progress(last_sync_count=tasks_created, tasks_existed=tasks_existed)
@@ -899,6 +897,15 @@ class ImportStorage(Storage):
         else:
             # sync is finished, set completed status for storage info
             self.info_set_completed(last_sync_count=tasks_created, tasks_existed=tasks_existed)
+
+    def _sync_project_write(self):
+        return worker_project_write(
+            getattr(self, '_sync_actor_id', None),
+            getattr(self, '_sync_organization_id', None),
+            self.project_id,
+            'storages.manage',
+            'tasks.create',
+        )
 
     def scan_and_create_links(self):
         """This is proto method - you can override it, or just replace ImportStorageLink by your own model"""
@@ -967,6 +974,12 @@ def _require_storage_sync_access(storage, action, kwargs):
 def import_sync_background(storage_class, storage_id, timeout=settings.RQ_LONG_JOB_TIMEOUT, **kwargs):
     storage = storage_class.objects.get(id=storage_id)
     _require_storage_sync_access(storage, 'tasks.create', kwargs)
+    if kwargs.get('actor_id') is not None and enforced():
+        from users.models import User
+
+        storage._sync_actor_id = kwargs['actor_id']
+        storage._sync_organization_id = kwargs.get('actor_organization_id')
+        storage._sync_user = User.objects.get(pk=kwargs['actor_id'])
     try:
         storage.scan_and_create_links()
     except UnsupportedFileFormatError:

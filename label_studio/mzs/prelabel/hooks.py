@@ -1,17 +1,19 @@
 """Native entry-point hooks (architecture §6.2): import_sync and on_open triggers.
 
-The hooks are deliberately tiny and never raise into the host request: a failed prelabel
-submission must not fail an import or a task GET.
+The on-open hook is best effort. Import intents commit atomically with their tasks,
+and consumers can recover them if the post-commit wake fails.
 """
 
 import logging
 
+import django_rq
 from django.db import transaction
 from mzs.access.legacy import capable, enforced
 from mzs.access.policy import effective_member
+from mzs.jobs.service import item_limit
 from mzs.project_ops.models import PrelabelPolicy
 
-from .service import accept_single, record_import_event, schedule_import_sync
+from .service import accept_single, drain_import_events, record_import_event
 
 logger = logging.getLogger(__name__)
 
@@ -25,36 +27,28 @@ def managed(project):
 
 
 def tasks_created(project, task_ids, *, user=None):
-    """import_sync: queue prelabeling for tasks whose creation just committed.
-
-    Call where native import, reimport and storage sync emit ``TASKS_CREATED``. The intent is first
-    written to the durable ``import_sync`` event table inside the caller's transaction, so it commits
-    with the tasks; the submission itself is deferred to commit, and whatever the fast path misses
-    (a crashed worker, a batch job already active in the project) is recovered by
-    ``mzs_dispatch_import_sync``.
-    """
-    ids = [task_id for task_id in (task_ids or ()) if task_id]
+    """Persist bounded import intents inside the transaction that creates the tasks."""
+    ids = sorted({task_id for task_id in (task_ids or ()) if task_id})
     if not ids or not enforced():
-        return None
-    try:
-        event = record_import_event(project, ids, user=user)
-    except Exception:  # noqa: BLE001 - never break the import that created the tasks
-        logger.exception('mzs prelabel: import_sync event not recorded for project %s', project.pk)
-        return None
-    if event is None:
-        return None
+        return
+    if not transaction.get_connection().in_atomic_block:
+        raise RuntimeError('Import intents must be recorded in the task creation transaction')
 
-    def schedule():
-        try:
-            return schedule_import_sync(project.pk, ids, user=user, event_id=event.pk)
-        except Exception:  # noqa: BLE001 - never break the import that created the tasks
-            logger.exception('mzs prelabel: import_sync hook failed for project %s', project.pk)
-            return None
+    limit = item_limit()
+    if limit < 1:
+        raise ValueError('MZS_JOB_MAX_ITEMS must be positive')
+    recorded = False
+    for start in range(0, len(ids), limit):
+        if record_import_event(project, ids[start : start + limit], user=user) is not None:
+            recorded = True
+    if recorded:
+        transaction.on_commit(lambda: wake_import_consumer(project.pk), robust=True)
 
-    if transaction.get_connection().in_atomic_block:
-        transaction.on_commit(schedule)
-        return None
-    return schedule()
+
+def wake_import_consumer(project_id):
+    """Wake the asynchronous consumer. The recovery poller also drains pending rows."""
+    queue = django_rq.get_queue('low', is_async=True, commit_mode='auto')
+    queue.enqueue(drain_import_events, project_id=project_id, result_ttl=0)
 
 
 def task_opened(request, project, task):

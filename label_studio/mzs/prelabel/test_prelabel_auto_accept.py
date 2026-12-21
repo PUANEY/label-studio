@@ -13,6 +13,8 @@ from mzs.access.models import MemberAccess, Role
 from mzs.access.services import seed_organization
 from mzs.jobs.models import Job
 from mzs.jobs.worker import execute
+from mzs.model_registry.models import ProjectModelBinding
+from mzs.model_registry.services import config_digest
 from mzs.prelabel import handler
 from mzs.prelabel.models import PrelabelOutput
 
@@ -132,6 +134,42 @@ def test_auto_accept_needs_policy_score_and_an_untouched_task(actor, inference):
     listed = response.json()['annotations']
     assert [item['id'] for item in listed] == [annotation.id]
     assert listed[0]['completed_by']['id'] == service.pk, 'the native API attributes it to the machine identity'
+
+
+@pytest.mark.parametrize('defect', ['missing_score', 'low_score', 'filtered_score', 'required_control', 'truncated'])
+def test_incomplete_or_low_confidence_output_is_prediction_only(actor, inference, monkeypatch, defect):
+    org, user, _, client, _ = actor
+    project = accepting(org, user)
+    if defect == 'required_control':
+        project.label_config = project.label_config.replace(
+            '</View>', '<TextArea name="notes" toName="image" required="true"/></View>'
+        )
+        project.save(update_fields=['label_config'])
+        ProjectModelBinding.objects.filter(project=project).update(config_digest=config_digest(project.label_config))
+    task = image_task(project, user)
+    predict = handler.predict
+
+    def defective_prediction(*args, **kwargs):
+        payload = predict(*args, **kwargs)
+        item = payload['items'][0]
+        if defect == 'truncated':
+            item['warnings'] = ['RESULTS_TRUNCATED']
+        elif defect != 'required_control':
+            extra = region(score=0.1 if defect == 'filtered_score' else 0.6)
+            extra['id'] = 'additional'
+            if defect == 'missing_score':
+                extra.pop('score')
+            item['result'].append(extra)
+        return payload
+
+    monkeypatch.setattr(handler, 'predict', defective_prediction)
+    job = Job.objects.get(pk=submit(client, project, {'scope': 'all', 'policy_version': 1}).json()['id'])
+    job = run(job)
+    assert job.state == 'succeeded', job.error_code
+    prediction = Prediction.objects.get(task=task)
+    assert len(prediction.result) == (2 if defect in ('missing_score', 'low_score') else 1)
+    assert not Annotation.objects.filter(task=task).exists()
+    assert inference.calls[0]['options']['min_score'] == 0.0
 
 
 def test_auto_accept_requires_the_actor_to_hold_the_explicit_capability(actor, inference):
