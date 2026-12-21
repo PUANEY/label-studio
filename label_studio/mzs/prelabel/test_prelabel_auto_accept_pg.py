@@ -30,7 +30,8 @@ from mzs.jobs.worker import claim, execute
 from mzs.model_registry.models import Health, ModelEndpoint, ProjectModelBinding
 from mzs.prelabel import handler
 from mzs.prelabel.models import PrelabelAnnotationAuthor, PrelabelOutput
-from mzs.prelabel.test_prelabel import actor, bound_project, image_task, inference, region, submit  # noqa: F401
+from mzs.prelabel.test_prelabel import actor, bound_project, inference, region, submit  # noqa: F401
+from mzs.prelabel.test_prelabel_auto_accept import image_task  # noqa: F401
 from mzs.project_ops.models import PrelabelPolicy, ProjectProfile
 from organizations.models import Organization
 from projects.models import Project
@@ -215,7 +216,7 @@ ENTER = {
 
 
 @pytest.mark.parametrize('action', ['lock', 'draft', 'submit'])
-def test_human_write_in_flight_makes_the_worker_wait_and_yield(actor, inference, monkeypatch, action):
+def test_human_write_in_flight_makes_the_worker_wait_and_yield(actor, inference, monkeypatch, image_task, action):
     org, user, _, client, _ = actor
     project = accepting(org, user)
     task = image_task(project, user)
@@ -252,7 +253,7 @@ def test_human_write_in_flight_makes_the_worker_wait_and_yield(actor, inference,
         assert AnnotationDraft.objects.filter(task=task, user=user).exists()
 
 
-def test_default_scope_skips_a_task_a_human_labelled_while_the_job_waited(actor, inference):
+def test_default_scope_skips_a_task_a_human_labelled_while_the_job_waited(actor, inference, image_task):
     org, user, _, client, _ = actor
     project = accepting(org, user)
     task = image_task(project, user)
@@ -267,7 +268,7 @@ def test_default_scope_skips_a_task_a_human_labelled_while_the_job_waited(actor,
 
 
 @pytest.mark.parametrize('action', ['lock', 'draft', 'submit'])
-def test_human_write_during_the_publication_waits_and_then_succeeds(actor, inference, monkeypatch, action):
+def test_human_write_during_the_publication_waits_and_then_succeeds(actor, inference, monkeypatch, image_task, action):
     org, user, _, client, _ = actor
     project = accepting(org, user)
     task = image_task(project, user)
@@ -315,7 +316,7 @@ def take_latch(org, project, paused=None):
     return begin
 
 
-def test_maintenance_latch_taken_first_stops_the_publication(actor, inference):
+def test_maintenance_latch_taken_first_stops_the_publication(actor, inference, image_task):
     org, user, _, client, _ = actor
     project = accepting(org, user)
     task = image_task(project, user)
@@ -337,7 +338,7 @@ def test_maintenance_latch_taken_first_stops_the_publication(actor, inference):
     assert ProjectProfile.objects.get(project=project).maintenance_state == 'queued'
 
 
-def test_maintenance_latch_after_a_publication_keeps_it_and_converges(actor, inference, monkeypatch):
+def test_maintenance_latch_after_a_publication_keeps_it_and_converges(actor, inference, monkeypatch, image_task):
     org, user, _, client, _ = actor
     project = accepting(org, user)
     first = image_task(project, user, name='first.png')
@@ -379,7 +380,7 @@ def cancel(client, job):
     )
 
 
-def test_cancel_before_the_publication_discards_the_inferred_result(actor, inference, monkeypatch):
+def test_cancel_before_the_publication_discards_the_inferred_result(actor, inference, monkeypatch, image_task):
     org, user, _, client, _ = actor
     project = accepting(org, user)
     task = image_task(project, user)
@@ -421,7 +422,7 @@ def test_cancel_before_the_publication_discards_the_inferred_result(actor, infer
         ('template', 'INCOMPATIBLE_CONFIG'),
     ],
 )
-def test_in_flight_configuration_change_discards_prediction(actor, inference, monkeypatch, change, error_code):
+def test_in_flight_configuration_change_discards_prediction(actor, inference, monkeypatch, image_task, change, error_code):
     org, user, _, client, _ = actor
     project = accepting(org, user)
     task = image_task(project, user)
@@ -458,7 +459,7 @@ def test_in_flight_configuration_change_discards_prediction(actor, inference, mo
     assert not PrelabelOutput.objects.filter(task=task).exists()
 
 
-def test_cancel_queued_behind_a_publication_waits_and_sees_the_moved_version(actor, inference, monkeypatch):
+def test_cancel_queued_behind_a_publication_waits_and_sees_the_moved_version(actor, inference, monkeypatch, image_task):
     org, user, _, client, _ = actor
     project = accepting(org, user)
     task = image_task(project, user)
@@ -483,7 +484,7 @@ def test_cancel_queued_behind_a_publication_waits_and_sees_the_moved_version(act
     assert Annotation.objects.filter(task=task).count() == 1, 'the publication that won is kept'
 
 
-def test_cancel_between_publications_keeps_the_published_item_and_converges(actor, inference, monkeypatch):
+def test_cancel_between_publications_keeps_the_published_item_and_converges(actor, inference, monkeypatch, image_task):
     org, user, _, client, _ = actor
     project = accepting(org, user)
     first = image_task(project, user, name='first.png')
@@ -520,7 +521,7 @@ def test_cancel_between_publications_keeps_the_published_item_and_converges(acto
     assert job.items.get(task_id=second.pk).terminal_reason == 'CANCELED_BY_REQUEST'
 
 
-def test_duplicate_delivery_of_one_item_accepts_once(actor, inference):
+def test_duplicate_delivery_of_one_item_accepts_once(actor, inference, image_task):
     org, user, _, client, _ = actor
     project = accepting(org, user)
     task = image_task(project, user)

@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import stat
+from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
 
 from django.conf import settings
@@ -26,6 +27,22 @@ UPLOAD_PREFIX = '/data/upload/'
 LOCAL_FILES_PREFIX = '/data/local-files/'
 DEFAULT_MAX_IMAGE_BYTES = 2 * 1024 * 1024  # matches the I1 reference service bound
 MAGIC = ((b'\x89PNG\r\n\x1a\n', 'image/png'), (b'\xff\xd8\xff', 'image/jpeg'))
+
+
+@dataclass(frozen=True)
+class ResolvedImage:
+    payload: dict
+    # A trusted resolver may provide this only when the task reference itself is pinned
+    # to the exact version read and will keep resolving to those bytes for the editor.
+    # A hash from reading a mutable path, a URL or a storage object's latest version is insufficient.
+    immutable_version: str | None = None
+
+
+@dataclass(frozen=True)
+class ItemInputs:
+    payload: dict
+    # None when even one target lacks a pinned version.
+    immutable_versions: dict[str, str] | None
 
 
 class InputError(Exception):
@@ -87,8 +104,8 @@ def _read_path(path, root):
     return _encode(raw)
 
 
-def inline_image(project, reference):
-    """Return the I1 ``inputs[to_name]`` object for a task media reference, or raise :class:`InputError`."""
+def _resolve_image(project, reference):
+    """Read a project-owned reference. Both currently supported backends resolve mutable paths."""
     if not isinstance(reference, str) or not reference.strip():
         raise InputError('INVALID_INPUT')
     try:
@@ -105,7 +122,7 @@ def inline_image(project, reference):
         resolved = project_local_files_resolver(project)(relative) if relative else None
         if resolved is None:
             raise InputError('UNSUPPORTED_INPUT')
-        return _read_path(resolved, settings.LOCAL_FILES_DOCUMENT_ROOT)
+        return ResolvedImage(_read_path(resolved, settings.LOCAL_FILES_DOCUMENT_ROOT))
     if path.startswith(UPLOAD_PREFIX):
         from data_import.models import FileUpload
 
@@ -117,16 +134,24 @@ def inline_image(project, reference):
             local = upload.file.storage.path(upload.file.name)
         except (NotImplementedError, ValueError):
             raise InputError('UNSUPPORTED_INPUT') from None
-        return _read_path(local, settings.MEDIA_ROOT)
+        return ResolvedImage(_read_path(local, settings.MEDIA_ROOT))
     raise InputError('UNSUPPORTED_INPUT')
 
 
+def inline_image(project, reference):
+    """Return the I1 payload for one media reference."""
+    return _resolve_image(project, reference).payload
+
+
 def item_inputs(task, controls, *, project):
-    """Map the object tags of ``controls`` to inline inputs for one task."""
+    """Collect the wire payload and any proven pinned versions from the same reads."""
     data = task.data if isinstance(task.data, dict) else {}
-    inputs = {}
+    inputs, versions = {}, {}
     for control in controls:
         if control.to_name in inputs:
             continue
-        inputs[control.to_name] = inline_image(project, data.get(control.data_key))
-    return inputs
+        image = _resolve_image(project, data.get(control.data_key))
+        inputs[control.to_name] = image.payload
+        if image.immutable_version:
+            versions[control.to_name] = image.immutable_version
+    return ItemInputs(inputs, versions if versions and versions.keys() == inputs.keys() else None)

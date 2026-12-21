@@ -19,7 +19,7 @@ from mzs.jobs.models import Job
 from mzs.jobs.worker import execute
 from mzs.model_registry.models import ProjectModelBinding
 from mzs.model_registry.services import capabilities_digest, config_digest
-from mzs.prelabel import handler
+from mzs.prelabel import handler, media
 from mzs.prelabel.media import input_revision
 from mzs.prelabel.models import PrelabelAnnotationAuthor, PrelabelOutput
 
@@ -30,12 +30,12 @@ from mzs.prelabel.test_prelabel import (  # noqa: F401
     PNG,
     actor,
     bound_project,
-    image_task,
     inference,
     region,
     run,
     submit,
 )
+from mzs.prelabel.test_prelabel import image_task as uploaded_image_task
 from mzs.project_ops.models import PrelabelPolicy, ProjectProfile
 from organizations.models import Organization, OrganizationMember
 from rest_framework.authtoken.models import Token
@@ -43,6 +43,33 @@ from rest_framework.test import APIClient
 from tasks.models import Annotation, AnnotationDraft, Prediction, Task, TaskLock
 
 pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture
+def image_task(monkeypatch):
+    """Test-only store whose allocated references can never be overwritten."""
+    versions = {}
+    resolve = media._resolve_image
+
+    def resolve_version(project, reference):
+        if not isinstance(reference, str) or not reference.startswith('/test/immutable/'):
+            return resolve(project, reference)
+        try:
+            version, raw = versions[project.pk, reference]
+        except KeyError as exc:
+            raise media.InputError('UNSUPPORTED_INPUT') from exc
+        return media.ResolvedImage(media._encode(raw), immutable_version=version)
+
+    def create(project, user, *, name='a.png', raw=PNG):
+        generation = len(versions) + 1
+        reference = f'/test/immutable/{project.pk}/{generation}/{name}'
+        key = (project.pk, reference)
+        assert key not in versions
+        versions[key] = (f'test-generation-{generation}', raw)
+        return Task.objects.create(project=project, data={'image': reference})
+
+    monkeypatch.setattr(media, '_resolve_image', resolve_version)
+    return create
 
 
 def accepting(org, user, **policy):
@@ -73,7 +100,7 @@ def retry(client, job, key):
     assert response.status_code == 202, response.content
 
 
-def test_auto_accept_needs_policy_score_and_an_untouched_task(actor, inference):
+def test_auto_accept_needs_policy_score_and_an_untouched_task(actor, inference, image_task):
     org, user, member, client, _ = actor
     project = accepting(org, user)
     high = image_task(project, user, name='high.png')
@@ -130,6 +157,7 @@ def test_auto_accept_needs_policy_score_and_an_untouched_task(actor, inference):
         'mapping_version': outputs[high.pk].mapping_version,
         'config_digest': outputs[high.pk].config_digest,
         'input_revision': outputs[high.pk].input_revision,
+        'input_versions': {'image': 'test-generation-1'},
         'accept_threshold': 0.8,
     }
 
@@ -146,7 +174,7 @@ def test_auto_accept_needs_policy_score_and_an_untouched_task(actor, inference):
 
 
 @pytest.mark.parametrize('defect', ['missing_score', 'low_score', 'filtered_score', 'required_control', 'truncated'])
-def test_incomplete_or_low_confidence_output_is_prediction_only(actor, inference, monkeypatch, defect):
+def test_incomplete_or_low_confidence_output_is_prediction_only(actor, inference, monkeypatch, image_task, defect):
     org, user, _, client, _ = actor
     project = accepting(org, user)
     if defect == 'required_control':
@@ -193,7 +221,7 @@ def test_incomplete_or_low_confidence_output_is_prediction_only(actor, inference
     ids=['missing-second', 'complete', 'second-hidden', 'second-visible', 'unsupported'],
 )
 def test_required_choices_are_checked_per_applicable_region(
-    actor, inference, monkeypatch, attrs, second_choice, accepted
+    actor, inference, monkeypatch, image_task, attrs, second_choice, accepted
 ):
     org, user, _, client, _ = actor
     project = accepting(org, user)
@@ -235,19 +263,14 @@ def test_required_choices_are_checked_per_applicable_region(
     assert Annotation.objects.filter(task=task).exists() == accepted
 
 
-@pytest.mark.parametrize('storage', ['upload', 'local-files'])
-@pytest.mark.parametrize('change', ['replaced', 'same-bytes', 'unreadable'])
-def test_auto_accept_rechecks_the_bytes_sent_to_inference(
-    actor, inference, monkeypatch, settings, tmp_path, change, storage
-):
-    org, user, _, client, _ = actor
-    project = accepting(org, user)
-    if storage == 'upload':
-        task = image_task(project, user)
-        media_path = Path(settings.MEDIA_ROOT) / urlsplit(task.data['image']).path.removeprefix('/data/')
-    else:
-        from io_storages.localfiles.models import LocalFilesImportStorage
+@pytest.fixture(params=['upload', 'local-files'])
+def mutable_image(actor, settings, tmp_path, request):
+    from io_storages.localfiles.models import LocalFilesImportStorage
 
+    def create(project, user):
+        if request.param == 'upload':
+            task = uploaded_image_task(project, user)
+            return task, Path(settings.MEDIA_ROOT) / urlsplit(task.data['image']).path.removeprefix('/data/')
         root = tmp_path / 'local-files'
         root.mkdir()
         settings.LOCAL_FILES_SERVING_ENABLED = True
@@ -255,7 +278,16 @@ def test_auto_accept_rechecks_the_bytes_sent_to_inference(
         LocalFilesImportStorage.objects.create(project=project, path=str(root))
         media_path = root / 'local.png'
         media_path.write_bytes(PNG)
-        task = Task.objects.create(project=project, data={'image': '/data/local-files/?d=local.png'})
+        return Task.objects.create(project=project, data={'image': '/data/local-files/?d=local.png'}), media_path
+
+    return create
+
+
+@pytest.mark.parametrize('change', ['replaced', 'same-bytes', 'unreadable'])
+def test_auto_accept_rechecks_the_bytes_sent_to_inference(actor, inference, monkeypatch, mutable_image, change):
+    org, user, _, client, _ = actor
+    project = accepting(org, user)
+    task, media_path = mutable_image(project, user)
     original_data = task.data.copy()
     infer = handler._infer
 
@@ -285,11 +317,67 @@ def test_auto_accept_rechecks_the_bytes_sent_to_inference(
         assert job.state == 'succeeded', job.error_code
         output = PrelabelOutput.objects.get(task=task)
         assert output.input_revision == input_revision(task, inference.calls[0]['items'][0]['inputs'])
-    assert Annotation.objects.filter(task=task).exists() == (change == 'same-bytes')
+    assert not Annotation.objects.filter(task=task).exists()
+
+
+def test_mutable_media_replaced_after_recheck_never_becomes_annotation(actor, inference, monkeypatch, mutable_image):
+    org, user, _, client, _ = actor
+    project = accepting(org, user)
+    task, media_path = mutable_image(project, user)
+    original_data = task.data.copy()
+    store = handler._store
+    replacements = []
+
+    def replace_at_store(*args, **kwargs):
+        assert media_path.read_bytes() == PNG
+        replacement = media_path.with_suffix('.new')
+        replacement.write_bytes(PNG + b'updated')
+        replacement.replace(media_path)
+        replacements.append(media_path.read_bytes())
+        return store(*args, **kwargs)
+
+    monkeypatch.setattr(handler, '_store', replace_at_store)
+    job = run(Job.objects.get(pk=submit(client, project).json()['id']))
+    assert job.state == 'succeeded', job.error_code
+    assert replacements == [PNG + b'updated']
+    assert base64.b64decode(inference.calls[0]['items'][0]['inputs']['image']['data_base64']) == PNG
+    task.refresh_from_db()
+    assert task.data == original_data
+    assert PrelabelOutput.objects.get(task=task).annotation_id is None
+    assert not Annotation.objects.filter(task=task).exists()
+
+
+@pytest.mark.parametrize('phase', ['inference', 'publication', 'version-changed'])
+def test_auto_accept_requires_the_same_pinned_version_at_both_reads(actor, inference, monkeypatch, image_task, phase):
+    org, user, _, client, _ = actor
+    project = accepting(org, user)
+    task = image_task(project, user)
+    resolve = media._resolve_image
+    seen = []
+
+    def resolve_media(project, reference):
+        image = resolve(project, reference)
+        seen.append(image.payload)
+        if (phase == 'inference' and len(seen) == 1) or (phase == 'publication' and len(seen) == 2):
+            return media.ResolvedImage(image.payload)
+        if phase == 'version-changed' and len(seen) == 2:
+            return media.ResolvedImage(image.payload, immutable_version='other-generation')
+        return image
+
+    monkeypatch.setattr(media, '_resolve_image', resolve_media)
+    job = run(Job.objects.get(pk=submit(client, project).json()['id']))
+    assert len(seen) == 2 and seen[0] == seen[1]
+    assert not Annotation.objects.filter(task=task).exists()
+    if phase == 'version-changed':
+        assert job.items.get(task_id=task.pk).terminal_reason == 'INPUT_CHANGED'
+        assert not Prediction.objects.filter(task=task).exists()
+    else:
+        assert job.state == 'succeeded', job.error_code
+        assert PrelabelOutput.objects.get(task=task).annotation_id is None
 
 
 @pytest.mark.parametrize('legacy_active', [True, False])
-def test_auto_accept_does_not_claim_an_unverified_legacy_account(actor, inference, legacy_active):
+def test_auto_accept_does_not_claim_an_unverified_legacy_account(actor, inference, image_task, legacy_active):
     org, user, _, client, _ = actor
     legacy = get_user_model().objects.create_user(email=f'ai-prelabel+{org.pk}@mzs.invalid', is_active=legacy_active)
     project = accepting(org, user)
@@ -306,7 +394,7 @@ def test_auto_accept_does_not_claim_an_unverified_legacy_account(actor, inferenc
 
 
 @pytest.mark.parametrize('defect', ['member', 'token', 'wrong-organization'])
-def test_auto_accept_rechecks_the_bound_author(actor, inference, defect):
+def test_auto_accept_rechecks_the_bound_author(actor, inference, image_task, defect):
     org, user, _, client, _ = actor
     service = handler.service_identity(org.pk)
     if defect == 'member':
@@ -325,7 +413,7 @@ def test_auto_accept_rechecks_the_bound_author(actor, inference, defect):
     assert PrelabelAnnotationAuthor.objects.get(organization=org).user_id == service.pk
 
 
-def test_auto_accept_requires_the_actor_to_hold_the_explicit_capability(actor, inference):
+def test_auto_accept_requires_the_actor_to_hold_the_explicit_capability(actor, inference, image_task):
     org, user, _, client, access = actor
     project = accepting(org, user)
     task = image_task(project, user)
@@ -367,7 +455,7 @@ def test_auto_accept_requires_the_actor_to_hold_the_explicit_capability(actor, i
     )
 
 
-def test_on_open_never_accepts_and_humans_keep_working_after_an_acceptance(actor, inference):
+def test_on_open_never_accepts_and_humans_keep_working_after_an_acceptance(actor, inference, image_task):
     org, user, _, client, _ = actor
     project = accepting(org, user, trigger='on_open')
     opened = image_task(project, user, name='opened.png')
@@ -416,7 +504,7 @@ def test_on_open_never_accepts_and_humans_keep_working_after_an_acceptance(actor
     }
 
 
-def test_redelivery_and_overwrite_never_duplicate_or_rewrite_annotations(actor, inference):
+def test_redelivery_and_overwrite_never_duplicate_or_rewrite_annotations(actor, inference, image_task):
     org, user, _, client, _ = actor
     project = accepting(org, user)
     task = image_task(project, user)
@@ -459,7 +547,7 @@ def test_redelivery_and_overwrite_never_duplicate_or_rewrite_annotations(actor, 
     assert annotation.parent_prediction_id is None and annotation.prediction['mzs']['source'] == 'auto_accept'
 
 
-def test_latch_or_cancel_after_inference_publishes_nothing(actor, inference, monkeypatch):
+def test_latch_or_cancel_after_inference_publishes_nothing(actor, inference, monkeypatch, image_task):
     org, user, _, client, _ = actor
     project = accepting(org, user)
     task = image_task(project, user)

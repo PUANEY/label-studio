@@ -182,7 +182,8 @@ def accept_single(member, project, task, *, reason, key=None):
         if current is not None:
             _, controls = controls_for(bound, project)
             try:
-                revision = input_revision(task, item_inputs(task, controls, project=project))
+                current_inputs = item_inputs(task, controls, project=project)
+                revision = input_revision(task, current_inputs.payload)
             except InputError:
                 pass
             else:

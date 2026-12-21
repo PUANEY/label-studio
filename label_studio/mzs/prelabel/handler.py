@@ -14,7 +14,8 @@ of these hold:
   job: its actor is the annotator the editor has just opened the task for;
 * the job actor *currently* holds the explicit ``prelabel.auto_accept`` capability;
 * the validated outcome carries a score at or above ``accept_threshold`` and fills every control
-  the bound model is mapped to, with current media matching the inputs sent to inference;
+  the bound model is mapped to, with every task reference pinned to the same immutable version
+  that was used for inference; matching bytes from a mutable path only qualify for prediction;
 * a verified organization-specific machine author is available, and no human has touched the task:
   no annotation at all (a skip is a human decision too), no unexpired ``TaskLock`` and no draft.
 
@@ -51,7 +52,7 @@ from tasks.functions import bulk_create_annotations_with_side_effects
 from tasks.models import Annotation, AnnotationDraft, Prediction, Task, TaskLock
 
 from .client import UpstreamError, mapping_version, predict
-from .media import InputError, input_revision, item_inputs, task_input_revision
+from .media import InputError, ItemInputs, input_revision, item_inputs, task_input_revision
 from .models import PrelabelAnnotationAuthor, PrelabelOutput
 from .selection import skip_reason
 from .service import controls_for
@@ -78,9 +79,9 @@ class _Stop(Exception):
 def auto_accept_supported():
     """The reviewed write path exists and its PostgreSQL interleaving regression guards it.
 
-    Support is not enablement: acceptance stays off until an administrator turns it on for a
-    project (``PrelabelPolicy.auto_accept`` defaults to ``False``) *and* the job actor holds the
-    explicit ``prelabel.auto_accept`` capability; see :func:`acceptance` for every gate.
+    Support is not enablement: the project policy defaults to off, and acceptance additionally
+    requires an authorized actor and immutable media. The current media backends supply no
+    pinned versions. See :func:`acceptance` and :func:`_publish` for the publication gates.
     """
     return True
 
@@ -115,7 +116,7 @@ class Run:
 @dataclass(frozen=True)
 class Pending:
     item: object
-    inputs: dict
+    inputs: ItemInputs
     revision: str
     task_revision: str
 
@@ -274,7 +275,7 @@ def _validate_publication(run):
     return replace(run, project=project, policy=policy, bound=bound, schema=schema, controls=controls)
 
 
-def _accept(run, task, item, outcome, prediction, revision, author):
+def _accept(run, task, pending, outcome, prediction, author):
     """Create the formal annotation through the native bulk path, authored by the service identity.
 
     The provenance snapshot lives on the annotation itself (``Annotation.prediction`` is the native
@@ -282,6 +283,7 @@ def _accept(run, task, item, outcome, prediction, revision, author):
     ``parent_prediction``, cannot erase that the result came from a machine.
     """
     bound = run.bound
+    item = pending.item
     annotation = Annotation(
         result=list(outcome.result),
         result_count=len(outcome.result),
@@ -302,7 +304,8 @@ def _accept(run, task, item, outcome, prediction, revision, author):
                 'model_version': bound.model_version,
                 'mapping_version': mapping_version(bound.label_map),
                 'config_digest': bound.config_digest,
-                'input_revision': revision,
+                'input_revision': pending.revision,
+                'input_versions': pending.inputs.immutable_versions,
                 'accept_threshold': run.policy.accept_threshold,
             },
         },
@@ -319,7 +322,7 @@ def _accept(run, task, item, outcome, prediction, revision, author):
     return created[0]
 
 
-def _store(run, task, item, outcome, revision, author):
+def _store(run, task, pending, outcome, author):
     """Move the model's current prediction pointer and, with a verified author, accept it."""
     bound = run.bound
     previous = (
@@ -334,15 +337,15 @@ def _store(run, task, item, outcome, revision, author):
         score=outcome.score,
         model_version=bound.model_version,
     )
-    annotation = _accept(run, task, item, outcome, prediction, revision, author) if author is not None else None
+    annotation = _accept(run, task, pending, outcome, prediction, author) if author is not None else None
     fields = {
         'binding_version': bound.binding_version,
         'model_version': bound.model_version,
         'config_digest': bound.config_digest,
-        'input_revision': revision,
+        'input_revision': pending.revision,
         'mapping_version': mapping_version(bound.label_map),
         'score': outcome.score,
-        'job_item': item,
+        'job_item': pending.item,
         'annotation': annotation,
     }
     if previous is None:
@@ -388,30 +391,39 @@ def _publish(lease, run, task_id, outcome, *, pending=None):
                 model_endpoint_id=run.bound.model_id,
             )
         )
-        verified = False
+        media_gate = 'INPUT_UNVERIFIED'
         if reason is None:
             if task_input_revision(task) != pending.task_revision:
                 reason = 'INPUT_CHANGED'
             else:
                 try:
                     current_inputs = item_inputs(task, run.controls, project=run.project)
-                    verified = input_revision(task, current_inputs) == pending.revision
                 except InputError:
-                    # Still useful as a prediction, but we cannot establish annotation provenance.
+                    # The inferred result may still be retained as a prediction.
                     pass
                 else:
-                    if not verified:
+                    original_versions = pending.inputs.immutable_versions
+                    current_versions = current_inputs.immutable_versions
+                    if input_revision(task, current_inputs.payload) != pending.revision or (
+                        original_versions is not None
+                        and current_versions is not None
+                        and current_versions != original_versions
+                    ):
                         reason = 'INPUT_CHANGED'
+                    elif original_versions is None or current_versions is None:
+                        media_gate = 'INPUT_NOT_IMMUTABLE'
+                    else:
+                        media_gate = ''
         if reason is not None:
             if not publish(lease, item_id=task_id, outcome=ItemState.SKIPPED, reason=reason):
                 raise _LostFence
             return
         # Every acceptance gate, including the human ones, is evaluated with the task row locked.
-        decision = acceptance(run, outcome, task_id) if verified else Decision(False, 'INPUT_UNVERIFIED')
+        decision = Decision(False, media_gate) if media_gate else acceptance(run, outcome, task_id)
         author = service_identity(run.org_id) if decision.accept else None
         if decision.accept and author is None:
             decision = Decision(False, 'MACHINE_AUTHOR_UNVERIFIED')
-        _store(run, task, pending.item, outcome, pending.revision, author)
+        _store(run, task, pending, outcome, author)
         if decision.accept:
             logger.info('mzs prelabel: task %s auto-accepted by job %s', task_id, lease.job_id)
         else:
@@ -439,7 +451,7 @@ def _prepare(lease, run, items):
         except InputError as exc:
             _publish(lease, run, item.task_id, Outcome(FAILED, exc.code))
             continue
-        ready.append(Pending(item, inputs, input_revision(task, inputs), task_input_revision(task)))
+        ready.append(Pending(item, inputs, input_revision(task, inputs.payload), task_input_revision(task)))
     return ready
 
 
@@ -453,7 +465,7 @@ def _infer(lease, run, batch):
         schema=run.schema,
         controls=run.controls,
         items=[
-            {'task_id': pending.item.task_id, 'inputs': pending.inputs, 'input_revision': pending.revision}
+            {'task_id': pending.item.task_id, 'inputs': pending.inputs.payload, 'input_revision': pending.revision}
             for pending in batch
         ],
         # Automatic acceptance needs to see every region before local display filtering.
