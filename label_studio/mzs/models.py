@@ -7,5 +7,6 @@ from .access.models import (  # noqa: F401
     Preferences,
     Role,
 )
+from .delivery.models import Delivery, DeliveryFile  # noqa: F401
 from .jobs.models import IdempotencyRecord, Job, JobAudit, JobDismissal, JobItem, JobOutbox  # noqa: F401
 from .project_ops.models import PrelabelPolicy, ProjectProfile, PurgeConfirmation  # noqa: F401

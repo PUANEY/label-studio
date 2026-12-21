@@ -87,9 +87,10 @@ def test_registry_entries_resolve_to_expected_handlers():
 
 def _representative_path(route):
     path = re.sub(r'\(\?P<format>.*?\)', 'json', route)
-    if '/jobs/' in route:
+    if '/jobs/' in route or '/deliveries/' in route:
         path = re.sub(r'\(\?P<pk>.*?\)', '00000000-0000-0000-0000-000000000001', path)
     path = re.sub(r'\(\?P<pk>.*?\)', '123', path)
+    path = re.sub(r'\(\?P<kind>.*?\)', 'package', path)
     path = re.sub(r'\(\?P<path>.*?\)', 'example.txt', path)
     path = re.sub(r'<int:\w+>', '123', path)
     path = re.sub(r'<(?:\w+:)?\w+>', 'example', path)

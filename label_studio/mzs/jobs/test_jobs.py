@@ -143,7 +143,7 @@ def test_delivery_creator_execution_is_independent_of_control(actor):
     role = Role.objects.create(
         organization_id=member.organization_id,
         key='delivery-creator',
-        permission_codes=['jobs.view', 'deliveries.view', 'deliveries.create'],
+        permission_codes=['jobs.view', 'projects.view', 'deliveries.view', 'deliveries.create'],
     )
     access.roles.set([role])
     job = submit(member=member, project=project, kind='delivery', title='Delivery', key='creator')
