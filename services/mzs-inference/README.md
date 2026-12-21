@@ -114,10 +114,10 @@ Request (unknown keys are rejected):
 }
 ```
 
-* `model_version` is optional but should be pinned by the platform; a mismatch with the loaded model is `409 MODEL_REVISION_CHANGED` (versions are never swapped silently).
+* `model_version` is optional for compatibility with clients that cannot yet pin a version. When omitted, inference runs the currently loaded revision and the response always echoes that exact `model_version`; the service never hot-swaps models during process lifetime. Production callers should send the version discovered from `/v1/version` and treat `409 MODEL_REVISION_CHANGED` as a refresh/revalidation boundary before retrying. A supplied version that differs from the loaded version is rejected.
 * `label_schema.output_controls[].type` accepts the Label Studio control tag name or the result type (`RectangleLabels` / `rectanglelabels`). Exactly one control must match the model's output control, otherwise `422 INCOMPATIBLE_CONFIG`.
 * `items[].inputs` must contain exactly one entry keyed by the control's `to_name`. Only `kind: "inline_base64"` is supported.
-* `label_map` (optional) maps **model class name or class index** → Label Studio label. Keys must be classes of the model and values must be labels of the matched control (`422` otherwise). A `null` value deliberately drops that model class (results are skipped with an `UNMAPPED_LABEL` warning). Without `label_map`, model class names are used verbatim.
+* `label_map` (optional) maps **model class name or class index** → Label Studio label. Explicit mappings overlay same-name fallback mappings, and the merged mapping is validated for every model class: every non-null target must exist in the matched control's `labels` list (`422 INCOMPATIBLE_CONFIG` otherwise). A `null` value explicitly drops that model class (results are skipped with an `UNMAPPED_LABEL` warning). Omitting the map uses identity mapping only when each model class is also a configured Label Studio label; otherwise reject and require an explicit mapping or null opt-out.
 * `options.min_score` (default `MZS_INFERENCE_DEFAULT_MIN_SCORE` = 0.35) filters results; `options.max_results` caps results per item.
 * `mode: interactive` accepts exactly one item. `context` is accepted but ignored (`CONTEXT_IGNORED` warning) — the synthetic models have no interactive prompt input.
 
@@ -142,7 +142,7 @@ Response `200`:
 
 * Items are returned **in request order with the same `task_id`s**; the batch never contains extra items and an item never contains results for another task.
 * `status` is `ok` (≥ 1 result), `no_result` (nothing passed the threshold / all classes unmapped) or `error` (per-item failure, `error_code` set, `result: []`). Other items in the batch are unaffected.
-* `result[]` uses the Label Studio structure for the control type: `rectanglelabels` (`value.x/y/width/height/rotation` in **percent** of `original_width/height`, EXIF orientation applied), `polygonlabels` (`value.points[{x,y}]` in percent), `choices` (`value.choices[]`). Each result carries `score`; the item `score` is the minimum result score for region models (architecture §6.2) and the top probability for classifiers. Coordinates are rounded to 0.01 % and scores to 4 decimals, so identical inputs give byte-identical results. Result `id`s are deterministic (10 hex chars derived from model, task, control and row index).
+* `result[]` uses the Label Studio structure for the control type: `rectanglelabels` (`value.x/y/width/height/rotation` in **percent** of `original_width/height`, EXIF orientation applied), `polygonlabels` (`value.points` as `[[x_percent, y_percent], ...]` coordinate pairs, matching `PolygonRegion.serialize()`), `choices` (`value.choices[]`). Each result carries `score`; the item `score` is the minimum result score for region models (architecture §6.2) and the top probability for classifiers. Coordinates are rounded to 0.01 % and scores to 4 decimals, so identical inputs give byte-identical results. Result `id`s are deterministic (10 hex chars derived from model, task, control and row index).
 * `timings_ms` are summed over the batch (`preprocess` = decode/resize, `inference` = ONNX Runtime, `postprocess` = geometry/label mapping).
 
 ### Request-level errors

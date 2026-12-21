@@ -189,21 +189,29 @@ class ModelRegistry:
             output_names = [o.name for o in session.get_outputs()]
             if set(spec.outputs) - set(output_names):
                 raise ModelLoadError(f"model {key}: outputs {spec.outputs} not all produced by the graph ({output_names})")
-            self._models[key] = LoadedModel(spec=spec, session=session, providers=tuple(session.get_providers()))
-        self.providers = tuple(providers)
+            active_providers = tuple(session.get_providers())
+            if not active_providers:
+                raise ModelLoadError(f"model {key}: ONNX Runtime session reported no active execution provider")
+            requested_provider = CUDA if self.device == "cuda" else CPU if self.device == "cpu" else None
+            if requested_provider is not None and active_providers[0] != requested_provider:
+                raise ModelLoadError(
+                    f"model {key}: requested {requested_provider} but session activated {active_providers[0]}"
+                )
+            self._models[key] = LoadedModel(spec=spec, session=session, providers=active_providers)
         self._default = self.default_model_key or selected[0]
         if self._default not in self._models:
             raise ModelLoadError(f"default model {self._default!r} is not loaded")
 
     def runtime_info(self) -> dict:
-        device = "cuda" if self.providers and self.providers[0] == CUDA else "cpu"
+        providers = self.default().providers
+        device = "cuda" if providers and providers[0] == CUDA else "cpu"
         return {
             "provider": "onnxruntime",
             "provider_version": ort.__version__,
             "device": device,
             "arch": platform.machine(),
             "os": platform.system().lower(),
-            "providers": list(self.providers),
+            "providers": list(providers),
         }
 
     def _model_summary(self, model: LoadedModel) -> dict:

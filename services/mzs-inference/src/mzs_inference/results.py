@@ -156,7 +156,7 @@ def _polygons(model, outputs, image, task_id, control, label_map, *, min_score, 
             continue
         result = _base(model, task_id, control, index)
         result.update(_geometry_envelope(image))
-        result["value"] = {"points": [{"x": _percent(px), "y": _percent(py)} for px, py in clipped], control.type.lower(): [label]}
+        result["value"] = {"points": [[_percent(px), _percent(py)] for px, py in clipped], control.type.lower(): [label]}
         result["score"] = _round_score(score)
         candidates.append((score, result))
     return candidates

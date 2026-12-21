@@ -148,13 +148,13 @@ def _select_control(schema, model: LoadedModel) -> Control:
     return matching[0]
 
 
-def _validate_label_map(raw, model: LoadedModel, control: Control) -> dict[str, str]:
-    if raw is None:
-        return {name: name for name in model.spec.classes}
-    body = _object(raw, "label_map", set(raw) if isinstance(raw, dict) else set())
+def _validate_label_map(raw, model: LoadedModel, control: Control) -> dict[str, str | None]:
+    # Start with the documented identity fallback, then overlay explicit mappings.
+    # Validate the merged map: an omitted class must not leak a non-schema label.
+    body = _object(raw, "label_map", set(raw) if isinstance(raw, dict) else set()) if raw is not None else {}
     classes = model.spec.classes
     index_of = {str(index): name for index, name in enumerate(classes)}
-    resolved: dict[str, str | None] = {}
+    resolved: dict[str, str | None] = {name: name for name in classes}
     for key, value in body.items():
         class_name = key if key in classes else index_of.get(key)
         if class_name is None:
@@ -164,7 +164,7 @@ def _validate_label_map(raw, model: LoadedModel, control: Control) -> dict[str, 
                 f"label_map key {key!r} is neither a class of model {model.spec.model_key} nor a class index",
                 fields={"label_map": {"unknown_keys": [key], "model_classes": list(classes)}},
             )
-        # value null => deliberately drop this model class (results are skipped with an UNMAPPED_LABEL warning)
+        # null is an explicit opt-out and is reported as UNMAPPED_LABEL per item.
         resolved[class_name] = None if value is None else _text(value, "label_map.value", max_length=MAX_TEXT * 4)
     unknown = sorted({value for value in resolved.values() if value is not None and value not in control.label_set})
     if unknown:
@@ -174,7 +174,7 @@ def _validate_label_map(raw, model: LoadedModel, control: Control) -> dict[str, 
             f"label_map targets labels that are not in {control.type} '{control.from_name}': {', '.join(unknown)}",
             fields={"label_map": {"unknown_labels": unknown, "schema_labels": list(control.labels)}},
         )
-    return {**{name: name for name in classes}, **resolved}
+    return resolved
 
 
 def _validate_input(raw, where: str) -> tuple[str, str, bytes]:

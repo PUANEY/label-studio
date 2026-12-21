@@ -119,8 +119,9 @@ def test_segmentation_blue_image_yields_labelled_polygon(started):
     assert result["type"] == "polygonlabels" and result["original_width"] == 320 and result["original_height"] == 240
     points = result["value"]["points"]
     assert len(points) == 16 and result["value"]["polygonlabels"] == ["水体"]
-    assert all(0.0 <= p["x"] <= 100.0 and 0.0 <= p["y"] <= 100.0 for p in points)
-    assert max(p["x"] for p in points) == 100.0 and min(p["x"] for p in points) == 0.0
+    assert all(isinstance(point, list) and len(point) == 2 for point in points)
+    assert all(0.0 <= x <= 100.0 and 0.0 <= y <= 100.0 for x, y in points)
+    assert max(x for x, _y in points) == 100.0 and min(x for x, _y in points) == 0.0
     assert "CLIPPED_GEOMETRY" not in item["warnings"]
 
 
@@ -229,7 +230,7 @@ def test_request_level_rejections(started):
 
     base = lambda **kw: predict_body("synth-det", [png(RED, (64, 64))], **kw)  # noqa: E731
     expect(predict_body("synth-det", [png(RED)], schema=SCHEMAS["synth-cls"]), 422, "INCOMPATIBLE_CONFIG")
-    expect(predict_body("synth-det", [png(RED)], label_map={"red": "不存在的标签"}), 422, "INCOMPATIBLE_CONFIG", {"label_map": {"unknown_labels": ["不存在的标签"], "schema_labels": ["汽车", "行人", "自行车"]}})
+    expect(predict_body("synth-det", [png(RED)], label_map={"red": "不存在的标签", "green": "行人", "blue": "自行车"}), 422, "INCOMPATIBLE_CONFIG", {"label_map": {"unknown_labels": ["不存在的标签"], "schema_labels": ["汽车", "行人", "自行车"]}})
     expect(predict_body("synth-det", [png(RED)], label_map={"crimson": "汽车"}), 422, "INCOMPATIBLE_CONFIG", {"label_map": {"unknown_keys": ["crimson"], "model_classes": ["red", "green", "blue"]}})
     # class indices are accepted as label_map keys
     response = predict(started, predict_body("synth-det", [png(RED)], label_map={"0": "汽车", "1": "行人", "2": "自行车"}))
@@ -256,13 +257,20 @@ def test_request_level_rejections(started):
     expect(predict_body("synth-det", [png(RED)], extra={"mapping_version": ""}), 400, "INVALID_PARAMETER")
 
 
-def test_model_version_is_optional_and_echoed(started):
+def test_model_version_is_optional_and_omission_uses_loaded_version(started):
+    """Omission is backward-compatible: run the loaded revision and echo it in response."""
     response = predict(started, predict_body("synth-det", [png(RED)], model_version=None))
     assert response.status == 200 and response.json["model_version"] == "1.0.0"
 
 
+def test_model_version_pin_rejects_revision_change(started):
+    response = predict(started, predict_body("synth-det", [png(RED)], model_version="2.0.0"))
+    assert response.status == 409
+    assert response.json["error"]["code"] == "MODEL_REVISION_CHANGED"
+
+
 def test_label_map_null_drops_a_class(started):
-    response = predict(started, predict_body("synth-det", [png(RED)], label_map={"red": None}))
+    response = predict(started, predict_body("synth-det", [png(RED)], label_map={"red": None, "green": "行人", "blue": "自行车"}))
     (item,) = response.json["items"]
     assert item["status"] == "no_result" and "UNMAPPED_LABEL:red" in item["warnings"]
 
