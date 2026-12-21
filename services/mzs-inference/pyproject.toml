@@ -1,0 +1,33 @@
+[project]
+name = "mzs-inference"
+version = "0.1.0"
+description = "MZS standalone ONNX Runtime CPU reference inference service (native_v1 adapter, architecture §6.3 / I1)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+dependencies = [
+  "onnxruntime>=1.20",
+  "numpy>=1.26",
+  "pillow>=10.0",
+  "uvicorn>=0.30",
+]
+
+[project.scripts]
+mzs-inference = "mzs_inference.__main__:main"
+
+[dependency-groups]
+dev = [
+  "pytest>=8.0",
+  "onnx>=1.16",
+]
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"
+
+# The lock file is the source of truth for every dependency (exact versions + hashes).
+# Runtime installs must use `uv sync --frozen --no-dev`; CI must run `uv lock --check`.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

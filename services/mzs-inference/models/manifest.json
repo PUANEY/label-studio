@@ -1,0 +1,145 @@
+{
+  "manifest_version": 1,
+  "generator": {
+    "tool": "tools/build_fixtures.py",
+    "onnx_version": "1.24.0",
+    "opset": 17,
+    "ir_version": 8
+  },
+  "models": [
+    {
+      "model_key": "synth-det",
+      "model_version": "1.0.0",
+      "file": "synth-det-1.0.0.onnx",
+      "sha256": "a2c6c9dd3e8af38c18c1189fb3a5e4db29124de18995bb4ad976dda0ac83deb6",
+      "bytes": 43443,
+      "task": "detection",
+      "output_control": "RectangleLabels",
+      "classes": [
+        "red",
+        "green",
+        "blue"
+      ],
+      "input": {
+        "name": "image",
+        "layout": "NCHW",
+        "size": [
+          64,
+          64
+        ],
+        "range": [
+          0.0,
+          1.0
+        ],
+        "color": "RGB"
+      },
+      "outputs": [
+        "boxes",
+        "scores",
+        "labels"
+      ],
+      "capabilities": {
+        "modalities": [
+          "image"
+        ],
+        "control_types": [
+          "RectangleLabels"
+        ],
+        "modes": [
+          "batch",
+          "interactive"
+        ]
+      },
+      "license": "CC0-1.0 (synthetic, generated in-repo; no trained weights)"
+    },
+    {
+      "model_key": "synth-cls",
+      "model_version": "1.0.0",
+      "file": "synth-cls-1.0.0.onnx",
+      "sha256": "4ce88014fd5b3f880b0254a221c645561a521962cb019bb53d035c9547756b91",
+      "bytes": 1853,
+      "task": "classification",
+      "output_control": "Choices",
+      "classes": [
+        "dark",
+        "bright",
+        "colorful"
+      ],
+      "input": {
+        "name": "image",
+        "layout": "NCHW",
+        "size": [
+          64,
+          64
+        ],
+        "range": [
+          0.0,
+          1.0
+        ],
+        "color": "RGB"
+      },
+      "outputs": [
+        "scores",
+        "labels"
+      ],
+      "capabilities": {
+        "modalities": [
+          "image"
+        ],
+        "control_types": [
+          "Choices"
+        ],
+        "modes": [
+          "batch",
+          "interactive"
+        ]
+      },
+      "license": "CC0-1.0 (synthetic, generated in-repo; no trained weights)"
+    },
+    {
+      "model_key": "synth-seg",
+      "model_version": "1.0.0",
+      "file": "synth-seg-1.0.0.onnx",
+      "sha256": "409207fb7ede95feacdf76a4335bbf7a6c57e01bfa72ebb1bcb9f24f1efbc38d",
+      "bytes": 43784,
+      "task": "segmentation",
+      "output_control": "PolygonLabels",
+      "classes": [
+        "red",
+        "green",
+        "blue"
+      ],
+      "input": {
+        "name": "image",
+        "layout": "NCHW",
+        "size": [
+          64,
+          64
+        ],
+        "range": [
+          0.0,
+          1.0
+        ],
+        "color": "RGB"
+      },
+      "outputs": [
+        "polys",
+        "scores",
+        "labels"
+      ],
+      "capabilities": {
+        "modalities": [
+          "image"
+        ],
+        "control_types": [
+          "PolygonLabels"
+        ],
+        "modes": [
+          "batch",
+          "interactive"
+        ]
+      },
+      "license": "CC0-1.0 (synthetic, generated in-repo; no trained weights)"
+    }
+  ]
+}

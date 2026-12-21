@@ -1,0 +1,48 @@
+# Standalone deploy profile for the I1 reference inference service.
+#
+# It is a separate Compose project: it shares no containers, volumes or networks with the
+# platform stack (deploy/mzs/compose.yml owns PostgreSQL/Redis) and never touches them.
+# The service is published on the host loopback only; put a TLS-terminating proxy or the
+# platform worker in front of it (see README "Deployment"). Health probes stay inside the
+# container / host; /v1/* always requires the service credential.
+#
+#   cp compose.env.example compose.env && edit
+#   docker compose --env-file compose.env -f compose.yml up -d
+#   docker compose --env-file compose.env -f compose.yml logs -f inference
+
+name: mzs-inference
+
+services:
+  inference:
+    image: ${MZS_INFERENCE_IMAGE:?Set the reviewed mzs-inference image digest}
+    pull_policy: never
+    environment:
+      MZS_INFERENCE_AUTH_TOKEN_FILE: /run/secrets/inference_token
+      MZS_INFERENCE_DEVICE: ${MZS_INFERENCE_DEVICE:-cpu}
+      MZS_INFERENCE_MODEL_KEYS: ${MZS_INFERENCE_MODEL_KEYS:-}
+      MZS_INFERENCE_DEFAULT_MODEL_KEY: ${MZS_INFERENCE_DEFAULT_MODEL_KEY:-}
+      MZS_INFERENCE_MAX_CONCURRENCY: ${MZS_INFERENCE_MAX_CONCURRENCY:-4}
+      MZS_INFERENCE_MAX_BATCH_ITEMS: ${MZS_INFERENCE_MAX_BATCH_ITEMS:-16}
+      MZS_INFERENCE_LOG_LEVEL: ${MZS_INFERENCE_LOG_LEVEL:-info}
+    secrets: [inference_token]
+    networks: [inference]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "127.0.0.1:${MZS_INFERENCE_PORT:-8090}:8090"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8090/health/ready', timeout=2).status == 200 else 1)"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
+    stop_grace_period: 20s
+
+networks:
+  inference: {}
+
+secrets:
+  inference_token:
+    file: ${MZS_SECRETS_DIR:?Set the external secrets directory}/inference_token

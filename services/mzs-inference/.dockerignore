@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+tests/
+tools/
+compose.yml
+compose.env.example
