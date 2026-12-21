@@ -18,6 +18,7 @@ x-label-studio: &label-studio
     LABEL_STUDIO_LOCAL_FILES_SERVING_ENABLED: "false"
     LABEL_STUDIO_DISABLE_SIGNUP_WITHOUT_LINK: "true"
     MZS_ACCESS_ENFORCED: ${MZS_ACCESS_ENFORCED:-false}
+    MZS_JOB_DEPLOYMENT_EPOCH: ${MZS_JOB_DEPLOYMENT_EPOCH:-1}
     SKIP_DB_MIGRATIONS: "true"
     MZS_PRIVATE_STORAGE_ROOT: /var/lib/mzs/private
   secrets: [db_app_password, redis_password, django_secret_key]
@@ -102,6 +103,15 @@ services:
   worker:
     <<: *label-studio
     command: ["python3", "/label-studio/label_studio/manage.py", "rqworker", "critical", "high", "default", "low", "--with-scheduler"]
+
+  dispatcher:
+    <<: *label-studio
+    profiles: [mzs-jobs]
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["python3", "/label-studio/label_studio/manage.py", "mzs_dispatch_jobs"]
 
   worker-interactive:
     <<: *label-studio

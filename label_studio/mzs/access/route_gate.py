@@ -65,6 +65,12 @@ api/mzs/v1/system/roles/(?P<pk>[0-9]{1,19})/permissions/?$ | mzs.access.roles_ap
 api/mzs/v1/system/menus/?$ | mzs.access.menus_api.Menus | GET POST OPTIONS
 api/mzs/v1/system/menus/(?P<pk>[0-9]{1,19})/?$ | mzs.access.menus_api.MenuDetail | PATCH DELETE OPTIONS
 
+# MZS jobs API
+api/mzs/v1/jobs/?$ | mzs.jobs.api.JobList | GET OPTIONS
+api/mzs/v1/jobs/dismiss-terminal/?$ | mzs.jobs.api.DismissTerminal | POST OPTIONS
+api/mzs/v1/jobs/(?P<pk>[0-9a-fA-F-]{36})/?$ | mzs.jobs.api.JobDetail | GET OPTIONS
+api/mzs/v1/jobs/(?P<pk>[0-9a-fA-F-]{36})/actions/?$ | mzs.jobs.api.JobActions | POST OPTIONS
+
 # Projects, tasks, data manager, imports, and exports
 ^projects/ | projects.views.project_list | GET
 ^projects/<int:pk>/settings/ | projects.views.project_settings | GET

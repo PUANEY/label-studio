@@ -4,10 +4,15 @@ from .access.me_api import MeAccess, MePreferences
 from .access.menus_api import MenuDetail, Menus
 from .access.roles_api import RolePermissionView, Roles
 from .access.users_api import Users
+from .jobs.api import DismissTerminal, JobActions, JobDetail, JobList
 
 app_name = 'mzs'
 
 urlpatterns = [
+    re_path(r'^jobs/?$', JobList.as_view(), name='job-list'),
+    re_path(r'^jobs/dismiss-terminal/?$', DismissTerminal.as_view(), name='job-dismiss-terminal'),
+    re_path(r'^jobs/(?P<pk>[0-9a-fA-F-]{36})/?$', JobDetail.as_view(), name='job-detail'),
+    re_path(r'^jobs/(?P<pk>[0-9a-fA-F-]{36})/actions/?$', JobActions.as_view(), name='job-actions'),
     re_path(r'^me/access/?$', MeAccess.as_view(), name='me-access'),
     re_path(r'^me/preferences/?$', MePreferences.as_view(), name='me-preferences'),
     re_path(

@@ -15,4 +15,10 @@
 
 `ops deploy`、`ops migrate` 和 `ops rollback` 仅渲染配置、预检并打印操作计划。运维在隔离环境使用同一 Compose 文件分阶段执行，先起 `db redis` 等健康，然后使用 `--profile ops run --rm migrate` 运行单次锁定迁移，再启动 `app worker proxy`。旧库先验证备份恢复和兼容迁移窗口。Web 和 worker 入口不执行迁移。先完成原生迁移队列中的 DDL，再运行 `python3 /label-studio/label_studio/manage.py check_schema_drift`。`/health/` 只检查进程可达。首次空库在隔离入口使用 `label-studio init` 交互创建组织所有者，密码从终端提示输入。配置默认要求邀请链接。开放流量前验证登录、静态资产、原生导入导出、受保护上传和队列执行。替换 app 容器后同时重建或重载 Nginx，更新 upstream IP。
 
-原生 worker 消费 `critical/high/default/low`。`mzs-jobs` profile 为 B3 预留四个独立消费者，待定开 Job、Outbox 和 dispatcher 可用后才启用。Redis 有认证且仅接内部网络，使用 AOF 和独立数据卷。Redis 重启、落盘窗口或卷故障仍可能影响原生 RQ，现场应验证原生任务的恢复方式。目标环境待评估数据盘容量、多机共享、TLS 以及 Redis/原生队列可靠性。当前 app 与 worker 仅接内部网络，外部云存储、Webhook 和推理需要另配受控出站。回滚以已验证兼容、具备等价授权能力的应用镜像为前提，保留数据库 schema 与文件。无法满足该前提时，隔离受保护的读写、下载及后台消费者。备份恢复与生产回滚另行演练。
+原生 worker 消费 `critical/high/default/low`。启用 `--profile mzs-jobs` 会运行 dispatcher 和四个独立的 MZS worker。Redis 有认证且仅接内部网络，使用 AOF 和独立数据卷。Redis 重启、落盘窗口或卷故障仍可能影响原生 RQ，现场应验证原生任务的恢复方式。目标环境待评估数据盘容量、多机共享、TLS 以及 Redis/原生队列可靠性。当前 app 与 worker 仅接内部网络，外部云存储、Webhook 和推理需要另配受控出站。回滚以已验证兼容、具备等价授权能力的应用镜像为前提，保留数据库 schema 与文件。无法满足该前提时，隔离受保护的读写、下载及后台消费者。## B3 Job 调度
+
+迁移成功后使用 `docker compose --env-file <环境文件> -f deploy/mzs/compose.yml --profile mzs-jobs up -d` 启用调度服务。Dispatcher 每秒检查 PostgreSQL，恢复未认领消息及过期租约，Redis 恢复后自动补投。`manage.py mzs_dispatch_jobs --once` 执行一次检查和派发。检查 dispatcher 的 Redis 重试日志和 PostgreSQL 的 `mzs_job`、`mzs_job_outbox` 记录。RQ 面板只反映消息传递。
+
+应用、dispatcher 和 worker 使用同一个 `MZS_JOB_DEPLOYMENT_EPOCH`，默认为 `1`。需要隔离旧执行代码时，停止旧 dispatcher 和 MZS worker，调高此值后再启动这些进程和应用。保留 PostgreSQL 中的 Job 与 Outbox，dispatcher 会用新 epoch 重派可恢复工作。回滚镜像时也保持 epoch 单调递增。
+
+B2/B4/B5 通过 `mzs.jobs.service.submit` 提交已校验的任务集合，使用 Django 配置 `MZS_JOB_HANDLERS` 将 Job 类型映射到 handler 的导入路径。Handler 接收 `Lease`，在工作边界调用 `checkpoint()`，通过 `publish()` 事务提交业务更新或发布引用。涉及项目或任务门闩的操作应在发布事务中遵循组织 → 项目 → Task → Job 的锁顺序。B3 使用 fixture handler 验证执行路径，生产 handler 随对应业务包接入。
