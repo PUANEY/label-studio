@@ -10,6 +10,9 @@ try:
     # All assets are served from the webpack dev server in that case
     if not settings.FRONTEND_HMR:
         manifest_path = Path(settings.STATIC_ROOT) / 'js/manifest.json'
+        if not manifest_path.exists():
+            # Dev builds emit manifest.json next to the Vite bundle without collectstatic.
+            manifest_path = Path(settings.REACT_APP_ROOT) / 'static/js/manifest.json'
         if manifest_path.exists():
             with open(manifest_path, 'r') as f:
                 _MANIFEST = json.load(f)
