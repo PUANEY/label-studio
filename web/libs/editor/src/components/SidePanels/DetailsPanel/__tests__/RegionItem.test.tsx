@@ -1,3 +1,4 @@
+import { getLocale, setLocale } from "../../../../i18n";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import * as bemModule from "../../../../utils/bem";
@@ -40,6 +41,13 @@ function createMockRegion(overrides: Record<string, unknown> = {}) {
 }
 
 describe("RegionItem", () => {
+  let previous: ReturnType<typeof getLocale>;
+  beforeEach(() => {
+    previous = getLocale();
+    setLocale("en-US");
+  });
+  afterEach(() => setLocale(previous));
+
   beforeEach(() => {
     spyOn(bemModule, "cn").mockImplementation((block: string) => ({
       elem: (elem: string) => ({
@@ -235,7 +243,7 @@ describe("RegionItem", () => {
   it("renders meta button and toggles edit mode", async () => {
     const region = createMockRegion();
     render(<RegionItem region={region} />);
-    const metaButton = screen.queryByRole("button", { name: /Edit region's meta/i });
+    const metaButton = screen.queryByRole("button", { name: /Edit region/i });
     if (metaButton) {
       await userEvent.click(metaButton);
       await userEvent.click(metaButton);
@@ -313,7 +321,7 @@ describe("RegionItem", () => {
     (region as any).isReadOnly = () => true;
     render(<RegionItem region={region} />);
     expect(screen.queryByRole("button", { name: /Create Relation/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Edit region's meta/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Edit region/i })).not.toBeInTheDocument();
   });
 
   it("stops linking mode when relation button clicked and already in linking mode", async () => {

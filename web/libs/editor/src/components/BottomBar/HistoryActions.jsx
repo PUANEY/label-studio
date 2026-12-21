@@ -8,19 +8,21 @@ import {
   IconUndo,
 } from "@humansignal/icons";
 import { Tooltip, Button } from "@humansignal/ui";
+import { useI18n } from "../../i18n";
 import { cn } from "../../utils/bem";
 import "./HistoryActions.prefix.css";
 
 export const EditingHistory = observer(({ entity }) => {
+  const { t } = useI18n();
   const { history } = entity;
 
   return (
     <div className={cn("history-buttons").toClassName()}>
-      <Tooltip title="Undo">
+      <Tooltip title={t("editor.bottombar.undo")}>
         <Button
           variant="neutral"
           size="small"
-          aria-label="Undo"
+          aria-label={t("editor.bottombar.undo")}
           look="ghost"
           disabled={!history?.canUndo}
           onClick={() => entity.undo()}
@@ -29,12 +31,12 @@ export const EditingHistory = observer(({ entity }) => {
           data-testid="bottombar-undo-button"
         />
       </Tooltip>
-      <Tooltip title="Redo">
+      <Tooltip title={t("editor.bottombar.redo")}>
         <Button
           variant="neutral"
           size="small"
           look="ghost"
-          aria-label="Redo"
+          aria-label={t("editor.bottombar.redo")}
           disabled={!history?.canRedo}
           onClick={() => entity.redo()}
           className="aspect-square"
@@ -42,12 +44,12 @@ export const EditingHistory = observer(({ entity }) => {
           data-testid="bottombar-redo-button"
         />
       </Tooltip>
-      <Tooltip title="Reset">
+      <Tooltip title={t("editor.bottombar.reset")}>
         <Button
           variant="negative"
           look="ghost"
           size="small"
-          aria-label="Reset"
+          aria-label={t("editor.bottombar.reset")}
           disabled={!history?.canUndo}
           onClick={() => history?.reset()}
           className="aspect-square"

@@ -1,4 +1,7 @@
-import { render, fireEvent, waitFor } from "@testing-library/react";
+import { strictEqual } from "node:assert";
+import React from "react";
+import { act, render, fireEvent, waitFor } from "@testing-library/react";
+import { getLocale, setLocale } from "../../../i18n";
 import { Provider } from "mobx-react";
 import * as uiModule from "@humansignal/ui";
 import { Controls } from "../Controls";
@@ -81,7 +84,11 @@ describe("Controls", () => {
     (window as any).APP_SETTINGS = originalAppSettings;
   });
 
+  const originalLocale = getLocale();
+  afterEach(() => setLocale(originalLocale));
+
   beforeEach(() => {
+    setLocale("en-US");
     mock.clearAllMocks();
     spyOn(uiModule, "Button").mockImplementation(({ children, ...props }: any) => (
       // Preserve caller data-testid (e.g. bottombar-update-button); default only when absent.
@@ -109,6 +116,22 @@ describe("Controls", () => {
     mockStore.annotationStore.selectedHistory = null;
     mockHistory.canUndo = false;
     mockStore.settings.enableTooltips = true;
+  });
+
+  test("updates submit and skip labels in place when the locale changes", () => {
+    mockStore.hasInterface.mockImplementation((name: string) => name === "skip");
+    const { getByTestId } = render(
+      <Provider store={mockStore}>
+        {React.createElement(Controls, { annotation: { ...mockAnnotation, userGenerate: true } as any })}
+      </Provider>,
+    );
+    const submit = getByTestId("bottombar-submit-button");
+    strictEqual(submit.textContent, "Submit");
+    act(() => setLocale("zh-CN"));
+    strictEqual(getByTestId("bottombar-submit-button"), submit);
+    strictEqual(submit.textContent, "提交");
+    strictEqual(submit.getAttribute("aria-label"), "提交当前标注");
+    strictEqual(getByTestId("bottombar-skip-button").textContent, "跳过");
   });
 
   test("When skip button is clicked, if there is no currentComment and annotators must leave a comment on skip, it must not submit and setToolTipMessage", () => {

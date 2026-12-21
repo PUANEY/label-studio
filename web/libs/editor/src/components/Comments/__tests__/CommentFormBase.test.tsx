@@ -1,8 +1,16 @@
+import { getLocale, setLocale } from "../../../i18n";
 import { describe, expect, mock, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { CommentFormBase } from "../CommentFormBase";
 
 describe("CommentFormBase", () => {
+  let previous: ReturnType<typeof getLocale>;
+  beforeEach(() => {
+    previous = getLocale();
+    setLocale("en-US");
+  });
+  afterEach(() => setLocale(previous));
+
   test("submits the trimmed comment from the button", () => {
     const onSubmit = mock();
     render(<CommentFormBase value="first" onSubmit={onSubmit} />);

@@ -1,3 +1,4 @@
+import { useI18n } from "../../i18n";
 import { type FC, useEffect, useRef } from "react";
 import { observer } from "mobx-react";
 import { Spinner } from "@humansignal/ui";
@@ -10,13 +11,16 @@ import { useMounted } from "../../common/Utils/useMounted";
 import "./Comments.prefix.css";
 
 // FIT-720: Skeleton loader for comments while fetching
-const CommentsLoadingSkeleton: FC = () => (
-  <div className={cn("comments").elem("loading").toClassName()}>
-    <div className="py-widest">
-      <Spinner label="Loading comments" />
+const CommentsLoadingSkeleton: FC = () => {
+  const { t } = useI18n();
+  return (
+    <div className={cn("comments").elem("loading").toClassName()}>
+      <div className="py-widest">
+        <Spinner label={t("editor.sidepanels.loading_comments")} />
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 export const Comments: FC<{
   annotationStore: any;

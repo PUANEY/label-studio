@@ -1,3 +1,4 @@
+import { useI18n } from "../../i18n";
 import { when } from "mobx";
 import { getEnv } from "mobx-state-tree";
 import { inject, observer } from "mobx-react";
@@ -46,6 +47,7 @@ const DraftState: FC<{
   inline?: boolean;
   isSelected?: boolean;
 }> = observer(({ annotation, inline, isSelected }: { annotation: any; inline?: boolean; isSelected?: boolean }) => {
+  const { t } = useI18n();
   const hasChanges = annotation.history.hasChanges;
   const store = annotation.list; // @todo weird name
   const infoIsHidden = store.store.hasInterface("annotations:hide-info");
@@ -74,7 +76,11 @@ const DraftState: FC<{
           </div>
         ) : hasUnsavedChanges ? (
           <div className={cn("history-item").elem("saving").toClassName()}>
-            <div className={cn("history-item").elem("dot").toClassName()} />
+            <div
+              className={cn("history-item").elem("dot").toClassName()}
+              role="img"
+              aria-label={t("editor.history.unsaved_changes")}
+            />
           </div>
         ) : hasChanges ? (
           <div className={cn("history-item").elem("saving").toClassName()}>
@@ -112,6 +118,7 @@ const AnnotationHistoryComponent: FC<any> = ({
   sectionHeader,
   renderEmptyState,
 }) => {
+  const { t } = useI18n();
   const annotation = annotationStore.selected;
   const lastItem = history?.length ? history[0] : null;
   const hasChanges = annotation.history.hasChanges;
@@ -131,8 +138,8 @@ const AnnotationHistoryComponent: FC<any> = ({
   const defaultEmptyState = (
     <EmptyState
       icon={<IconHistoryRewind width={24} height={24} />}
-      header="View annotation activity"
-      description={<>See a log of user actions for this annotation</>}
+      header={t("editor.sidepanels.view_annotation_activity")}
+      description={t("editor.sidepanels.view_annotation_activity_hint")}
     />
   );
 
@@ -255,35 +262,36 @@ const HistoryItemComponent: FC<{
 }) => {
   const isPrediction = entity?.type === "prediction";
   const actingBadge = actingRoleBadge(actingRole);
+  const { t } = useI18n();
 
   const reason = useMemo(() => {
     switch (acceptedState) {
       case "accepted":
-        return "Accepted";
+        return t("editor.history.accepted");
       case "rejected":
-        return "Rejected";
+        return t("editor.history.rejected");
       case "fixed_and_accepted":
-        return "Fixed";
+        return t("editor.history.fixed");
       case "updated":
-        return "Updated";
+        return t("editor.history.updated");
       case "submitted":
-        return "Submitted";
+        return t("editor.history.submitted");
       case "prediction":
-        return "From prediction";
+        return t("editor.history.prediction");
       case "imported":
-        return "Imported";
+        return t("editor.history.imported");
       case "skipped":
-        return "Skipped";
+        return t("editor.history.skipped");
       case "draft_created":
-        return "Draft";
+        return t("editor.history.draft");
       case "deleted_review":
-        return "Review deleted";
+        return t("editor.history.deleted_review");
       case "propagated_annotation":
-        return "Propagated";
+        return t("editor.history.propagated");
       default:
         return null;
     }
-  }, []);
+  }, [acceptedState, t]);
 
   const handleClick = useCallback(
     (e) => {
@@ -340,6 +348,7 @@ const HistoryComment: FC<{
   reason: string | null;
   comment: string;
 }> = ({ reason, comment }) => {
+  const { t } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
   const [collapsible, setCollapsible] = useState(false);
   const commentRef = useRef();
@@ -372,7 +381,7 @@ const HistoryComment: FC<{
             setCollapsed((v) => !v);
           }}
         >
-          {collapsed ? "Show more" : "Show less"}
+          {collapsed ? t("editor.history.show_more") : t("editor.history.show_less")}
         </div>
       )}
     </div>

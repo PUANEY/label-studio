@@ -1,3 +1,4 @@
+import { useI18n } from "../../../i18n";
 import { IconEyeClosed, IconEyeOpened, IconPlus, IconRelationLink, IconTrash, IconWarning } from "@humansignal/icons";
 import { Button, type ButtonProps } from "@humansignal/ui";
 import chroma from "chroma-js";
@@ -104,6 +105,7 @@ export const RegionItem: FC<RegionItemProps> = observer(
 );
 
 const RegionAction: FC<any> = observer(({ region, annotation, editMode, onEditModeChange }) => {
+  const { t } = useI18n();
   const entityButtons: JSX.Element[] = [];
 
   entityButtons.push(
@@ -121,7 +123,7 @@ const RegionAction: FC<any> = observer(({ region, annotation, editMode, onEditMo
             annotation.startLinkingMode(CREATE_RELATION_MODE, region);
           }
         }}
-        aria-label="Create Relation"
+        aria-label={t("editor.sidepanels.create_relation")}
       >
         <IconRelationLink />
       </RegionActionButton>
@@ -135,7 +137,7 @@ const RegionAction: FC<any> = observer(({ region, annotation, editMode, onEditMo
         look={editMode ? "filled" : "ghost"}
         variant={editMode ? "primary" : "neutral"}
         onClick={() => onEditModeChange(!editMode)}
-        aria-label="Edit region's meta"
+        aria-label={t("editor.sidepanels.edit_region")}
       >
         <IconPlus />
       </RegionActionButton>
@@ -165,13 +167,13 @@ const RegionAction: FC<any> = observer(({ region, annotation, editMode, onEditMo
             displayedHotkey="region:lock"
             variant="neutral"
             look="ghost"
-            aria-label="Unlock Region"
-            tooltip="Unlock Region"
+            aria-label={t("editor.sidepanels.unlock_region")}
+            tooltip={t("editor.sidepanels.unlock_region")}
           />
         )}
         {!region.incomplete && region.hideable && (
           <RegionActionButton
-            aria-label={`${region.hidden ? "Show" : "Hide"} selected region`}
+            aria-label={region.hidden ? t("editor.sidepanels.show_region") : t("editor.sidepanels.hide_region")}
             variant="neutral"
             look="ghost"
             onClick={() => {
@@ -183,7 +185,7 @@ const RegionAction: FC<any> = observer(({ region, annotation, editMode, onEditMo
               });
               region.toggleHidden();
             }}
-            tooltip={`${region.hidden ? "Show" : "Hide"} selected region`}
+            tooltip={region.hidden ? t("editor.sidepanels.show_region") : t("editor.sidepanels.hide_region")}
           >
             {region.hidden ? <IconEyeClosed /> : <IconEyeOpened />}
           </RegionActionButton>
@@ -191,9 +193,9 @@ const RegionAction: FC<any> = observer(({ region, annotation, editMode, onEditMo
         <RegionActionButton
           variant="negative"
           look="ghost"
-          aria-label="Delete selected region"
+          aria-label={t("editor.sidepanels.delete_region")}
           disabled={region.isReadOnly()}
-          tooltip="Delete selected region"
+          tooltip={t("editor.sidepanels.delete_region")}
           onClick={() => {
             emitRegionDeleted(annotation.store, annotation, {
               region_id: region.id,

@@ -7,6 +7,7 @@
  * dimensions display "—" when no values are present.
  */
 
+import { useI18n } from "../../../i18n";
 import type { ReactNode } from "react";
 import { useMemo } from "react";
 import { flexRender, getCoreRowModel, useReactTable, createColumnHelper } from "@tanstack/react-table";
@@ -151,12 +152,13 @@ export const AnnotatorsDimensionsTable = ({
     [displayAnnotators],
   );
 
+  const { t } = useI18n();
   const columns = useMemo(() => {
     const helper = createColumnHelper<AnnotatorRow>();
     return [
       helper.display({
         id: "annotator",
-        header: "Annotator",
+        header: t("editor.task_summary.annotator"),
         size: 180,
         minSize: 160,
       }),
@@ -186,7 +188,7 @@ export const AnnotatorsDimensionsTable = ({
         });
       }),
     ];
-  }, [dimensions]);
+  }, [dimensions, t]);
 
   const table = useReactTable({
     data: tableData,
@@ -279,7 +281,7 @@ export const AnnotatorsDimensionsTable = ({
                       </Avatar>
                       <span className="text-label-small font-medium flex-1 truncate">{annotator.displayName}</span>
                       {ann?.ground_truth && (
-                        <Tooltip title="Ground Truth">
+                        <Tooltip title={t("editor.task_summary.ground_truth")}>
                           <span className="flex-shrink-0 text-accent-canteloupe-base">
                             <StarIcon className="text-accent-canteloupe-base" />
                           </span>
@@ -384,7 +386,7 @@ export const AnnotatorsDimensionsTable = ({
                       }
                     >
                       <span className="cursor-default inline-flex items-center gap-tighter">
-                        {includePredictions ? "Agreement" : "Annotator Agreement"}
+                        {includePredictions ? t("editor.task_summary.agreement") : "Annotator Agreement"}
                         <IconInfoOutline
                           size={12}
                           style={{ width: 16, height: 16 }}
@@ -393,7 +395,9 @@ export const AnnotatorsDimensionsTable = ({
                       </span>
                     </Tooltip>
                   ) : (
-                    <span className="cursor-default">{includePredictions ? "Agreement" : "Annotator Agreement"}</span>
+                    <span className="cursor-default">
+                      {includePredictions ? t("editor.task_summary.agreement") : "Annotator Agreement"}
+                    </span>
                   )}
                 </td>
                 {dimensions.map((dim) => {

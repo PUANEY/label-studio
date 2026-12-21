@@ -118,6 +118,7 @@ export const Tool = ({
     <button
       type="button"
       aria-label={ariaLabel}
+      title={controlsOnHover ? label : undefined}
       className={cn("tool")
         .mod({
           active,

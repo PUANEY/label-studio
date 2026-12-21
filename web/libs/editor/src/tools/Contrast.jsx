@@ -5,16 +5,19 @@ import BaseTool from "./Base";
 import Constants from "../core/Constants";
 import ToolMixin from "../mixins/Tool";
 
+import { useI18n } from "../i18n";
 import { Tool } from "../components/Toolbar/Tool";
 import { Range } from "../common/Range/Range";
 import { CircleHalfIcon } from "@humansignal/icons";
 
 const ToolView = observer(({ item }) => {
+  const { t } = useI18n();
+
   return (
     <Tool
       active={item.selected}
       ariaLabel="contrast"
-      label="Contrast"
+      label={t("editor.tools.contrast")}
       controlsOnHover
       controls={[
         <Range

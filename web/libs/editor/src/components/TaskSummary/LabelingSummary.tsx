@@ -1,5 +1,6 @@
 /* @todo rewrite styles from inline to tailwind classes */
 
+import { useI18n } from "../../i18n";
 import { useMemo, useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import { flexRender, getCoreRowModel, useReactTable, createColumnHelper } from "@tanstack/react-table";
 import type { ColumnDef, Row } from "@tanstack/react-table";
@@ -378,6 +379,7 @@ export const LabelingSummary = observer(({ hideInfo, annotations: all, controls,
     };
   }, []);
 
+  const { t } = useI18n();
   const columns = useMemo(() => {
     const columns: ColumnDef<AnnotationSummary, unknown>[] = controls.map((control) =>
       columnHelper.display({
@@ -397,7 +399,7 @@ export const LabelingSummary = observer(({ hideInfo, annotations: all, controls,
       }),
     );
     columns.unshift({
-      header: "Annotator",
+      header: t("editor.task_summary.annotator"),
       accessorKey: "id",
       size: columnWidths.id || 180,
       minSize: 150,
@@ -438,7 +440,7 @@ export const LabelingSummary = observer(({ hideInfo, annotations: all, controls,
       },
     });
     return columns;
-  }, [controls, onSelect, hideInfo, columnWidths, createCellFn, hydrateAnnotation]);
+  }, [controls, onSelect, hideInfo, columnWidths, createCellFn, hydrateAnnotation, t]);
 
   const table = useReactTable<AnnotationSummary>({
     data: annotations,

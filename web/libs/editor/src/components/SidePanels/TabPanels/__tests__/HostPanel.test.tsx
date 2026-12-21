@@ -1,10 +1,12 @@
+import { strictEqual } from "node:assert";
 import { act, render, screen } from "@testing-library/react";
 import { Provider } from "mobx-react";
 import type { FC } from "react";
+import { getLocale, setLocale } from "../../../../i18n";
 import { Host } from "../../DetailsPanel/DetailsPanel";
 import { SideTabsPanels } from "../SideTabsPanels";
 import { type HostPanelConfig, type PanelBBox, Side } from "../types";
-import { HOST_VIEW_NAME, panelComponents, partialEmptyBaseProps } from "../utils";
+import { HOST_VIEW_NAME, panelComponents, partialEmptyBaseProps, tabLabel as displayLabel } from "../utils";
 
 /**
  * UTC-1446: the side panels' end of the generic host tab — a tab some host app fills through a portal.
@@ -116,6 +118,27 @@ describe("host tab in the side panels", () => {
   afterEach(() => {
     Object.assign(panelComponents, realComponents);
     window.localStorage.removeItem("panelState");
+  });
+
+  it("translates native tabs without replacing drag targets or changing host titles", () => {
+    const previous = getLocale();
+    try {
+      setLocale("en-US");
+      render(renderPanels({ ...registration(), shown: true }));
+      const info = tabLabel("info");
+      strictEqual(info?.textContent, "Info");
+      act(() => setLocale("zh-CN"));
+      strictEqual(tabLabel("info"), info);
+      strictEqual(info?.textContent, "信息");
+      strictEqual(tabLabel("Helper")?.textContent, "Helper");
+      strictEqual(
+        displayLabel("custom", "My Project", () => "自定义"),
+        "My Project",
+      );
+      strictEqual(isActive("info"), true);
+    } finally {
+      act(() => setLocale(previous));
+    }
   });
 
   it("adds the tab while the editor stays open, and removes it again", () => {

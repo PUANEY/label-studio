@@ -87,10 +87,13 @@ export type ReviewBarCopy = {
 export function resolveReviewBarCopy(
   _acceptedState: SharedAnnotation["acceptedState"],
   hasChanges: boolean,
+  translate?: (key: string) => string,
 ): ReviewBarCopy {
   return {
-    rejectLabel: "Reject",
-    acceptLabel: hasChanges ? "Fix + Accept" : "Accept",
+    rejectLabel: translate?.("editor.bottombar.reject") ?? "Reject",
+    acceptLabel: hasChanges
+      ? (translate?.("editor.bottombar.fix_and_accept") ?? "Fix + Accept")
+      : (translate?.("editor.bottombar.accept") ?? "Accept"),
   };
 }
 

@@ -1,3 +1,4 @@
+import { useI18n } from "../../../i18n";
 import {
   AnnotationPredictionIcon,
   IconArrow,
@@ -482,6 +483,7 @@ const injector = inject(({ store }) => {
 
 const RegionControls: FC<RegionControlsProps> = injector(
   observer(({ hovered, item, entity, collapsed, regions, hasControls, type, toggleCollapsed, store }) => {
+    const { t } = useI18n();
     const { regions: regionStore } = useContext(OutlinerContext);
 
     const hidden = useMemo(() => {
@@ -541,7 +543,7 @@ const RegionControls: FC<RegionControlsProps> = injector(
       <div
         className={cn("outliner-item").elem("controls").mod({ withControls: hasControls, newUI: true }).toClassName()}
       >
-        <Tooltip title={"Confidence Score"}>
+        <Tooltip title={t("editor.sidepanels.confidence_score")}>
           <div className={cn("outliner-item").elem("control-wrapper").toClassName()}>
             <div className={cn("outliner-item").elem("control").mod({ type: "predict" }).toClassName()}>
               {item?.origin === "prediction" && <AnnotationPredictionIcon size={18} className="text-accent-fig-base" />}
@@ -567,7 +569,7 @@ const RegionControls: FC<RegionControlsProps> = injector(
                 onClick={onToggleLocked}
                 variant="neutral"
                 look="ghost"
-                tooltip={item?.locked ? "Unlock Region" : "Lock Region"}
+                tooltip={item?.locked ? t("editor.sidepanels.unlock_region") : t("editor.sidepanels.lock_region")}
               />
             </div>
           )}
@@ -577,8 +579,8 @@ const RegionControls: FC<RegionControlsProps> = injector(
                 variant="neutral"
                 look="ghost"
                 onClick={onToggleHidden}
-                aria-label={hidden ? "Show" : "Hide"}
-                title={hidden ? "Show" : "Hide"}
+                aria-label={hidden ? t("editor.sidepanels.show") : t("editor.sidepanels.hide")}
+                title={hidden ? t("editor.sidepanels.show") : t("editor.sidepanels.hide")}
               >
                 {hidden ? (
                   <IconEyeClosed style={{ width: 20, height: 20 }} />

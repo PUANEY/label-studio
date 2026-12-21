@@ -1,3 +1,4 @@
+import { getLocale, setLocale } from "../../../i18n";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Provider } from "mobx-react";
@@ -22,6 +23,10 @@ function createStore(overrides = {}) {
 }
 
 describe("AutoAcceptToggle", () => {
+  const originalLocale = getLocale();
+  beforeEach(() => setLocale("en-US"));
+  afterEach(() => setLocale(originalLocale));
+
   it("returns null when store.autoAnnotation is false", () => {
     const store = createStore({ autoAnnotation: false });
     store.annotationStore = undefined;

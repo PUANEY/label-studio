@@ -1,3 +1,4 @@
+import { getLocale, setLocale } from "../../../i18n";
 import { render, fireEvent } from "@testing-library/react";
 import { Provider } from "mobx-react";
 import { SkipButton } from "../buttons";
@@ -40,7 +41,11 @@ describe("SkipButton", () => {
     (window as any).APP_SETTINGS = originalAppSettings;
   });
 
+  const originalLocale = getLocale();
+  afterEach(() => setLocale(originalLocale));
+
   beforeEach(() => {
+    setLocale("en-US");
     mock.clearAllMocks();
     spyOn(uiModule, "Button").mockImplementation(({ children, disabled, tooltip, onClick, ...props }: any) => (
       <button {...props} data-testid="skip-button" disabled={disabled} title={tooltip} onClick={onClick}>

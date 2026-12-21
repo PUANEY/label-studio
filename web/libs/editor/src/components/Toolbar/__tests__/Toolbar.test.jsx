@@ -7,6 +7,7 @@ mockModule("../Toolbar", () => {
   return { __esModule: true, __skipMerge: true, ...actual };
 });
 
+import { getLocale, setLocale } from "../../../i18n";
 import { Toolbar } from "../Toolbar";
 
 mockModule("../../../common/Utils/useWindowSize", () => ({
@@ -25,6 +26,13 @@ mockModule("../Tool", () => ({
 const mockStore = { autoAnnotation: false };
 
 describe("Toolbar", () => {
+  let originalLocale;
+  beforeEach(() => {
+    originalLocale = getLocale();
+    setLocale("en-US");
+  });
+  afterEach(() => setLocale(originalLocale));
+
   it("renders with empty tools", () => {
     const { container } = render(
       <Provider store={mockStore}>

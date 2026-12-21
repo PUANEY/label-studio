@@ -1,3 +1,4 @@
+import { useI18n } from "../../../i18n";
 import {
   IconEyeClosed,
   IconEyeOpened,
@@ -41,6 +42,7 @@ const RelationsList: FC<RelationsListProps> = observer(({ relations }) => {
 });
 
 const RelationItem: FC<{ relation: any }> = observer(({ relation }) => {
+  const { t } = useI18n();
   const [hovered, setHovered] = useState(false);
 
   const onMouseEnter = useCallback(() => {
@@ -107,7 +109,7 @@ const RelationItem: FC<{ relation: any }> = observer(({ relation }) => {
             {(hovered || relation.showMeta) && relation.hasRelations && (
               <Button
                 primary={relation.showMeta}
-                aria-label={`${relation.showMeta ? "Hide" : "Show"} Relation Labels`}
+                aria-label={relation.showMeta ? t("editor.sidepanels.hide_labels") : t("editor.sidepanels.show_labels")}
                 type={relation.showMeta ? undefined : "text"}
                 onClick={relation.toggleMeta}
                 style={{ padding: 0 }}
@@ -122,7 +124,7 @@ const RelationItem: FC<{ relation: any }> = observer(({ relation }) => {
                 variant="neutral"
                 look="ghost"
                 size="small"
-                tooltip="Toggle Visibility"
+                tooltip={t("editor.sidepanels.toggle_visibility")}
                 onClick={() => {
                   const nextVisible = !relation.visible;
                   const annotation = relation.node1?.annotation;
@@ -133,7 +135,9 @@ const RelationItem: FC<{ relation: any }> = observer(({ relation }) => {
                   });
                   relation.toggleVisibility();
                 }}
-                aria-label={`${relation.visible ? "Hide" : "Show"} Relation`}
+                aria-label={t(relation.visible ? "editor.sidepanels.hide_entity" : "editor.sidepanels.show_entity", {
+                  entity: t("editor.entities.relation"),
+                })}
               >
                 {relation.visible ? (
                   <IconEyeOpened style={{ width: 20, height: 20 }} />
@@ -149,8 +153,8 @@ const RelationItem: FC<{ relation: any }> = observer(({ relation }) => {
                 variant="negative"
                 look="ghost"
                 size="small"
-                aria-label="Delete Relation"
-                tooltip="Delete Relation"
+                aria-label={t("editor.sidepanels.delete_relation")}
+                tooltip={t("editor.sidepanels.delete_relation")}
                 onClick={() => {
                   relation.node1.setHighlight(false);
                   relation.node2.setHighlight(false);
@@ -169,6 +173,7 @@ const RelationItem: FC<{ relation: any }> = observer(({ relation }) => {
 });
 
 const RelationMeta: FC<any> = observer(({ relation }) => {
+  const { t } = useI18n();
   const { selectedValues, control } = relation;
   const { children, choice } = control;
 
@@ -198,7 +203,7 @@ const RelationMeta: FC<any> = observer(({ relation }) => {
       <Select
         multiple={selectionMode}
         style={{ width: "100%" }}
-        placeholder="Select labels"
+        placeholder={t("editor.sidepanels.select_labels")}
         value={selectedValues}
         onChange={onChange}
         options={options}

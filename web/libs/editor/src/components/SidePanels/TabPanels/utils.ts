@@ -178,6 +178,21 @@ export const panelComponents: { [key: string]: FC<PanelProps> } = {
   [HOST_VIEW_NAME]: Host as FC<PanelProps>,
 };
 
+// Titles are also drag IDs and persisted layout data. Translate only the rendered label.
+const tabKeys: Record<string, string> = {
+  regions: "editor.sidepanels.tab_regions",
+  history: "editor.sidepanels.tab_history",
+  relations: "editor.sidepanels.tab_relations",
+  info: "editor.sidepanels.tab_info",
+  comments: "editor.sidepanels.tab_comments",
+  custom: "editor.sidepanels.tab_custom",
+};
+
+export const tabLabel = (name: string, title: string, t: (key: string) => string) => {
+  if (name === "custom" && title && title !== customPanelView.title) return title;
+  return typeof tabKeys[name] === "string" ? t(tabKeys[name]) : title;
+};
+
 const panelViews = [
   {
     name: "regions",

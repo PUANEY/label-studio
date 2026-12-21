@@ -1,3 +1,4 @@
+import { useI18n } from "../../../i18n";
 import { useCopyText } from "@humansignal/core";
 import { IconEllipsis, IconLink } from "@humansignal/icons";
 import { Button, ToastType, useToast } from "@humansignal/ui";
@@ -8,6 +9,7 @@ import { emitRegionMenuAction } from "../../../utils/labelingTelemetry";
 import { ContextMenu, type ContextMenuAction, ContextMenuTrigger, type MenuActionOnClick } from "../../ContextMenu";
 
 export const RegionContextMenu: FC<{ item: any }> = observer(({ item }: { item: any }) => {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const regionLink = useMemo(() => {
     const url = new URL(window.location.href);
@@ -31,22 +33,22 @@ export const RegionContextMenu: FC<{ item: any }> = observer(({ item }: { item: 
       });
       ctx.dropdown?.close();
       toast.show({
-        message: "Region link copied to clipboard",
+        message: t("editor.sidepanels.region_link_copied"),
         type: ToastType.info,
       });
     },
-    [copyLink, item.annotation, item.id, item.type, toast],
+    [copyLink, item.annotation, item.id, item.type, toast, t],
   );
 
   const actions = useMemo<ContextMenuAction[]>(
     () => [
       {
-        label: "Copy Region Link",
+        label: t("editor.sidepanels.copy_region_link"),
         onClick: onCopyLink,
         icon: <IconLink />,
       },
     ],
-    [onCopyLink],
+    [onCopyLink, t],
   );
 
   return (

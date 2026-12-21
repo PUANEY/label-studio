@@ -1,10 +1,12 @@
 import { observer } from "mobx-react";
 import { IconRedo, IconRemove, IconUndo } from "@humansignal/icons";
 import { Button } from "@humansignal/ui";
+import { useI18n } from "../../i18n";
 import { cn } from "../../utils/bem";
 import "./HistoryActions.prefix.css";
 
 export const EditingHistory = observer(({ entity }) => {
+  const { t } = useI18n();
   const { history } = entity;
 
   return (
@@ -12,9 +14,9 @@ export const EditingHistory = observer(({ entity }) => {
       <Button
         variant="neutral"
         look="ghost"
-        aria-label="Undo"
+        aria-label={t("editor.bottombar.undo")}
         className="!p-0"
-        tooltip="Undo"
+        tooltip={t("editor.bottombar.undo")}
         disabled={!history?.canUndo}
         onClick={() => entity.undo()}
       >
@@ -23,9 +25,9 @@ export const EditingHistory = observer(({ entity }) => {
       <Button
         variant="neutral"
         look="ghost"
-        aria-label="Redo"
+        aria-label={t("editor.bottombar.redo")}
         className="!p-0"
-        tooltip="Redo"
+        tooltip={t("editor.bottombar.redo")}
         disabled={!history?.canRedo}
         onClick={() => entity.redo()}
         leading={<IconRedo />}
@@ -33,8 +35,8 @@ export const EditingHistory = observer(({ entity }) => {
       <Button
         look="ghost"
         variant="negative"
-        aria-label="Reset"
-        tooltip="Reset"
+        aria-label={t("editor.bottombar.reset")}
+        tooltip={t("editor.bottombar.reset")}
         className="!p-0"
         disabled={!history?.canUndo}
         onClick={() => history?.reset()}

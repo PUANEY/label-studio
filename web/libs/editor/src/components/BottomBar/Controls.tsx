@@ -15,6 +15,7 @@ import {
   resolveFlexibleRejectButtonTitle,
   resolveReviewBarCopy,
 } from "@humansignal/core";
+import { useI18n } from "../../i18n";
 import type { CustomButtonType } from "../../stores/CustomButton";
 import { cn } from "../../utils/bem";
 import { FF_REVIEWER_FLOW, FF_FIT_1304_STRICT_OVERLAP, isFF } from "../../utils/feature-flags";
@@ -49,12 +50,6 @@ type ControlButtonProps = {
   onClick: (e: React.MouseEvent) => void;
 };
 
-export const EMPTY_SUBMIT_TOOLTIP = "Empty annotations denied in this project";
-export const INCOMPLETE_SUBMIT_TOOLTIP = "Complete all regions before submitting";
-export const INCOMPLETE_UPDATE_TOOLTIP = "Complete all regions before updating";
-export const INCOMPLETE_ACCEPT_TOOLTIP = "Complete all regions before accepting";
-export const ALREADY_ACCEPTED_TOOLTIP = "You already accepted this annotation";
-
 /** Arrows move between rows; Escape closes. Enter/Space commit natively on the focused button. */
 function moveRejectMenuFocus(menu: HTMLElement, step: 1 | -1) {
   const items = [...menu.querySelectorAll<HTMLButtonElement>("[role='menuitem']:not([disabled])")];
@@ -86,6 +81,7 @@ const ControlButton = observer(({ button, disabled, onClick, variant, look }: Co
 
 export const Controls = controlsInjector<{ annotation: MSTAnnotation }>(
   observer(({ store, history, annotation }) => {
+    const { t } = useI18n();
     const isReview = store.hasInterface("review") || annotation.canBeReviewed;
     const isNotQuickView = store.hasInterface("topbar:prevnext");
     const historySelected = isDefined(store.annotationStore.selectedHistory);
@@ -183,14 +179,14 @@ export const Controls = controlsInjector<{ annotation: MSTAnnotation }>(
 
         const syntheticEvent = (event ?? { preventDefault() {} }) as React.MouseEvent;
         if (store.hasInterface("comments:reject")) {
-          handleActionWithComments(syntheticEvent, runReject, "Please enter a comment before rejecting");
+          handleActionWithComments(syntheticEvent, runReject, t("editor.bottombar.reject_comment"));
         } else {
           selected?.submissionInProgress();
           // commentFormSubmit is a no-op `() => {}` until the host wires it.
           void Promise.resolve(store.commentStore.commentFormSubmit()).then(runReject);
         }
       },
-      [annotation.id, closeRejectMenu, handleActionWithComments, store],
+      [annotation.id, closeRejectMenu, handleActionWithComments, store, t],
     );
 
     // The reject hotkeys live in AppStore but the comment gate and progress state live here,
@@ -242,13 +238,13 @@ export const Controls = controlsInjector<{ annotation: MSTAnnotation }>(
     if (isReview && annotation.isOwnReviewBlocked) {
       buttons.push(
         <div className={cn("controls").elem("skipped-info").toClassName()} key="own-review">
-          You can't review your own annotation
+          {t("editor.bottombar.cannot_review_own")}
         </div>,
       );
     } else if (isReview) {
       const hasChanges = Boolean(history?.canUndo || versions?.draft);
       const reviewState = normalizeReviewAcceptedState(annotation.acceptedState);
-      const reviewCopy = resolveReviewBarCopy(reviewState, hasChanges);
+      const reviewCopy = resolveReviewBarCopy(reviewState, hasChanges, t);
       const rejectDisabled = reviewDisabled;
       const customRejectButtons = toArray(customButtons.get("reject"));
       const hasCustomReject = customRejectButtons.length > 0;
@@ -303,7 +299,7 @@ export const Controls = controlsInjector<{ annotation: MSTAnnotation }>(
             </Typography>
             {isDefault && (
               <Badge variant="neutral" shape="rounded" size="small" data-testid="reject-action-default-badge">
-                Default
+                {t("editor.bottombar.default")}
               </Badge>
             )}
           </div>
@@ -325,7 +321,7 @@ export const Controls = controlsInjector<{ annotation: MSTAnnotation }>(
           <div
             ref={focusFirstRejectOption}
             role="menu"
-            aria-label="Reject options"
+            aria-label={t("editor.bottombar.reject_options")}
             className="flex w-[280px] flex-col gap-tightest p-tighter bg-neutral-surface"
             onKeyDown={(event: ReactKeyboardEvent<HTMLDivElement>) => {
               if (event.key === "Escape") {
@@ -371,7 +367,7 @@ export const Controls = controlsInjector<{ annotation: MSTAnnotation }>(
                 variant="negative"
                 look="outlined"
                 disabled={rejectDisabled}
-                aria-label="More reject options"
+                aria-label={t("editor.bottombar.more_reject_options")}
                 data-testid="bottombar-reject-menu"
                 leading={
                   <CaretDownIcon
@@ -390,14 +386,14 @@ export const Controls = controlsInjector<{ annotation: MSTAnnotation }>(
     } else if (annotation.skipped) {
       buttons.push(
         <div className={cn("controls").elem("skipped-info").toClassName()} key="skipped">
-          <ProhibitIcon /> Was skipped
+          <ProhibitIcon /> {t("editor.bottombar.was_skipped")}
         </div>,
       );
       buttons.push(<UnskipButton key="unskip" disabled={disabled} store={store} />);
     } else {
       if (store.hasInterface("skip")) {
         const onSkipWithComment = (e: React.MouseEvent, action: () => any) => {
-          handleActionWithComments(e, action, "Please enter a comment before skipping");
+          handleActionWithComments(e, action, t("editor.bottombar.skip_comment"));
         };
 
         buttons.push(<SkipButton key="skip" disabled={disabled} store={store} onSkipWithComment={onSkipWithComment} />);
@@ -443,7 +439,7 @@ export const Controls = controlsInjector<{ annotation: MSTAnnotation }>(
               }}
               data-testid={`bottombar-${isUpdate ? "update" : "submit"}-and-exit-button`}
             >
-              {`${isUpdate ? "Update" : "Submit"} and exit`}
+              {t(isUpdate ? "editor.bottombar.update_and_exit" : "editor.bottombar.submit_and_exit")}
             </Button>
           </div>
         );
@@ -451,19 +447,19 @@ export const Controls = controlsInjector<{ annotation: MSTAnnotation }>(
 
       if (userGenerate || (store.explore && !userGenerate && store.hasInterface("submit"))) {
         const title = hasIncompleteRegions
-          ? INCOMPLETE_SUBMIT_TOOLTIP
+          ? t("editor.bottombar.incomplete_submit")
           : overlapDisabled
             ? store.overlapReachedMessage
             : submitDisabled
-              ? EMPTY_SUBMIT_TOOLTIP
-              : "Save results: [ Ctrl+Enter ]";
+              ? t("editor.bottombar.empty_submit_denied")
+              : t("editor.bottombar.save_results_hint");
 
         buttons.push(
           <ButtonTooltip key="submit" title={title} className="whitespace-nowrap max-w-none">
             <div className={cn("controls").elem("tooltip-wrapper").toClassName()}>
               <ButtonGroup>
                 <Button
-                  aria-label="Submit current annotation"
+                  aria-label={t("editor.bottombar.submit_current_aria")}
                   name="submit"
                   className="w-[150px]"
                   disabled={isDisabled}
@@ -478,7 +474,7 @@ export const Controls = controlsInjector<{ annotation: MSTAnnotation }>(
                   }}
                   data-testid="bottombar-submit-button"
                 >
-                  Submit
+                  {t("editor.bottombar.submit")}
                 </Button>
                 {useExitOption ? (
                   <Dropdown.Trigger
@@ -491,7 +487,7 @@ export const Controls = controlsInjector<{ annotation: MSTAnnotation }>(
                   >
                     <Button
                       disabled={isDisabled}
-                      aria-label="Submit annotation"
+                      aria-label={t("editor.bottombar.submit_annotation_aria")}
                       data-testid="bottombar-submit-dropdown"
                       leading={<CaretDownIcon size={24} />}
                     />
@@ -509,12 +505,12 @@ export const Controls = controlsInjector<{ annotation: MSTAnnotation }>(
         const noChanges = isFF(FF_REVIEWER_FLOW) && !hasEditableChanges;
         const isUpdateDisabled = isDisabled || noChanges;
         const updateTitle = hasIncompleteRegions
-          ? INCOMPLETE_UPDATE_TOOLTIP
+          ? t("editor.bottombar.incomplete_update")
           : overlapDisabled
             ? store.overlapReachedMessage
             : noChanges
-              ? "No changes were made"
-              : "Update this task: [ Ctrl+Enter ]";
+              ? t("editor.bottombar.no_changes")
+              : t("editor.bottombar.update_hint");
         const button = (
           <ButtonTooltip key="update" title={updateTitle} className="whitespace-nowrap max-w-none">
             <div className={cn("controls").elem("tooltip-wrapper").toClassName()}>
@@ -535,7 +531,7 @@ export const Controls = controlsInjector<{ annotation: MSTAnnotation }>(
                   }}
                   data-testid="bottombar-update-button"
                 >
-                  {isUpdate ? "Update" : "Submit"}
+                  {t(isUpdate ? "editor.bottombar.update" : "editor.bottombar.submit")}
                 </Button>
                 {useExitOption ? (
                   <Dropdown.Trigger
@@ -544,7 +540,7 @@ export const Controls = controlsInjector<{ annotation: MSTAnnotation }>(
                   >
                     <Button
                       disabled={isUpdateDisabled}
-                      aria-label="Update annotation"
+                      aria-label={t("editor.bottombar.update_annotation_aria")}
                       data-testid="bottombar-update-dropdown"
                     >
                       <IconChevronDown />

@@ -10,6 +10,7 @@
  * Comparison logic lives in annotation-review-logic.ts.
  */
 
+import { t } from "../../../i18n";
 import { sameOriginFetch } from "@humansignal/core/lib/api-proxy/same-origin-fetch";
 import { Avatar, cnm, type ConfirmDialogContent } from "@humansignal/ui";
 import { IconWarning } from "@humansignal/icons";
@@ -156,7 +157,7 @@ export function autoReviewConfirmation({
     if (existingReviews?.has(pk)) alreadyReviewedCount++;
     const annotator = pkToAnnotator.get(pk);
     annotatorDecisions.push({
-      displayName: annotator?.displayName ?? `Annotation #${pk}`,
+      displayName: annotator?.displayName ?? `${t("editor.entities.annotation")} #${pk}`,
       user: annotator?.user ?? null,
       accepted,
     });
@@ -175,7 +176,7 @@ export function autoReviewConfirmation({
         totalDecisionCount={totalDecisionCount}
       />
     ),
-    okText: "Apply Reviews",
+    okText: t("editor.task_summary.apply_reviews"),
     cancelText: "Cancel",
     onOk: () => {
       commitAutoReview({ decisions })

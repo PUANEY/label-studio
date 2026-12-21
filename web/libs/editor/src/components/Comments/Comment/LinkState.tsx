@@ -1,3 +1,4 @@
+import { useI18n } from "../../../i18n";
 import { type FC, useMemo } from "react";
 import { observer } from "mobx-react";
 import chroma from "chroma-js";
@@ -44,6 +45,7 @@ type LinkedRegionProps = {
 };
 
 const LinkedRegion: FC<LinkedRegionProps> = observer(({ region, result, interactive, onUnlink }) => {
+  const { t } = useI18n();
   const itemColor = region?.background ?? region?.getOneColor?.();
   const isClassification: boolean = region.classification;
 
@@ -111,7 +113,7 @@ const LinkedRegion: FC<LinkedRegionProps> = observer(({ region, result, interact
             look="ghost"
             leading={<IconClose />}
             onClick={onUnlink}
-            aria-label="Unlink comment"
+            aria-label={t("editor.sidepanels.unlink_comment")}
           />
         </div>
       )}

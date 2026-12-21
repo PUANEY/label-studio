@@ -10,10 +10,10 @@ import { memo, type ReactElement } from "react";
 import { normalizeReviewAcceptedState, resolveReviewBarCopy } from "@humansignal/core";
 import { Tooltip, Button } from "@humansignal/ui";
 import { IconInfoOutline } from "@humansignal/icons";
+import { useI18n } from "../../i18n";
 import type { MSTStore } from "../../stores/types";
 import { FF_FIT_1304_STRICT_OVERLAP, isFF } from "../../utils/feature-flags";
 import { annotationActionProps, emitLabelingEvent } from "../../utils/labelingTelemetry";
-import { ALREADY_ACCEPTED_TOOLTIP, INCOMPLETE_ACCEPT_TOOLTIP } from "./Controls";
 
 type MixedInParams = {
   store: MSTStore;
@@ -55,20 +55,21 @@ type AcceptButtonProps = {
 
 export const AcceptButton = memo(
   observer(({ disabled, history, store }: AcceptButtonProps) => {
+    const { t } = useI18n();
     const annotation = store.annotationStore.selected;
     // changes in current sessions or saved draft
     const hasChanges = Boolean(history.canUndo || annotation.versions.draft);
-    const reviewCopy = resolveReviewBarCopy(normalizeReviewAcceptedState(annotation.acceptedState), hasChanges);
+    const reviewCopy = resolveReviewBarCopy(normalizeReviewAcceptedState(annotation.acceptedState), hasChanges, t);
     const hasIncompleteRegions = annotation.hasIncompleteRegions;
     // FIT-3230: the reviewer's own live accept spends a plain Accept; Fix + Accept and other
     // reviewers' Accept stay available (multi-layer review).
     const ownAcceptIsLive = Boolean(annotation.acceptedByCurrentUser) && !hasChanges;
     const isDisabled = disabled || hasIncompleteRegions || ownAcceptIsLive;
     const tooltip = hasIncompleteRegions
-      ? INCOMPLETE_ACCEPT_TOOLTIP
+      ? t("editor.bottombar.incomplete_accept")
       : ownAcceptIsLive
-        ? ALREADY_ACCEPTED_TOOLTIP
-        : "Accept annotation: [ Ctrl+Enter ]";
+        ? t("editor.bottombar.already_accepted")
+        : t("editor.bottombar.accept_hint");
 
     return (
       <Tooltip title={tooltip} disabled={!store.settings.enableTooltips} className="whitespace-nowrap max-w-none">
@@ -97,7 +98,6 @@ export const AcceptButton = memo(
 export const RejectButtonDefinition = {
   id: "reject",
   name: "reject",
-  title: "Reject",
   variant: "negative",
   look: "outlined",
   ariaLabel: "reject-annotation",
@@ -120,6 +120,7 @@ const MANAGER_ROLES = ["OW", "AD", "MA"];
 
 export const SkipButton = memo(
   observer(({ disabled, store, onSkipWithComment }: SkipButtonProps) => {
+    const { t } = useI18n();
     const task = store.task;
     const isEnterprise = (window as any).APP_SETTINGS?.billing?.enterprise;
     const skipDisabled = isEnterprise ? (task as any)?.allow_skip === false : false;
@@ -133,15 +134,15 @@ export const SkipButton = memo(
     const tooltip: string = overlapReached
       ? store.overlapReachedMessage
       : canSkip
-        ? "Cancel (skip) task [ Ctrl+Space ]"
-        : "This task cannot be skipped";
+        ? t("editor.bottombar.skip_hint")
+        : t("editor.bottombar.cannot_skip");
 
     const showInfoIcon = skipDisabled && hasForceSkipPermission;
 
     return (
       <>
         {showInfoIcon && (
-          <Tooltip title="Annotators and Reviewers will not be able to skip this task">
+          <Tooltip title={t("editor.bottombar.skip_disabled_hint")}>
             <IconInfoOutline width={20} height={20} className="text-neutral-content ml-auto cursor-pointer" />
           </Tooltip>
         )}
@@ -175,7 +176,7 @@ export const SkipButton = memo(
           }}
           data-testid="bottombar-skip-button"
         >
-          Skip
+          {t("editor.bottombar.skip")}
         </Button>
       </>
     );
@@ -184,10 +185,11 @@ export const SkipButton = memo(
 
 export const UnskipButton = memo(
   observer(({ disabled, store }: { disabled: boolean; store: MSTStore }) => {
+    const { t } = useI18n();
     return (
       <Button
         key="cancel-skip"
-        tooltip="Cancel skip: []"
+        tooltip={t("editor.bottombar.cancel_skip")}
         aria-label="cancel-skip"
         look="outlined"
         disabled={disabled}
@@ -200,7 +202,7 @@ export const UnskipButton = memo(
         }}
         data-testid="bottombar-unskip-button"
       >
-        Cancel skip
+        {t("editor.bottombar.cancel_skip")}
       </Button>
     );
   }),

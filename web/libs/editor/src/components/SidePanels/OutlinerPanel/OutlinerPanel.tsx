@@ -1,3 +1,4 @@
+import { useI18n } from "../../../i18n";
 import { observer } from "mobx-react";
 import { type FC, useCallback, useEffect, useMemo, useState } from "react";
 import { cn } from "../../../utils/bem";
@@ -27,6 +28,7 @@ const OutlinerFFClasses: string[] = [];
 OutlinerFFClasses.push("ff_hide_all_regions");
 
 const OutlinerPanelComponent: FC<OutlinerPanelProps> = ({ regions, ...props }) => {
+  const { t } = useI18n();
   const [group, setGroup] = useState<GroupingOptions>(regions.group);
   const onOrderingChange = useCallback(
     (value: OrderingOptions) => {
@@ -57,7 +59,7 @@ const OutlinerPanelComponent: FC<OutlinerPanelProps> = ({ regions, ...props }) =
   regions.setGrouping(group);
 
   return (
-    <PanelBase {...props} name="outliner" mix={OutlinerFFClasses} title="Outliner">
+    <PanelBase {...props} name="outliner" mix={OutlinerFFClasses} title={t("editor.sidepanels.outliner")}>
       <ViewControls
         ordering={regions.sort}
         regions={regions}
@@ -110,24 +112,24 @@ const OutlinerStandAlone: FC<OutlinerPanelProps> = ({ regions }) => {
   );
 };
 
-const OutlinerEmptyState = () => (
-  <EmptyState
-    icon={<IconLsLabeling width={24} height={24} />}
-    header="Labeled regions will appear here"
-    description={
-      <>
-        <span>
-          Start labeling and track your results
-          <br />
-          using this panel
-        </span>
-      </>
-    }
-    learnMore={{ href: getDocsUrl("guide/labeling"), text: "Learn more", testId: "regions-panel-learn-more" }}
-  />
-);
+const OutlinerEmptyState = () => {
+  const { t } = useI18n();
+  return (
+    <EmptyState
+      icon={<IconLsLabeling width={24} height={24} />}
+      header={t("editor.sidepanels.outliner_empty")}
+      description={t("editor.sidepanels.outliner_empty_hint")}
+      learnMore={{
+        href: getDocsUrl("guide/labeling"),
+        text: t("editor.sidepanels.learn_more"),
+        testId: "regions-panel-learn-more",
+      }}
+    />
+  );
+};
 
 const OutlinerTreeComponent: FC<OutlinerTreeComponentProps> = observer(({ regions }) => {
+  const { t } = useI18n();
   const allRegionsHidden = regions?.regions?.length > 0 && regions?.filter?.length === 0;
   const hasClassifications = regions?.classificationAreas?.length > 0;
   const hasContent = regions?.regions?.length > 0 || hasClassifications;
@@ -143,9 +145,11 @@ const OutlinerTreeComponent: FC<OutlinerTreeComponentProps> = observer(({ region
       {allRegionsHidden && !hasClassifications ? (
         <div className={cn("filters-info").toClassName()}>
           <IconInfo width={21} height={20} />
-          <div className={cn("filters-info").elem("filters-title").toClassName()}>All regions hidden</div>
+          <div className={cn("filters-info").elem("filters-title").toClassName()}>
+            {t("editor.sidepanels.outliner_all_hidden")}
+          </div>
           <div className={cn("filters-info").elem("filters-description").toClassName()}>
-            Adjust or remove the filters to view
+            {t("editor.sidepanels.outliner_adjust_filters")}
           </div>
         </div>
       ) : hasContent ? (
@@ -157,10 +161,12 @@ const OutlinerTreeComponent: FC<OutlinerTreeComponentProps> = observer(({ region
                 <div className={cn("filters-info").toClassName()}>
                   <IconInfo width={21} height={20} />
                   <div className={cn("filters-info").elem("filters-title").toClassName()}>
-                    There {hiddenRegions === 1 ? "is" : "are"} {hiddenRegions} hidden region{hiddenRegions > 1 && "s"}
+                    {hiddenRegions === 1
+                      ? t("editor.sidepanels.hidden_region")
+                      : t("editor.sidepanels.hidden_regions", { count: hiddenRegions })}
                   </div>
                   <div className={cn("filters-info").elem("filters-description").toClassName()}>
-                    Adjust or remove filters to view
+                    {t("editor.sidepanels.outliner_adjust_filters")}
                   </div>
                 </div>
               )

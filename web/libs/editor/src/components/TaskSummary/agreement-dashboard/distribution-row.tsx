@@ -18,6 +18,7 @@
  * The label cell gets a chevron toggle when any data cell visually overflows,
  * matching the V1 behavior.
  */
+import { useI18n } from "../../../i18n";
 import { useLayoutEffect, useRef, useState } from "react";
 import { cnm } from "@humansignal/ui";
 import { IconChevronDown } from "@humansignal/icons";
@@ -126,6 +127,7 @@ export const DistributionRow = ({
   dimensionLabelColors,
   includePredictions = false,
 }: DistributionRowProps) => {
+  const { t } = useI18n();
   const [isExpanded, setIsExpanded] = useState(false);
   const [hasOverflow, setHasOverflow] = useState(false);
   const rowRef = useRef<HTMLTableRowElement>(null);
@@ -165,7 +167,7 @@ export const DistributionRow = ({
               Distribution
             </button>
           ) : (
-            <span className="font-semibold text-neutral-content">Distribution</span>
+            <span className="font-semibold text-neutral-content">{t("editor.task_summary.distribution")}</span>
           )}
           <span className="text-xs text-neutral-content-subtle">
             {includePredictions ? `${totalAnnotations} participants` : `${totalAnnotations} annotations`}

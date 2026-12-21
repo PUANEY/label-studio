@@ -1,8 +1,16 @@
+import { getLocale, setLocale } from "../../../../i18n";
 import { render, fireEvent } from "@testing-library/react";
 import { ResultItem, RegionDetailsMain, RegionDetailsMeta } from "../RegionDetails";
 import * as regionEditorModule from "../RegionEditor";
 
 describe("RegionDetails", () => {
+  let previous: ReturnType<typeof getLocale>;
+  beforeEach(() => {
+    previous = getLocale();
+    setLocale("en-US");
+  });
+  afterEach(() => setLocale(previous));
+
   beforeEach(() => {
     spyOn(regionEditorModule, "RegionEditor").mockReturnValue(null);
   });

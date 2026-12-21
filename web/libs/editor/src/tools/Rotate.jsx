@@ -3,17 +3,20 @@ import { types } from "mobx-state-tree";
 
 import BaseTool from "./Base";
 import ToolMixin from "../mixins/Tool";
+import { useI18n } from "../i18n";
 import { Tool } from "../components/Toolbar/Tool";
 import { ArrowClockwiseIcon, ArrowCounterClockwiseIcon } from "@humansignal/icons";
 
 const ToolView = observer(({ item }) => {
+  const { t } = useI18n();
+
   return (
     <>
       <Tool
         active={item.selected}
         icon={<ArrowCounterClockwiseIcon />}
         ariaLabel="rotate-left"
-        label="Rotate Left"
+        label={t("editor.tools.rotate_left")}
         shortcut="tool:rotate-left"
         onClick={() => {
           item.rotate(-90);
@@ -23,7 +26,7 @@ const ToolView = observer(({ item }) => {
         active={item.selected}
         icon={<ArrowClockwiseIcon />}
         ariaLabel="rotate-right"
-        label="Rotate Right"
+        label={t("editor.tools.rotate_right")}
         shortcut="tool:rotate-right"
         onClick={() => {
           item.rotate(90);

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { getLocale, setLocale } from "../../i18n";
 import { Hotkey } from "../../core/Hotkey";
 import Settings from "./Settings";
 
@@ -22,7 +23,10 @@ describe("classic editor hotkey settings", () => {
   const originalPath = window.location.pathname;
   const originalNamespaces = Hotkey.namespaces;
 
+  let originalLocale;
   beforeEach(() => {
+    originalLocale = getLocale();
+    setLocale("en-US");
     // Other Bun files permanently mockModule Hotkey without namespaces().
     // HotkeysDescription calls it when the Hotkeys tab mounts — restore a stub so
     // this file stays order-independent (bun-testing: mockModule is process-global).
@@ -32,6 +36,7 @@ describe("classic editor hotkey settings", () => {
   });
 
   afterEach(() => {
+    act(() => setLocale(originalLocale));
     Hotkey.namespaces = originalNamespaces;
     window.history.pushState({}, "", originalPath);
   });
@@ -46,6 +51,20 @@ describe("classic editor hotkey settings", () => {
       "href",
       "/user/account/hotkeys?project=321",
     );
+  });
+
+  it("updates the open dialog and video tab without replacing the selected pane", () => {
+    const store = createStore();
+    store.annotationStore.names = { toJSON: () => ({ video: "video" }), get: () => ({ type: "video" }) };
+    render(<Settings store={store} />);
+    const general = screen.getByRole("tab", { name: "General" });
+    expect(screen.getByRole("tab", { name: "Video" })).toBeInTheDocument();
+    act(() => setLocale("zh-CN"));
+    expect(screen.getByRole("tab", { name: "常规" })).toBe(general);
+    expect(screen.getByRole("tab", { name: "视频" })).toBeInTheDocument();
+    expect(screen.getByText("标注界面设置")).toBeInTheDocument();
+    expect(screen.getByText("标注快捷键")).toBeInTheDocument();
+    expect(screen.getByText("使用快捷键快速选择标签")).toBeInTheDocument();
   });
 
   it("pads tab content inside the edge-to-edge dialog body", () => {

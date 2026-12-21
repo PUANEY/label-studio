@@ -5,7 +5,8 @@ import { cn } from "../../../utils/bem";
 import { DEFAULT_PANEL_HEIGHT } from "../constants";
 import "./Tabs.prefix.css";
 import { type BaseProps, Side, type TabProps } from "./types";
-import { determineDroppableArea, determineLeftOrRight, HOST_VIEW_NAME } from "./utils";
+import { useI18n } from "../../../i18n";
+import { determineDroppableArea, determineLeftOrRight, HOST_VIEW_NAME, tabLabel } from "./utils";
 import { Button } from "../../../common/Button/Button";
 
 const classAddedTabs: (Element | undefined)[] = [];
@@ -54,6 +55,7 @@ const Tab = ({
   checkSnap,
   badge,
 }: TabProps) => {
+  const { t } = useI18n();
   const tabRef = useRef<HTMLDivElement>();
   const ghostTabRef = useRef<HTMLDivElement>();
   const dragging = useRef(false);
@@ -158,7 +160,7 @@ const Tab = ({
     [],
   );
 
-  const Label = () => (
+  const label = (
     <div
       id={`${panelKey}_${tabIndex}_droppable`}
       className={cn("panel-tabs")
@@ -167,7 +169,7 @@ const Tab = ({
         .toClassName()}
     >
       {!locked && <IconOutlinerDrag className={cn("panel-tabs").elem("icon").toClassName()} />}
-      {tabText}
+      {tabLabel(name, tabText, t)}
       {badge && <span className={cn("panel-tabs").elem("badge").toClassName()} aria-hidden="true" />}
     </div>
   );
@@ -179,7 +181,7 @@ const Tab = ({
         id={`${tabText}-draggable`}
         ref={tabRef as any}
       >
-        <Label />
+        {label}
       </div>
       <div
         ref={ghostTabRef as any}
@@ -191,7 +193,7 @@ const Tab = ({
           overflow: "hidden",
         }}
       >
-        <Label />
+        {label}
         {shouldShowGhostTab && <div className={cn("panel-tabs").elem("contents").toClassName()}>{children}</div>}
       </div>
     </div>

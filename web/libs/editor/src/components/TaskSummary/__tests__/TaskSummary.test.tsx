@@ -1,5 +1,8 @@
+import { strictEqual } from "node:assert";
+import React from "react";
 import type { ReactElement } from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import { getLocale, setLocale } from "../../../i18n";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { MSTAnnotation, MSTStore } from "../../../stores/types";
 import TaskSummary from "../TaskSummary";
@@ -188,7 +191,10 @@ describe("TaskSummary", () => {
   const originalIntersectionObserver = globalThis.IntersectionObserver;
   const originalFetch = globalThis.fetch;
 
+  let previousLocale: ReturnType<typeof getLocale>;
   beforeEach(() => {
+    previousLocale = getLocale();
+    setLocale("en-US");
     mock.clearAllMocks();
 
     globalThis.fetch = jest.fn().mockResolvedValue({
@@ -231,8 +237,22 @@ describe("TaskSummary", () => {
   });
 
   afterEach(() => {
+    act(() => setLocale(previousLocale));
     globalThis.IntersectionObserver = originalIntersectionObserver;
     globalThis.fetch = originalFetch;
+  });
+
+  it("updates headings, cards and columns on locale change", () => {
+    renderWithQueryClient(
+      React.createElement(TaskSummary, { annotations: [createMockAnnotation()], store: createMockStore() }),
+    );
+    const card = screen.getByText("Annotations");
+    act(() => setLocale("zh-CN"));
+    screen.getByText("任务摘要");
+    screen.getByText("任务数据");
+    strictEqual(screen.getByText("标注"), card);
+    screen.getByText("预测");
+    screen.getByText("标注员");
   });
 
   it("renders the main headings", () => {

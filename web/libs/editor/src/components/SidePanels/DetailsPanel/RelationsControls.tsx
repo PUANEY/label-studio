@@ -1,3 +1,4 @@
+import { useI18n } from "../../../i18n";
 import { Button } from "@humansignal/ui";
 import { observer } from "mobx-react";
 import { type FC, useCallback } from "react";
@@ -20,6 +21,7 @@ interface ToggleRelationsVisibilityButtonProps {
 }
 
 const ToggleRelationsVisibilityButton = observer<FC<ToggleRelationsVisibilityButtonProps>>(({ relationStore }) => {
+  const { t } = useI18n();
   const toggleRelationsVisibility = useCallback(
     (e: any) => {
       e.preventDefault();
@@ -47,7 +49,7 @@ const ToggleRelationsVisibilityButton = observer<FC<ToggleRelationsVisibilityBut
       size="small"
       disabled={isDisabled}
       onClick={toggleRelationsVisibility}
-      aria-label={isAllHidden ? "Show all" : "Hide all"}
+      aria-label={isAllHidden ? t("editor.sidepanels.show_all") : t("editor.sidepanels.hide_all")}
       icon={
         isAllHidden ? (
           <IconOutlinerEyeClosed width={16} height={16} />
@@ -55,7 +57,7 @@ const ToggleRelationsVisibilityButton = observer<FC<ToggleRelationsVisibilityBut
           <IconOutlinerEyeOpened width={16} height={16} />
         )
       }
-      tooltip={isAllHidden ? "Show all" : "Hide all"}
+      tooltip={isAllHidden ? t("editor.sidepanels.show_all") : t("editor.sidepanels.hide_all")}
       tooltipTheme="dark"
     />
   );
@@ -66,6 +68,7 @@ interface ToggleRelationsOrderButtonProps {
 }
 
 const ToggleRelationsOrderButton = observer<FC<ToggleRelationsOrderButtonProps>>(({ relationStore }) => {
+  const { t } = useI18n();
   const toggleRelationsOrder = useCallback(
     (e: any) => {
       e.preventDefault();
@@ -88,9 +91,9 @@ const ToggleRelationsOrderButton = observer<FC<ToggleRelationsOrderButtonProps>>
       size="small"
       onClick={toggleRelationsOrder}
       disabled={isDisabled}
-      aria-label={isAsc ? "Order by oldest" : "Order by newest"}
+      aria-label={isAsc ? t("editor.sidepanels.oldest") : t("editor.sidepanels.newest")}
       icon={isAsc ? <IconSortUp /> : <IconSortDown />}
-      tooltip={isAsc ? "Order by oldest" : "Order by newest"}
+      tooltip={isAsc ? t("editor.sidepanels.oldest") : t("editor.sidepanels.newest")}
       tooltipTheme="dark"
     />
   );

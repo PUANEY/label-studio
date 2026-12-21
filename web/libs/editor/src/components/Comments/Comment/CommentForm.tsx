@@ -1,3 +1,4 @@
+import { useI18n } from "../../../i18n";
 import { type FC, type MouseEventHandler, useCallback, useEffect, useRef, useState, useMemo } from "react";
 import { observer } from "mobx-react";
 
@@ -27,6 +28,7 @@ const ROWS = 1;
 const MAX_HEIGHT = 120;
 
 export const CommentForm: FC<CommentFormProps> = observer(({ commentStore, annotationStore, inline = true }) => {
+  const { t } = useI18n();
   const formRef = useRef<HTMLFormElement>(null);
   const textAreaRef = useRef<HTMLTextAreaElement>(null);
   const clearTooltipMessage = () => commentStore.setTooltipMessage("");
@@ -154,7 +156,7 @@ export const CommentForm: FC<CommentFormProps> = observer(({ commentStore, annot
         <TextArea
           ref={textAreaRef}
           name="comment"
-          placeholder="Add a comment"
+          placeholder={t("editor.sidepanels.add_comment")}
           aria-label="TextArea Input"
           data-testid="textarea-input"
           value={text}
