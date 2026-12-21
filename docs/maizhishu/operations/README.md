@@ -11,7 +11,7 @@
 |---|---|
 | [01 部署拓扑与启动顺序](./01-deployment-topology.md) | 组件、端口、依赖关系、启动顺序、单机与多机部署 |
 | [02 环境要求与容量规划](./02-environment-and-capacity.md) | 硬件 / OS / 网络要求、离线安装包内容、可配置的容量与限额默认值、待客户提供项 |
-| [03 部署脚本手册](./03-script-manual.md) | `scripts/mzs/ops` 的 9 个真实子命令（config / preflight / deploy / migrate / backup / restore / upgrade / rollback / inspect）的用法、默认只出计划的确认方式、每个命令的已知缺口，以及尚未提供的 bootstrap / scale / https |
+| [03 部署脚本手册](./03-script-manual.md) | `scripts/mzs/ops` 的 10 个真实子命令（config / preflight / drift / deploy / migrate / backup / restore / upgrade / rollback / inspect）的用法、默认只出计划的确认方式与发布门槛、每个命令的已知缺口，以及尚未提供的 bootstrap / scale / https |
 | [04 备份、恢复与回滚](./04-backup-restore-rollback.md) | 带编号的备份、恢复演练、回滚流程与审批要求（按真实命令） |
 | [O1 本地隔离演练记录](./o1-local-drill.md) | 2026-12-21 的实跑记录：哪些已实测、哪些只做了计划验证、发现的缺口 |
 | [05 故障排查](./05-troubleshooting.md) | 按症状查原因：登录、权限、后台任务、推理、交付、存储、证书等 |
