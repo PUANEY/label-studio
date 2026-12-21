@@ -12,6 +12,7 @@ import { SystemUsersPage } from "./SystemUsersPage";
 export const SystemPage = {
   path: "/system",
   title: () => t("system.title"),
+  exact: true,
   component: () => <Redirect to="/system/users" />,
   pages: {
     users: {

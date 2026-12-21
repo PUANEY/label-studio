@@ -20,12 +20,13 @@ import { preferSiblingFilterType } from "./child_filter_types";
 import { validateFilterSnapshot } from "./filter_snapshot_utils";
 import { clearPersonalColumnOrder } from "../../components/Common/Table/columnOrderStorage";
 import { clearUnavailableVirtualFilters } from "./unavailable_filters";
+import { t } from "../../i18n";
 
 export const Tab = types
   .model("View", {
     id: StringOrNumberID,
 
-    title: "Tasks",
+    title: t("dm.tabs.tasks"),
     oldTitle: types.maybeNull(types.string),
 
     key: types.optional(types.string, guidGenerator),

@@ -21,14 +21,14 @@ export const SystemPageLayout = ({
   children: ReactNode;
   footer?: ReactNode;
 }) => (
-  <div className="flex flex-col gap-wide p-wide" data-testid="mzs-system-page">
+  <div className="mzs-page-frame flex flex-col gap-wide p-wide" data-testid="mzs-system-page">
     <div className="flex flex-wrap items-center justify-between gap-tight">
       <Typography variant="headline" size="small" className="text-xl font-semibold">
         {title}
       </Typography>
       {actions}
     </div>
-    <Card size="compact" className="flex flex-col gap-wide">
+    <Card size="compact" className="mzs-content-card flex flex-col gap-wide">
       {filters && <div className="flex flex-wrap items-center gap-tight">{filters}</div>}
       {children}
       {footer}

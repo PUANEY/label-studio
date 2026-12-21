@@ -132,7 +132,7 @@ export const Sidebar = ({ collapsed, onToggleCollapsed, mobileOpen, onCloseMobil
     const stateClass = active
       ? "bg-[var(--mzs-nav-active-bg)] text-[var(--mzs-nav-active-fg)] font-medium"
       : "text-neutral-content hover:bg-[var(--mzs-nav-hover-bg)]";
-    const sizeClass = collapsed ? "justify-center h-10 px-0" : "h-10 px-tight";
+    const sizeClass = collapsed ? "justify-center h-12 px-0" : "h-12 px-tight";
     const indent = collapsed ? "" : depth > 0 ? "pl-8" : "";
 
     if (!path || !available) {
@@ -219,7 +219,7 @@ export const Sidebar = ({ collapsed, onToggleCollapsed, mobileOpen, onCloseMobil
                   look="ghost"
                   variant="neutral"
                   align="left"
-                  className="w-full h-10 px-tight justify-start text-sm font-normal"
+                  className="w-full h-12 px-tight justify-start text-sm font-normal"
                   aria-expanded={open}
                   onClick={() => toggleGroup(node.id)}
                   leading={<Icon className="w-5 h-5 shrink-0" />}
@@ -241,7 +241,7 @@ export const Sidebar = ({ collapsed, onToggleCollapsed, mobileOpen, onCloseMobil
           look="ghost"
           variant="neutral"
           align="left"
-          className={`w-full h-10 px-tight text-sm font-normal ${collapsed ? "justify-center px-0" : "justify-start"}`}
+          className={`w-full h-12 px-tight text-sm font-normal ${collapsed ? "justify-center px-0" : "justify-start"}`}
           onClick={onToggleCollapsed}
           aria-label={collapsed ? t("shell.expandMenu") : t("shell.collapseMenu")}
           leading={<SidebarSimpleIcon className="w-5 h-5 shrink-0" />}

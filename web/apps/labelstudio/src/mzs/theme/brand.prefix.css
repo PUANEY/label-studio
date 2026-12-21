@@ -62,19 +62,19 @@
   --primary_link: var(--color-blueberry-600);
 
   /* 壳层 */
-  --mzs-sidebar-width: 240px;
-  --mzs-sidebar-collapsed-width: 64px;
-  --mzs-topbar-height: 56px;
+  --mzs-sidebar-width: 284px;
+  --mzs-sidebar-collapsed-width: 72px;
+  --mzs-topbar-height: 82px;
   --mzs-brand: var(--color-blueberry-500);
   --mzs-brand-ink: #ffffff;
-  --mzs-page-bg: #f5f7fa;
+  --mzs-page-bg: #f4f7fb;
   --mzs-sidebar-bg: #ffffff;
   --mzs-topbar-bg: #ffffff;
   --mzs-divider: var(--color-neutral-border-subtler);
-  --mzs-nav-active-bg: var(--color-blueberry-000);
+  --mzs-nav-active-bg: #eef7ff;
   --mzs-nav-active-fg: var(--color-blueberry-600);
-  --mzs-nav-hover-bg: var(--color-neutral-surface-hover);
-  --mzs-table-head-bg: #f7f9fc;
+  --mzs-nav-hover-bg: #f7faff;
+  --mzs-table-head-bg: #f5f8fc;
 }
 
 [data-color-scheme="dark"] {
@@ -131,6 +131,136 @@
   --mzs-nav-active-fg: var(--color-primary-content);
   --mzs-nav-hover-bg: var(--color-neutral-surface-hover);
   --mzs-table-head-bg: var(--color-neutral-surface-inset);
+}
+
+/* Screenshot-aligned MZS page rhythm. Keep these rules scoped to the custom shell so
+   editor/DM native surfaces retain their own layout contracts. */
+.mzs-page-frame {
+  min-height: calc(100vh - var(--mzs-topbar-height));
+  padding: 40px 40px 48px;
+}
+
+.mzs-page-frame > [data-testid="mzs-page-layout"],
+.mzs-page-frame > [data-testid="mzs-system-page"] {
+  min-width: 0;
+}
+
+.mzs-page-frame [data-testid="mzs-table-footer"] {
+  min-height: 64px;
+  align-items: center;
+  border-top: 1px solid var(--mzs-divider);
+  padding-top: 0;
+}
+
+@media (max-width: 900px) {
+  .mzs-page-frame {
+    padding: 24px;
+  }
+}
+
+.mzs-content-card {
+  border: 1px solid #e7edf5;
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgb(17 32 52 / 2%);
+  overflow: hidden;
+}
+
+.mzs-content-card > [data-testid="mzs-table-footer"] {
+  margin-top: auto;
+  padding-inline: 8px;
+}
+
+.mzs-page-frame > .flex:first-child h1,
+.mzs-page-frame > .flex:first-child [class*="headline"] {
+  letter-spacing: -0.02em;
+}
+
+.mzs-page-frame button {
+  border-radius: 8px;
+}
+
+.mzs-page-frame input,
+.mzs-page-frame textarea,
+.mzs-page-frame [role="combobox"] {
+  border-radius: 8px;
+}
+
+@media (min-width: 1200px) {
+  .mzs-page-frame {
+    padding-inline: 40px;
+  }
+}
+
+/* Cross-route visual contract: legacy pages, DM, editor and MZS pages share the same
+   surface geometry while component-specific layout rules remain local. */
+.card,
+.mzs-content-card {
+  border-radius: 14px;
+  border-color: #e7edf5;
+  box-shadow: 0 1px 2px rgb(17 32 52 / 2%);
+}
+
+.card__header {
+  min-height: 56px;
+  border-bottom-color: #edf1f6;
+}
+
+.card__content {
+  padding: 20px;
+}
+
+.ant-modal-content,
+.ant-drawer-content,
+.ant-popover-inner {
+  border-radius: 14px;
+  box-shadow: 0 16px 48px rgb(17 32 52 / 16%);
+}
+
+.ant-modal-header,
+.ant-drawer-header {
+  border-bottom-color: #edf1f6;
+}
+
+.ant-input,
+.ant-input-affix-wrapper,
+.ant-select-selector,
+.ant-picker,
+.ant-btn {
+  border-radius: 8px !important;
+}
+
+.ant-btn-primary,
+.button-ls.button-ls_primary {
+  border-radius: 8px;
+  background: var(--mzs-brand);
+}
+
+.global-error {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 56px 40px;
+  color: var(--color-neutral-content);
+  background: var(--mzs-page-bg);
+}
+
+.global-error__details {
+  border: 1px solid var(--mzs-divider);
+  border-radius: 10px;
+  background: var(--mzs-sidebar-bg);
+}
+
+.mzs-account-shell {
+  min-height: calc(100vh - var(--mzs-topbar-height));
+  background: var(--mzs-page-bg);
+}
+
+.mzs-account-shell .card {
+  border-radius: 14px;
+  border-color: #e7edf5;
+}
+
+.mzs-account-shell .sidebar-menu {
+  border-color: var(--mzs-divider);
 }
 
 body {

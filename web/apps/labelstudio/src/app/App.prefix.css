@@ -1,11 +1,11 @@
 @import "../themes/default/variables.prefix.css";
 
 body {
-  --header-height: 48px;
+  --header-height: 82px;
   --menu-animation-duration: 0.15s;
   --menu-animation-curve: cubic-bezier(0.21, 1.04, 0.68, 1);
   --menu-animation-start: -10px;
-  --menu-sidebar-width: 240px;
+  --menu-sidebar-width: 284px;
 
   margin: 0;
   color: var(--color-neutral-content);

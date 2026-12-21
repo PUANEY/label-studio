@@ -169,6 +169,12 @@ export const zhCN = {
   "dm.filterFailed": "筛选没有生效，请刷新后重试",
   "dm.filterConflict": "当前视图的筛选条件是「或」，无法叠加状态快捷筛选；请先改为「且」或清空其它筛选。",
   "dm.bar": "数据管理工具条",
+  "dm.settings": "设置",
+  "dm.labeling": "标注",
+  "dm.instructions": "说明",
+  "dm.labelingInstructions": "标注说明",
+  "dm.projectDeleted": "项目已删除或尚未创建",
+  "dm.backToProjects": "返回项目列表",
 
   /* 预标注触发 */
   "prelabel.title": "开始智能预标注",
@@ -754,6 +760,12 @@ export const enUS: Record<I18nKey, string> = {
   "dm.filterConflict":
     "This view uses OR filters, so the status quick filter cannot be added. Switch it to AND or clear the other filters first.",
   "dm.bar": "Data manager toolbar",
+  "dm.settings": "Settings",
+  "dm.labeling": "Labeling",
+  "dm.instructions": "Instructions",
+  "dm.labelingInstructions": "Labeling Instructions",
+  "dm.projectDeleted": "Project was deleted or not yet created",
+  "dm.backToProjects": "Back to projects",
 
   /* Prelabel trigger */
   "prelabel.title": "Start smart prelabeling",

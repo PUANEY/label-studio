@@ -39,14 +39,18 @@ export const OrderButton = injector(
           }}
         />
 
-        <Tooltip title={isLocked ? lockedTooltip : ordering?.desc ? "Sort ascending" : "Sort descending"}>
+        <Tooltip
+          title={
+            isLocked ? lockedTooltip : ordering?.desc ? t("dm.toolbar.sort_ascending") : t("dm.toolbar.sort_descending")
+          }
+        >
           <Button
             size={size}
             look="outlined"
             variant="neutral"
             disabled={!ordering || isLocked}
             onClick={() => view.setOrdering(ordering?.field)}
-            aria-label={ordering?.desc ? "Sort ascending" : "Sort descending"}
+            aria-label={ordering?.desc ? t("dm.toolbar.sort_ascending") : t("dm.toolbar.sort_descending")}
             data-testid="dm-order-button"
           >
             {ordering?.desc ? <ArrowUpIcon size={14} weight="bold" /> : <ArrowDownIcon size={14} weight="bold" />}

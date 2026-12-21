@@ -120,7 +120,7 @@ const AccountSettingsPage = () => {
   );
 
   return (
-    <div className={styles.accountSettings}>
+    <div className={`${styles.accountSettings} mzs-account-shell`}>
       <SidebarMenu menuItems={menuItems} path={AccountSettingsPage.path}>
         <Switch>
           <Route path={`${match.path}/:sectionId`} component={AccountSettingsSection} />
