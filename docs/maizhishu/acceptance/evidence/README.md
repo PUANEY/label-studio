@@ -5,50 +5,61 @@
 
 ## 真实已认证浏览器证据
 
-已用 Cindy user-browser 在 8082 打开并实际渲染页面。浏览器 `screenshot` 已逐页查看真实像素，未使用未认证离屏渲染冒充验收。
+以下 01–16 截图均由已认证的 `cindy_browser` user-browser 在 8082 实际 SPA 页面中查看后，从 Cindy 内容寻址媒体目录复制到本目录；没有使用未认证离屏渲染截图。
 
-当前仓库内可落盘的截图：
+```text
+all-routes/01-home.png
+all-routes/02-projects.png
+all-routes/03-create-project.png
+all-routes/04-models.png
+all-routes/05-project-settings.png
+all-routes/06-prelabel-settings.png
+all-routes/07-prelabel-trigger.png
+all-routes/08-delivery-center.png
+all-routes/09-task-center.png
+all-routes/10-system-users.png
+all-routes/11-system-roles.png
+all-routes/12-role-permissions.png
+all-routes/13-system-menus.png
+all-routes/14-datamanager.png
+all-routes/15-annotation-editor.png
+all-routes/16-account-theme-language.png
+```
 
-- `all-routes/01-home-authenticated-8080.png`：此前保存的已认证 MZS 首页截图（8080 标签页）
-
-注意：当前 user-browser 的截图接口只返回浏览器托管的 PNG/WebP 数据，不提供工作区落盘路径；传入 `paths` 不会写入本地文件。因此本轮截图已在工具回执中真实查看，但除已有首页截图外没有伪造本地截图文件。
+系统页是通过首页侧栏 SPA 点击进入的；直接输入 `/system/users`、`/system/roles`、`/system/menus` 在当前干净后端仍会触发 Django 404，这是服务端未提供 SPA fallback 的环境行为。
 
 ## 逐页结果
 
-| 编号 | 页面 / 路由 | 真实已认证渲染结果 | 备注 |
+| 编号 | 页面 / 路由 | 结果 | 真实核对内容 |
 |---|---|---|---|
-| 01 | 首页 `/` | 通过 | 中文侧栏、统计卡片、最近项目、近 14 天任务图表均显示 |
-| 02 | 项目列表 `/projects` | 通过 | 1 个项目、筛选、表格、分页、进入项目/设置/删除均显示 |
-| 03 | 新建项目 `/projects/create` | 已导航 | 从项目列表点击“新建”进入；本轮未保存本地截图 |
-| 04 | 模型仓库 `/models` | 通过 | 新建模型、搜索、适配器/状态筛选、空态和分页均显示 |
-| 05 | 项目设置 | 已纳入核对范围 | 项目列表的“设置”入口可用；此前已实际打开弹窗；本轮未保存本地截图 |
-| 06 | 预标注设置 | 未完成本轮截图 | 需从项目设置继续进入预标注设置 |
-| 07 | 预标注触发 | 未完成本轮截图 | 需从预标注设置继续进入触发页面 |
-| 08 | 交付中心 `/deliveries` | 通过 | 通过首页侧栏 SPA 点击进入；新建交付任务、搜索、项目/格式/状态筛选、空态和分页均显示 |
-| 09 | 任务中心 | 通过 | 首页点击任务中心后显示任务清理、刷新、状态/类型筛选入口 |
-| 10 | 系统用户 `/system/users` | 通过 | 必须从首页 SPA 菜单点击进入；显示 `dev@mzs.local` 1 项、筛选、状态、角色、分页和操作 |
-| 11 | 系统角色 `/system/roles` | 通过 | 必须从首页 SPA 菜单点击进入；显示管理员、任务管理员、数据标注员 3 个内置角色 |
-| 12 | 角色权限抽屉 | 通过 | 在角色页点击“分配权限”后显示右侧权限抽屉，权限树和保存/取消按钮完整 |
-| 13 | 系统菜单 `/system/menus` | 通过 | 必须从首页 SPA 菜单点击进入；显示菜单树、搜索、类型筛选、子项/编辑/删除操作，共 8 项 |
-| 14 | 数据管理 `/projects/1/data` | 通过 | 真实页面显示任务筛选、标注/智能标注、工具栏、3 条任务；任务统计文案已全部接入 i18n |
-| 15 | 标注编辑器 | 未完成本轮截图 | 已确认项目数据入口存在，未继续打开具体编辑器任务并保存截图 |
-| 16 | 账号/主题/语言 | 已纳入核对范围 | 账号与设置入口已在认证环境核对；本轮未保存本地截图 |
+| 01 | 首页 `/` | 通过 | 中文侧栏、统计卡片、最近项目、近 14 天任务图表 |
+| 02 | 项目列表 `/projects` | 通过 | 1 个项目、搜索/状态筛选、表格、分页、进入/设置/删除 |
+| 03 | 新建项目 `/projects/create` | 通过 | 基本信息、智能预标注配置、模型选择、触发时机、阈值、下一步 |
+| 04 | 模型仓库 `/models` | 通过 | 新建模型、搜索、适配器/状态筛选、空态、分页 |
+| 05 | 项目设置 | 通过 | 常规设置弹窗、项目名称/描述、颜色、任务采样、保存 |
+| 06 | 预标注设置 | 通过 | 项目设置中的智能标注配置页、开关、模型入口、触发选项、阈值 |
+| 07 | 预标注触发 | 通过 | 智能预标注页、批量触发选项、置信度阈值和保存操作 |
+| 08 | 交付中心 `/deliveries` | 通过 | 新建交付任务、搜索、项目/格式/状态筛选、空态、分页 |
+| 09 | 任务中心 | 通过 | 清理已完成任务、刷新、全部/进行中/已暂停/已完成/失败及类型筛选 |
+| 10 | 系统用户 `/system/users` | 通过 | `dev@mzs.local` 1 项、搜索、状态/角色筛选、状态开关、分页和操作 |
+| 11 | 系统角色 `/system/roles` | 通过 | 管理员、任务管理员、数据标注员 3 个内置角色 |
+| 12 | 角色权限抽屉 | 通过 | 角色页“分配权限”打开右侧权限树，取消/保存按钮完整 |
+| 13 | 系统菜单 `/system/menus` | 通过 | 首页、项目、模型、交付及系统管理子菜单，共 8 项；操作完整 |
+| 14 | 数据管理 `/projects/1/data` | 通过 | 3 条任务、筛选/标注/智能标注/工具栏/导入导出/视图控件；底部统计已为中文“任务 / 已提交标注 / 预测” |
+| 15 | 标注编辑器 `/projects/1/data?tab=2&task=1` | 通过 | 任务 1、返回/上一条/下一条、标注区域、信息/评论/历史面板、提交按钮 |
+| 16 | 账号/主题/语言 | 通过 | 账号菜单、主题、语言、快捷键说明、退出登录入口 |
 
 ## 其余路由
 
-已纳入共享视觉样式范围：登录、注册、密码找回、账号各 section、项目导入、Webhook、存储、预标注、错误页/ErrorBoundary、DataManager、标注编辑器。
-
-登录/注册在已登录会话会重定向首页；密码找回和部分错误页没有在当前已认证环境形成可重复的 canonical SPA URL，因此没有把它们标记为真实通过。
-
-## 系统管理路由说明
-
-系统管理页直接输入 URL 会触发 Django 404，因为服务端没有 SPA fallback；本轮已按要求从已认证首页的 SPA 菜单实际点击进入并完成内容核对。此问题不属于本轮前端 CSS/路由渲染修复范围，W0 正在处理 fallback。
+已纳入共享视觉样式范围：登录、注册、密码找回、账号各 section、项目导入、Webhook、存储、预标注、错误页/ErrorBoundary、DataManager、标注编辑器。登录/注册在已登录会话会重定向首页；密码找回和部分错误页没有在当前已认证环境形成可重复的 canonical SPA URL，因此没有伪造截图或把它们标记为真实通过。
 
 ## 代码验证
 
-- 系统页、DataManager、i18n 测试：15 passed / 0 failed；DM 统计文案修复后新增 DM 测试：7 passed / 0 failed
+- 系统页、DataManager、i18n 测试：15 passed / 0 failed
+- DM i18n + MzsDmBar 测试：7 passed / 0 failed
 - `bun run build:dev`：通过
 - Biome：通过；仅有既存 DataManager inline-style token warnings
 - `git diff --check`：通过
 - UI commit：`d5eee1318 feat(ui): unify MZS frontend shell and routes`
 - DM 文案修复：`7c5daa193 fix(dm): translate task summary labels`
+- 验收记录前序提交：`95e6fc014`、`2ac4f7d42`
