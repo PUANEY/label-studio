@@ -26,7 +26,7 @@ from projects.models import Project
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from tasks.models import Task
 
-from .media import input_revision
+from .media import InputError, input_revision, item_inputs
 from .models import ImportSyncEvent, PrelabelOutput, PrelabelServiceIdentity
 from .schema import IMAGE_OBJECTS, compile_schema
 from .selection import active_for_task, eligible, revisions
@@ -173,13 +173,22 @@ def accept_single(member, project, task, *, reason, key=None):
         if policy is None or not policy.enabled or policy.trigger != 'on_open':
             raise AccessError('PRELABEL_DISABLED', 'Prelabeling on task open is disabled for this project.')
         # The same input was already labeled by this model: reuse that job instead of inferring again.
-        current = PrelabelOutput.objects.filter(
-            task_id=task.pk,
-            model_endpoint_id=runnable(project, 'interactive').model_id,
-            input_revision=input_revision(task),
-        ).first()
-        if current is not None and current.job_item is not None:
-            return current.job_item.job
+        bound = runnable(project, 'interactive')
+        current = (
+            PrelabelOutput.objects.filter(task_id=task.pk, model_endpoint_id=bound.model_id, job_item__isnull=False)
+            .select_related('job_item__job')
+            .first()
+        )
+        if current is not None:
+            _, controls = controls_for(bound, project)
+            try:
+                current_inputs = item_inputs(task, controls, project=project)
+                revision = input_revision(task, current_inputs.payload)
+            except InputError:
+                pass
+            else:
+                if current.input_revision == revision:
+                    return current.job_item.job
     # First request wins: an in-flight job for the same task and input revision is reused, whatever
     # entry point (manual AI, on_open) asked for it, so a task is never inferred twice at once.
     coalesced = (

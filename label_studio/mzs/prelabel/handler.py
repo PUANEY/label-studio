@@ -14,9 +14,10 @@ of these hold:
   job: its actor is the annotator the editor has just opened the task for;
 * the job actor *currently* holds the explicit ``prelabel.auto_accept`` capability;
 * the validated outcome carries a score at or above ``accept_threshold`` and fills every control
-  the bound model is mapped to;
-* no human has touched the task: no annotation at all (a skip is a human decision too), no
-  unexpired ``TaskLock`` and no draft.
+  the bound model is mapped to, with every task reference pinned to the same immutable version
+  that was used for inference; matching bytes from a mutable path only qualify for prediction;
+* a verified organization-specific machine author is available, and no human has touched the task:
+  no annotation at all (a skip is a human decision too), no unexpired ``TaskLock`` and no draft.
 
 Anything else leaves the prediction in place and writes no annotation. An accepted annotation is
 authored by the organization's dedicated service identity, never by the actor or a worker, and
@@ -29,10 +30,11 @@ serializes the two. ``test_prelabel_auto_accept_pg.py`` exercises those interlea
 
 import logging
 from dataclasses import dataclass, replace
+from uuid import uuid4
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 from mzs.access.policy import permission_codes
 from mzs.jobs.models import ItemState, Job
@@ -42,7 +44,7 @@ from mzs.model_registry.models import ModelEndpoint, ProjectModelBinding
 from mzs.model_registry.services import ModelUnavailable, runnable_binding
 from mzs.project_ops.maintenance import ACTIVE, gate_active
 from mzs.project_ops.models import PrelabelPolicy, ProjectProfile
-from organizations.models import Organization
+from organizations.models import Organization, OrganizationMember
 from projects.models import Project
 from rest_framework.authtoken.models import Token
 from rest_framework.exceptions import APIException
@@ -50,8 +52,8 @@ from tasks.functions import bulk_create_annotations_with_side_effects
 from tasks.models import Annotation, AnnotationDraft, Prediction, Task, TaskLock
 
 from .client import UpstreamError, mapping_version, predict
-from .media import InputError, input_revision, item_inputs
-from .models import PrelabelOutput
+from .media import InputError, ItemInputs, input_revision, item_inputs, task_input_revision
+from .models import PrelabelAnnotationAuthor, PrelabelOutput
 from .selection import skip_reason
 from .service import controls_for
 from .validation import FAILED, OK, SKIPPED, Outcome, complete_annotation, validate
@@ -77,9 +79,9 @@ class _Stop(Exception):
 def auto_accept_supported():
     """The reviewed write path exists and its PostgreSQL interleaving regression guards it.
 
-    Support is not enablement: acceptance stays off until an administrator turns it on for a
-    project (``PrelabelPolicy.auto_accept`` defaults to ``False``) *and* the job actor holds the
-    explicit ``prelabel.auto_accept`` capability; see :func:`acceptance` for every gate.
+    Support is not enablement: the project policy defaults to off, and acceptance additionally
+    requires an authorized actor and immutable media. The current media backends supply no
+    pinned versions. See :func:`acceptance` and :func:`_publish` for the publication gates.
     """
     return True
 
@@ -114,9 +116,9 @@ class Run:
 @dataclass(frozen=True)
 class Pending:
     item: object
-    task: Task
-    inputs: dict
+    inputs: ItemInputs
     revision: str
+    task_revision: str
 
 
 @dataclass(frozen=True)
@@ -127,19 +129,51 @@ class Decision:
     reason: str = ''
 
 
+@transaction.atomic
 def service_identity(org_id):
-    """The organization's dedicated, non-human author of accepted annotations.
-
-    Native completion rules disagree about an annotation without an author (``Task.update_is_labeled``
-    counts it, the bulk recount that the native jobs run does not), so an accepted annotation needs
-    an author row. It is a bare user without membership, role, usable password or API token: it only
-    labels machine work. The organization lock held by the publication serializes its creation.
-    """
-    email = get_user_model().objects.normalize_email(f'ai-prelabel+{org_id}@mzs.invalid')
-    user = get_user_model().objects.filter(email=email).first()
-    if user is None:
-        user = get_user_model().objects.create_user(email=email, first_name='MZS', last_name='AI')
+    """Return the organization's provisioned, non-login author, or None if its binding is invalid."""
+    Organization.objects.select_for_update().get(pk=org_id)
+    users = get_user_model().objects
+    prefix = f'ai-prelabel+{org_id}'
+    domain = 'mzs.invalid'
+    email = f'{prefix}@{domain}'
+    author = PrelabelAnnotationAuthor.objects.filter(organization_id=org_id).first()
+    if author is None:
+        # Historical predictably named accounts have no trustworthy binding. Never adopt one,
+        # even if it resembles a machine account. Use a fresh address if the name is occupied.
+        fields = {'first_name': 'MZS', 'last_name': 'AI', 'is_active': False}
+        try:
+            with transaction.atomic():
+                user = users.create_user(email=email, **fields)
+        except IntegrityError:
+            if not users.filter(email=email).exists():
+                raise
+            user = users.create_user(email=f'{prefix}-{uuid4().hex}@{domain}', **fields)
+        # Native User post_save provisions a token even for inactive users. Revoke it
+        # before the new user and its trusted binding are visible to other transactions.
         Token.objects.filter(user=user).delete()
+        PrelabelAnnotationAuthor.objects.create(organization_id=org_id, user=user)
+    else:
+        user = users.select_for_update().filter(pk=author.user_id).first()
+        if user is None:
+            return None
+
+    local, _, user_domain = user.email.rpartition('@')
+    if (
+        user_domain != domain
+        or (local != prefix and not local.startswith(f'{prefix}-'))
+        or user.is_active
+        or user.is_staff
+        or user.is_superuser
+        or user.active_organization_id is not None
+        or user.has_usable_password()
+        or Organization.objects.filter(created_by=user).exists()
+        or OrganizationMember.objects.filter(user=user).exists()
+        or Token.objects.filter(user=user).exists()
+        or user.groups.exists()
+        or user.user_permissions.exists()
+    ):
+        return None
     return user
 
 
@@ -241,7 +275,7 @@ def _validate_publication(run):
     return replace(run, project=project, policy=policy, bound=bound, schema=schema, controls=controls)
 
 
-def _accept(run, task, item, outcome, prediction, revision):
+def _accept(run, task, pending, outcome, prediction, author):
     """Create the formal annotation through the native bulk path, authored by the service identity.
 
     The provenance snapshot lives on the annotation itself (``Annotation.prediction`` is the native
@@ -249,12 +283,13 @@ def _accept(run, task, item, outcome, prediction, revision):
     ``parent_prediction``, cannot erase that the result came from a machine.
     """
     bound = run.bound
+    item = pending.item
     annotation = Annotation(
         result=list(outcome.result),
         result_count=len(outcome.result),
         task=task,
         project=run.project,
-        completed_by=service_identity(run.org_id),
+        completed_by=author,
         parent_prediction=prediction,
         prediction={
             'result': list(outcome.result),
@@ -269,7 +304,8 @@ def _accept(run, task, item, outcome, prediction, revision):
                 'model_version': bound.model_version,
                 'mapping_version': mapping_version(bound.label_map),
                 'config_digest': bound.config_digest,
-                'input_revision': revision,
+                'input_revision': pending.revision,
+                'input_versions': pending.inputs.immutable_versions,
                 'accept_threshold': run.policy.accept_threshold,
             },
         },
@@ -286,12 +322,8 @@ def _accept(run, task, item, outcome, prediction, revision):
     return created[0]
 
 
-def _store(run, task, item, outcome, revision, decision):
-    """Write the prediction and move the model's current pointer.
-
-    Existing annotations are never touched. ``decision`` says whether the new prediction also becomes
-    a formal annotation; the pointer then records that annotation, and only that annotation.
-    """
+def _store(run, task, pending, outcome, author):
+    """Move the model's current prediction pointer and, with a verified author, accept it."""
     bound = run.bound
     previous = (
         PrelabelOutput.objects.filter(task_id=task.pk, model_endpoint_id=bound.model_id)
@@ -305,15 +337,15 @@ def _store(run, task, item, outcome, revision, decision):
         score=outcome.score,
         model_version=bound.model_version,
     )
-    annotation = _accept(run, task, item, outcome, prediction, revision) if decision.accept else None
+    annotation = _accept(run, task, pending, outcome, prediction, author) if author is not None else None
     fields = {
         'binding_version': bound.binding_version,
         'model_version': bound.model_version,
         'config_digest': bound.config_digest,
-        'input_revision': revision,
+        'input_revision': pending.revision,
         'mapping_version': mapping_version(bound.label_map),
         'score': outcome.score,
-        'job_item': item,
+        'job_item': pending.item,
         'annotation': annotation,
     }
     if previous is None:
@@ -359,19 +391,43 @@ def _publish(lease, run, task_id, outcome, *, pending=None):
                 model_endpoint_id=run.bound.model_id,
             )
         )
-        if reason is None and input_revision(task) != pending.revision:
-            reason = 'INPUT_CHANGED'
+        media_gate = 'INPUT_UNVERIFIED'
+        if reason is None:
+            if task_input_revision(task) != pending.task_revision:
+                reason = 'INPUT_CHANGED'
+            else:
+                try:
+                    current_inputs = item_inputs(task, run.controls, project=run.project)
+                except InputError:
+                    # The inferred result may still be retained as a prediction.
+                    pass
+                else:
+                    original_versions = pending.inputs.immutable_versions
+                    current_versions = current_inputs.immutable_versions
+                    if input_revision(task, current_inputs.payload) != pending.revision or (
+                        original_versions is not None
+                        and current_versions is not None
+                        and current_versions != original_versions
+                    ):
+                        reason = 'INPUT_CHANGED'
+                    elif original_versions is None or current_versions is None:
+                        media_gate = 'INPUT_NOT_IMMUTABLE'
+                    else:
+                        media_gate = ''
         if reason is not None:
             if not publish(lease, item_id=task_id, outcome=ItemState.SKIPPED, reason=reason):
                 raise _LostFence
             return
         # Every acceptance gate, including the human ones, is evaluated with the task row locked.
-        decision = acceptance(run, outcome, task_id)
+        decision = Decision(False, media_gate) if media_gate else acceptance(run, outcome, task_id)
+        author = service_identity(run.org_id) if decision.accept else None
+        if decision.accept and author is None:
+            decision = Decision(False, 'MACHINE_AUTHOR_UNVERIFIED')
+        _store(run, task, pending, outcome, author)
         if decision.accept:
             logger.info('mzs prelabel: task %s auto-accepted by job %s', task_id, lease.job_id)
         else:
             logger.debug('mzs prelabel: task %s keeps its prediction only (%s)', task_id, decision.reason)
-        _store(run, task, pending.item, outcome, pending.revision, decision)
         if not publish(lease, item_id=task_id, outcome=ItemState.SUCCEEDED):
             raise _LostFence
 
@@ -395,7 +451,7 @@ def _prepare(lease, run, items):
         except InputError as exc:
             _publish(lease, run, item.task_id, Outcome(FAILED, exc.code))
             continue
-        ready.append(Pending(item, task, inputs, input_revision(task)))
+        ready.append(Pending(item, inputs, input_revision(task, inputs.payload), task_input_revision(task)))
     return ready
 
 
@@ -409,7 +465,7 @@ def _infer(lease, run, batch):
         schema=run.schema,
         controls=run.controls,
         items=[
-            {'task_id': pending.item.task_id, 'inputs': pending.inputs, 'input_revision': pending.revision}
+            {'task_id': pending.item.task_id, 'inputs': pending.inputs.payload, 'input_revision': pending.revision}
             for pending in batch
         ],
         # Automatic acceptance needs to see every region before local display filtering.

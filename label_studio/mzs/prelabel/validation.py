@@ -11,6 +11,8 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 
+from defusedxml import ElementTree
+from defusedxml.common import DefusedXmlException
 from label_studio_sdk.label_interface import LabelInterface
 from mzs.jobs.models import ItemState
 
@@ -83,20 +85,111 @@ def _validate_region(entry, controls, label_config):
     return entry
 
 
-def complete_annotation(result, controls, label_config):
-    """Check the entire formal result against the native template and its required controls."""
-    interface = _interface(label_config)
-    if not interface.validate_annotation({'result': list(result)}):
-        return False
-    filled = {
-        (entry['from_name'], entry['to_name'], entry['type'].lower())
-        for entry in result
-        if entry['value'].get(VALUE_LIST_KEY[entry['type'].lower()])
-    }
-    required = interface.to_json_schema()['required']
-    return set(required).issubset({name for name, _, _ in filled}) and all(
-        (control.from_name, control.to_name, control.type.lower()) in filled for control in controls
+_VISIBILITY = {'visiblewhen', 'whentagname', 'whenchoicevalue', 'whenlabelvalue', 'whenrole'}
+
+
+@lru_cache(maxsize=32)
+def _template(label_config):
+    """Return the actual XML attributes, including those omitted by the SDK's JSON schema."""
+    root = ElementTree.fromstring(label_config, forbid_dtd=True)
+    parents = {child: parent for parent in root.iter() for child in parent}
+    return tuple(
+        (
+            node.tag,
+            {key.lower(): value for key, value in node.attrib.items()},
+            any(key.lower() in _VISIBILITY for parent in _ancestors(node, parents) for key in parent.attrib),
+        )
+        for node in root.iter()
     )
+
+
+def _ancestors(node, parents):
+    while node in parents:
+        node = parents[node]
+        yield node
+
+
+def _applicable(attrs, area):
+    # Required.js checks the region's labeling tag only in region-selected mode, but checks
+    # whenLabelValue independently. AreaMixin.hasLabel prefers an exact match, then splits commas.
+    if attrs.get('visiblewhen') == 'region-selected' and attrs.get('whentagname'):
+        if area['from_name'] != attrs['whentagname']:
+            return False
+    condition = attrs.get('whenlabelvalue')
+    labels = area['value'][VALUE_LIST_KEY[area['type'].lower()]]
+    return not condition or condition in labels or any(label in labels for label in condition.split(','))
+
+
+def complete_annotation(result, controls, label_config):
+    """Require complete editor results within the supported single-image inference contract."""
+    if not _interface(label_config).validate_annotation({'result': list(result)}):
+        return False
+    mapped = {control.from_name: control for control in controls}
+    try:
+        template = _template(label_config)
+    except (ElementTree.ParseError, DefusedXmlException):
+        return False
+    tags = {attrs['name']: attrs for _, attrs, _ in template if 'name' in attrs}
+    if any('valuelist' in tags.get(control.to_name, {}) for control in controls):
+        # Multi-item images need all inputs and item_index in the result. The current wire
+        # contract has neither, so even apparently complete results can only be predictions.
+        return False
+
+    filled, areas = {}, {}
+    for entry in result:
+        name, entry_type, region_id = entry['from_name'], entry['type'].lower(), entry['id']
+        if not isinstance(region_id, str) or not region_id:
+            return False
+        if region_id in filled.setdefault(name, {}):
+            return False
+        values = entry['value'].get(VALUE_LIST_KEY[entry_type])
+        filled[name][region_id] = bool(values)
+        if entry_type != 'choices':
+            if region_id in areas or not values:
+                return False
+            areas[region_id] = entry
+
+    global_ids = set()
+    for tag, attrs, conditional_parent in template:
+        name = attrs.get('name')
+        required = attrs.get('required', 'false').lower() != 'false'
+        if not required and name not in mapped:
+            continue
+        control = mapped.get(name)
+        if control is None or tag.lower() != control.type.lower():
+            return False
+        per_region = attrs.get('perregion', 'false').lower()
+        # Editor-state conditions and per-item indices cannot be reconstructed from this payload.
+        if (
+            per_region not in ('true', 'false')
+            or attrs.get('peritem', 'false').lower() != 'false'
+            or conditional_parent
+        ):
+            return False
+        values = filled.get(name, {})
+        if per_region == 'true':
+            if tag != 'Choices' or attrs.get('visiblewhen', '') not in ('', 'region-selected'):
+                return False
+            if 'whenchoicevalue' in attrs or 'whenrole' in attrs:
+                return False
+            applicable = {
+                region_id
+                for region_id, area in areas.items()
+                if area['to_name'] == control.to_name and _applicable(attrs, area)
+            }
+            for region_id in values:
+                if region_id not in areas or areas[region_id]['to_name'] != control.to_name:
+                    return False
+            if not all(values.get(region_id) for region_id in applicable):
+                return False
+        else:
+            if _VISIBILITY.intersection(attrs) or not any(values.values()):
+                return False
+            if tag == 'Choices':
+                if len(values) != 1 or areas.keys() & values.keys() or global_ids.intersection(values):
+                    return False
+                global_ids.update(values)
+    return True
 
 
 def _validate_ok(item, controls, label_config, min_score, max_results):
