@@ -206,7 +206,11 @@ export const AccountMenu = () => {
         ref={dropdownRef}
         alignment="bottom-right"
         onToggle={setOpened}
-        content={view === "theme" ? themeView : view === "language" ? languageView : rootView}
+        content={
+          <div className="w-60 max-w-[90vw] py-tight text-sm">
+            {view === "theme" ? themeView : view === "language" ? languageView : rootView}
+          </div>
+        }
       >
         <div title={user?.email ?? undefined}>
           <Button

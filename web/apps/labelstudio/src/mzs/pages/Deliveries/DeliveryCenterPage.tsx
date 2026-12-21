@@ -212,19 +212,19 @@ export const DeliveryCenterPage = () => {
       {
         id: "number",
         header: t("deliveries.column.number"),
-        size: 120,
+        size: 95,
         cell: ({ row }) => <span className="text-primary-content">{row.original.number}</span>,
       },
       {
         id: "name",
         header: t("deliveries.column.name"),
-        size: 260,
+        size: 128,
         cell: ({ row }) => <span className="truncate block">{row.original.name}</span>,
       },
       {
         id: "project",
         header: t("deliveries.column.project"),
-        size: 200,
+        size: 128,
         cell: ({ row }) => (
           <span className="truncate block text-primary-content">{projectName(row.original.project_id)}</span>
         ),
@@ -232,7 +232,7 @@ export const DeliveryCenterPage = () => {
       {
         id: "format",
         header: t("deliveries.column.format"),
-        size: 180,
+        size: 96,
         cell: ({ row }) => (
           <Badge variant="neutral" look="ghost">
             {row.original.format}
@@ -242,13 +242,13 @@ export const DeliveryCenterPage = () => {
       {
         id: "count",
         header: t("deliveries.column.count"),
-        size: 100,
+        size: 68,
         cell: ({ row }) => <span className="tabular-nums">{row.original.task_count}</span>,
       },
       {
         id: "size",
         header: t("deliveries.column.size"),
-        size: 120,
+        size: 78,
         cell: ({ row }) => (
           <span className="tabular-nums">
             {row.original.package ? formatBytes(row.original.package.size_bytes) : "—"}
@@ -258,7 +258,7 @@ export const DeliveryCenterPage = () => {
       {
         id: "status",
         header: t("deliveries.column.status"),
-        size: 140,
+        size: 84,
         cell: ({ row }) => (
           <div className="flex flex-col gap-tightest">
             <Badge variant={stateVariant(row.original.status)}>{t(STATUS_LABEL[row.original.status])}</Badge>
@@ -271,7 +271,7 @@ export const DeliveryCenterPage = () => {
       {
         id: "created_at",
         header: t("deliveries.column.createdAt"),
-        size: 170,
+        size: 136,
         cell: ({ row }) => (
           <span className="text-neutral-content-subtle">{formatDateTime(row.original.created_at)}</span>
         ),
@@ -279,9 +279,9 @@ export const DeliveryCenterPage = () => {
       {
         id: "actions",
         header: t("common.actions"),
-        size: 260,
+        size: 138,
         cell: ({ row }) => (
-          <div className="flex items-center gap-tightest">
+          <div className="flex flex-wrap items-center gap-tightest">
             <RowAction onClick={() => setDetail(row.original)} testId={`mzs-delivery-detail-${row.original.number}`}>
               {t("deliveries.detail")}
             </RowAction>

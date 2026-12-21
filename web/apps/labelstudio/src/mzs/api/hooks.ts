@@ -303,10 +303,13 @@ export const useDeleteSystemMenu = () => {
 
 /* ------------------------------------------------------------------ 项目 */
 
-const invalidateProject = (queryClient: ReturnType<typeof useQueryClient>, id?: number) => {
-  queryClient.invalidateQueries({ queryKey: ["mzs", "projects"] });
-  queryClient.invalidateQueries({ queryKey: mzsKeys.overview });
-  if (id !== undefined) queryClient.invalidateQueries({ queryKey: mzsKeys.project(id) });
+export const invalidateProject = (queryClient: ReturnType<typeof useQueryClient>, id?: number) => {
+  const requests = [
+    queryClient.invalidateQueries({ queryKey: ["mzs", "projects"] }),
+    queryClient.invalidateQueries({ queryKey: mzsKeys.overview }),
+  ];
+  if (id !== undefined) requests.push(queryClient.invalidateQueries({ queryKey: mzsKeys.project(id) }));
+  return Promise.all(requests);
 };
 
 export const useProjects = (params: ProjectListParams, options: { enabled?: boolean } = {}) =>

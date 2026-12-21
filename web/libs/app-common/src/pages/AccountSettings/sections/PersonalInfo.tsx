@@ -10,6 +10,7 @@ import { useAuth } from "@humansignal/core/providers/AuthProvider";
 import { atomWithMutation } from "jotai-tanstack-query";
 import { useAtomValue } from "jotai";
 import { Form, FormActions, FormInput, FormMessage, useAppForm } from "../../../forms";
+import { accountT, useAccountSettingsI18n } from "../accountSettingsI18n";
 
 const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   google: "Google",
@@ -18,9 +19,9 @@ const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
 
 /** The fields the user edits, with the label each one shows. */
 const EDITABLE = [
-  ["first_name", "First Name"],
-  ["last_name", "Last Name"],
-  ["phone", "Phone"],
+  ["first_name", "account.firstName"],
+  ["last_name", "account.lastName"],
+  ["phone", "account.phone"],
 ] as const;
 
 /** The e-mail and the connected accounts are shown read-only; only the editable fields are checked and sent. */
@@ -36,7 +37,11 @@ const profileSchema = (requiredFields: string[]) =>
     .superRefine((values, ctx) => {
       for (const [name, label] of EDITABLE) {
         if (requiredFields.includes(name) && values[name].trim().length === 0) {
-          ctx.addIssue({ code: "custom", path: [name], message: `${label} is required.` });
+          ctx.addIssue({
+            code: "custom",
+            path: [name],
+            message: accountT("account.required", { field: accountT(label) }),
+          });
         }
       }
     });
@@ -75,6 +80,7 @@ const updateUserAvatarAtom = atomWithMutation(() => ({
 }));
 
 export const PersonalInfo = () => {
+  const { locale } = useAccountSettingsI18n();
   const toast = useToast();
   const { user, refetch: refetchUser, isLoading: userInProgress, update: updateUser } = useAuth();
   const updateUserAvatar = useAtomValue(updateUserAvatarAtom);
@@ -89,10 +95,10 @@ export const PersonalInfo = () => {
       email: user?.email ?? "",
       social_accounts: (user?.social_accounts ?? []).map((account) => ({
         provider: formatProvider(account.provider),
-        since: format(new Date(account.date_joined), "dd MMM yyyy"),
+        since: format(new Date(account.date_joined), locale === "zh-CN" ? "yyyy年M月d日" : "dd MMM yyyy"),
       })),
     }),
-    [user],
+    [user, locale],
   );
 
   const form = useAppForm({
@@ -126,7 +132,10 @@ export const PersonalInfo = () => {
       });
 
       if (!response.$meta.ok) {
-        toast?.show({ message: response?.response?.detail ?? "Error updating avatar", type: ToastType.error });
+        toast?.show({
+          message: response?.response?.detail ?? accountT("account.errorUpdatingAvatar"),
+          type: ToastType.error,
+        });
       } else {
         refetchUser();
       }
@@ -148,9 +157,10 @@ export const PersonalInfo = () => {
           <Avatar user={user} isInProgress={userInProgress} size="larger" className={styles.userPic} />
           <div className={`${styles.sectionContent} ${styles.profilePhotoControls}`}>
             <Typography className={styles.profilePhotoLabel} variant="label" size="medium">
-              Profile Photo
+              {accountT("account.profilePhoto")}
             </Typography>
             <InputFile
+              text={accountT("account.upload")}
               className={styles.profilePhotoUpload}
               name="avatar"
               onChange={fileChangeHandler}
@@ -167,23 +177,49 @@ export const PersonalInfo = () => {
               size="medium"
               onClick={deleteUserAvatar}
             >
-              Delete Photo
+              {accountT("account.deletePhoto")}
             </Button>
           )}
         </div>
         <Form form={form}>
           <div className={ROW}>
-            <FormInput form={form} name="first_name" label="First Name" required={isFieldRequired("first_name")} />
-            <FormInput form={form} name="last_name" label="Last Name" required={isFieldRequired("last_name")} />
+            <FormInput
+              form={form}
+              name="first_name"
+              label={accountT("account.firstName")}
+              required={isFieldRequired("first_name")}
+            />
+            <FormInput
+              form={form}
+              name="last_name"
+              label={accountT("account.lastName")}
+              required={isFieldRequired("last_name")}
+            />
           </div>
           <div className={ROW}>
-            <FormInput form={form} name="email" label="E-mail" type="email" readOnly />
-            <FormInput form={form} name="phone" label="Phone" type="tel" required={isFieldRequired("phone")} />
+            <FormInput form={form} name="email" label={accountT("account.email")} type="email" readOnly />
+            <FormInput
+              form={form}
+              name="phone"
+              label={accountT("account.phone")}
+              type="tel"
+              required={isFieldRequired("phone")}
+            />
           </div>
           {values.social_accounts.map((account, index) => (
             <div className={ROW} key={account.provider}>
-              <FormInput form={form} name={`social_accounts.${index}.provider`} label="Connected Account" readOnly />
-              <FormInput form={form} name={`social_accounts.${index}.since`} label="Connected Since" readOnly />
+              <FormInput
+                form={form}
+                name={`social_accounts.${index}.provider`}
+                label={accountT("account.connectedAccount")}
+                readOnly
+              />
+              <FormInput
+                form={form}
+                name={`social_accounts.${index}.since`}
+                label={accountT("account.connectedSince")}
+                readOnly
+              />
             </div>
           ))}
           {extras.length > 0 && (
@@ -195,7 +231,7 @@ export const PersonalInfo = () => {
             </div>
           )}
           <FormMessage />
-          <FormActions />
+          <FormActions saveLabel={accountT("account.save")} />
         </Form>
       </div>
     </div>

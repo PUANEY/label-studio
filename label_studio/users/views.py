@@ -1,16 +1,19 @@
 """This file and its contents are licensed under the Apache License 2.0. Please see the included NOTICE for copyright information and LICENSE for a copy of the license."""
 
 import logging
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from core.feature_flags import flag_set
 from core.middleware import enforce_csrf_checks
+from core.mzs_i18n import normalize_locale
 from core.utils.common import load_func
 from core.utils.org_urls import get_org_origin
 from django.conf import settings
 from django.contrib import auth
 from django.contrib.auth.decorators import login_required
+from django.contrib.auth.views import PasswordResetView
 from django.core.exceptions import PermissionDenied
+from django.http import HttpResponseRedirect
 from django.shortcuts import redirect, render, reverse
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_http_methods
@@ -20,6 +23,32 @@ from users import forms
 from users.functions import login, proceed_registration
 
 logger = logging.getLogger()
+
+
+class GuestPasswordResetView(PasswordResetView):
+    template_name = 'users/new-ui/password_reset.html'
+    email_template_name = 'users/new-ui/password_reset_email.txt'
+    subject_template_name = 'users/new-ui/password_reset_subject.txt'
+
+    def form_valid(self, form):
+        # The default ALLOWED_HOSTS is ['*']. Only use a configured origin for emailed links.
+        origin = urlsplit(get_org_origin(getattr(self.request, 'organization', None)))
+        if (
+            origin.scheme not in ('http', 'https')
+            or not origin.netloc
+            or settings.EMAIL_BACKEND == 'django.core.mail.backends.dummy.EmailBackend'
+        ):
+            logger.warning('Password reset requires a public host and an email backend')
+            return self.render_to_response(self.get_context_data(form=form, unavailable=True))
+        form.save(
+            domain_override=origin.netloc,
+            use_https=origin.scheme == 'https',
+            from_email=settings.FROM_EMAIL,
+            email_template_name=self.email_template_name,
+            subject_template_name=self.subject_template_name,
+            extra_email_context={'mzs_locale': normalize_locale(self.request.COOKIES.get('mzs_locale'))},
+        )
+        return HttpResponseRedirect(self.get_success_url())
 
 
 def _logout_redirect_url(request):

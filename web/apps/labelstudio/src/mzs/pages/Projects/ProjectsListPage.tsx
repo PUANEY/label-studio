@@ -144,7 +144,7 @@ export const ProjectsListPage = () => {
       {
         id: "title",
         header: t("projects.column.name"),
-        size: 300,
+        size: 170,
         cell: ({ row }) => (
           <div className="flex items-center gap-tight min-w-0">
             {/* 项目颜色是用户数据，用 SVG 属性承载，避免内联 style。 */}
@@ -174,7 +174,7 @@ export const ProjectsListPage = () => {
       {
         id: "description",
         header: t("projects.column.description"),
-        size: 260,
+        size: 120,
         cell: ({ row }) => (
           <span className="text-neutral-content-subtle truncate" title={row.original.description}>
             {row.original.description || "—"}
@@ -184,13 +184,13 @@ export const ProjectsListPage = () => {
       {
         id: "total",
         header: t("projects.column.total"),
-        size: 90,
+        size: 55,
         cell: ({ row }) => <span className="tabular-nums">{formatNumber(row.original.total)}</span>,
       },
       {
         id: "progress",
         header: t("projects.column.progress"),
-        size: 200,
+        size: 120,
         cell: ({ row }) => (
           <ProgressCell total={row.original.total} finished={row.original.finished} status={row.original.status} />
         ),
@@ -198,19 +198,19 @@ export const ProjectsListPage = () => {
       {
         id: "status",
         header: t("home.table.status"),
-        size: 110,
+        size: 80,
         cell: ({ row }) => <StatusBadge status={row.original.status} />,
       },
       {
         id: "creator",
         header: t("projects.column.creator"),
-        size: 120,
+        size: 90,
         cell: ({ row }) => <span className="truncate">{row.original.creator?.display_name ?? "—"}</span>,
       },
       {
         id: "created_at",
         header: t("projects.column.createdAt"),
-        size: 170,
+        size: 100,
         cell: ({ row }) => (
           <span className="text-neutral-content-subtle">{formatDateTime(row.original.created_at)}</span>
         ),
@@ -218,7 +218,7 @@ export const ProjectsListPage = () => {
       {
         id: "actions",
         header: t("common.actions"),
-        size: 220,
+        size: 180,
         cell: ({ row }) => (
           <div className="flex items-center gap-tightest">
             <RowAction onClick={() => enterProject(row.original)} testId={`mzs-project-enter-${row.original.id}`}>
@@ -258,7 +258,7 @@ export const ProjectsListPage = () => {
   const data = projectsQuery.data;
 
   return (
-    <div className="flex flex-col gap-wide p-wide" data-testid="mzs-projects-page">
+    <div className="mzs-projects-page flex flex-col gap-wide p-wide" data-testid="mzs-projects-page">
       <div className="flex flex-wrap items-center justify-between gap-tight">
         <Typography variant="headline" size="small" className="text-xl font-semibold">
           {t("projects.title")}
@@ -275,7 +275,7 @@ export const ProjectsListPage = () => {
       </div>
 
       <div className="bg-neutral-background border border-neutral-border rounded-lg p-wide flex flex-col gap-wide">
-        <div className="flex flex-wrap items-center gap-tight">
+        <div className="mzs-project-filters flex flex-wrap items-center gap-tight">
           <SearchInput
             size="small"
             value={query}
@@ -300,6 +300,7 @@ export const ProjectsListPage = () => {
               setPage(1);
             }}
             dataTestid="mzs-projects-status-filter"
+            className="mzs-project-status-filter"
             aria-label={t("home.table.status")}
           />
         </div>
@@ -322,6 +323,7 @@ export const ProjectsListPage = () => {
                 <Button onClick={() => history.push("/projects/create")}>{t("projects.create")}</Button>
               ) : undefined,
             }}
+            className="mzs-projects-table"
             dataTestId="mzs-projects-table"
           />
         )}

@@ -13,6 +13,15 @@ from users.product_tours import api as product_tours_api
 router = routers.DefaultRouter()
 router.register(r'users', api.UserAPI, basename='user')
 
+# Keep CSRF enabled for public password forms even with DisableCSRF middleware.
+password_reset = views.GuestPasswordResetView.as_view()
+password_reset._dont_enforce_csrf_checks = False
+password_reset_confirm = auth_views.PasswordResetConfirmView.as_view(
+    template_name='users/new-ui/password_reset_confirm.html',
+    success_url=reverse_lazy('user-login'),
+)
+password_reset_confirm._dont_enforce_csrf_checks = False
+
 urlpatterns = [
     re_path(r'^api/', include(router.urls)),
     # Authentication
@@ -20,14 +29,16 @@ urlpatterns = [
     path('user/signup/', views.user_signup, name='user-signup'),
     path('user/account/', views.user_account, name='user-account'),
     path('user/reauthenticate/', views.user_reauthenticate, name='user-reauthenticate'),
+    path('password-reset/', password_reset, name='password_reset'),
+    path('password-reset', password_reset),
     path(
-        'user/reset/<uidb64>/<token>/',
-        auth_views.PasswordResetConfirmView.as_view(
-            template_name='registration/password_reset_confirm.html',
-            success_url=reverse_lazy('user-login'),
+        'password-reset/done/',
+        auth_views.PasswordResetDoneView.as_view(
+            template_name='users/new-ui/password_reset.html', extra_context={'done': True}
         ),
-        name='password_reset_confirm',
+        name='password_reset_done',
     ),
+    path('user/reset/<uidb64>/<token>/', password_reset_confirm, name='password_reset_confirm'),
     path('user/account/<sub_path>', views.user_account, name='user-account-anything'),
     re_path(r'^logout/?$', views.logout, name='logout'),
     # Token

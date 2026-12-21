@@ -21,7 +21,7 @@ export const SystemPageLayout = ({
   children: ReactNode;
   footer?: ReactNode;
 }) => (
-  <div className="mzs-page-frame flex flex-col gap-wide p-wide" data-testid="mzs-system-page">
+  <div className="mzs-page-layout mzs-page-frame flex flex-col gap-wide p-wide" data-testid="mzs-system-page">
     <div className="flex flex-wrap items-center justify-between gap-tight">
       <Typography variant="headline" size="small" className="text-xl font-semibold">
         {title}
@@ -29,7 +29,7 @@ export const SystemPageLayout = ({
       {actions}
     </div>
     <Card size="compact" className="mzs-content-card flex flex-col gap-wide">
-      {filters && <div className="flex flex-wrap items-center gap-tight">{filters}</div>}
+      {filters && <div className="mzs-page-filters flex flex-wrap items-center gap-tight">{filters}</div>}
       {children}
       {footer}
     </Card>
@@ -81,7 +81,9 @@ export const TableFooter = ({
       <Select
         size="small"
         value={pageSize}
-        options={[10, 20, 50, 100].map((value) => ({ value, label: t("common.pageSize", { n: value }) }))}
+        options={[...new Set([10, 20, 30, 50, 100, pageSize])]
+          .sort((a, b) => a - b)
+          .map((value) => ({ value, label: t("common.pageSize", { n: value }) }))}
         onChange={(value: number) => onPageSizeChange(Number(value))}
         dataTestid="mzs-page-size"
         aria-label="page size"

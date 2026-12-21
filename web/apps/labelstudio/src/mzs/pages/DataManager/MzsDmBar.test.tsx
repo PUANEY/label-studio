@@ -83,6 +83,16 @@ describe("MzsDmBar 快捷筛选", () => {
     expect(view.save).not.toHaveBeenCalled();
   });
 
+  it("accepts a second filter choice immediately after the first click", async () => {
+    const view = makeView("and", 0);
+    await renderBar(view);
+    await userEvent.click(await screen.findByTestId("mzs-dm-filter-labeled"));
+    const remove = mock(() => undefined);
+    view.filters[0].delete = remove;
+    await userEvent.click(screen.getByTestId("mzs-dm-filter-all"));
+    expect(remove).toHaveBeenCalledTimes(1);
+  });
+
   it("writes the status filter into an AND view", async () => {
     const view = makeView("and", 1);
     await renderBar(view);

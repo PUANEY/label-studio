@@ -146,7 +146,7 @@ export const ProjectHotkeyScopeSelector = ({
             syncHotkeys(project);
           } else {
             void api
-              .callApi<ProjectInterfaceConfig>("project", {
+              .callApi<Project>("project", {
                 params: { pk: projectId },
                 suppressError: true,
               })
@@ -237,9 +237,10 @@ export const ProjectHotkeyScopeSelector = ({
     }));
   }, [projects, selectedProject]);
 
+  const defaultsLabel = t("account.account_defaults");
   const options = useMemo(
-    () => [{ value: ACCOUNT_VALUE, label: t("account.account_defaults") }, ...projectOptions],
-    [projectOptions],
+    () => [{ value: ACCOUNT_VALUE, label: defaultsLabel }, ...projectOptions],
+    [defaultsLabel, projectOptions],
   );
   const selectedValue =
     parsedProject.status === "account" ? ACCOUNT_VALUE : selectedProject ? `project:${selectedProject.id}` : undefined;

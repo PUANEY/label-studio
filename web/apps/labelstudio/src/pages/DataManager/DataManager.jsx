@@ -38,7 +38,7 @@ export const DataManagerPage = ({ ...props }) => {
   const params = useParams();
   const history = useHistory();
   const api = useAPI();
-  const { project } = useProject();
+  const { project, fetchProject } = useProject();
   const { has } = usePermissions();
   const setContextProps = useContextProps();
   const [crashed, _setCrashed] = useState(false);
@@ -249,7 +249,11 @@ export const DataManagerPage = ({ ...props }) => {
       </div>
 
       {settingsOpen && projectId !== undefined && (
-        <ProjectSettingsModal projectId={projectId} onClose={() => setSettingsOpen(false)} />
+        <ProjectSettingsModal
+          projectId={projectId}
+          onProjectSaved={() => fetchProject(projectId, true)}
+          onClose={() => setSettingsOpen(false)}
+        />
       )}
     </>
   );

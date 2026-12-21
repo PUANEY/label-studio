@@ -1,6 +1,8 @@
+import { afterAll, afterEach, beforeAll, describe, expect, it, mock } from "bun:test";
 import { ApiContext, type ApiContextType } from "@humansignal/core";
+import { setLocale } from "@humansignal/core/lib/i18n";
 import { ToastProvider } from "@humansignal/ui";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryHistory } from "history";
 import type { PropsWithChildren } from "react";
 import { Router } from "react-router-dom";
@@ -67,6 +69,10 @@ const waitForProjectHotkeysReady = async () => {
   });
 };
 
+afterEach(() => {
+  act(() => setLocale("en-US"));
+});
+
 const originalScrollIntoView = Element.prototype.scrollIntoView;
 
 beforeAll(() => {
@@ -78,6 +84,41 @@ afterAll(() => {
 });
 
 describe("HotkeysManager project scope", () => {
+  it("renders built-in sections and actions in the active MZS locale", async () => {
+    setLocale("zh-CN");
+
+    try {
+      renderHotkeys({ initialPath: "/user/account/hotkeys" });
+
+      expect(await screen.findByText("标注操作")).toBeInTheDocument();
+      expect(await screen.findByLabelText("停用 提交标注")).toBeInTheDocument();
+      expect(screen.getByText("提交当前标注")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "导入" })).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "恢复默认设置" }));
+      expect(await screen.findByRole("dialog", { name: "恢复快捷键默认设置？" })).toBeInTheDocument();
+    } finally {
+      act(() => setLocale("en-US"));
+    }
+  });
+
+  it("localizes import dialog validation feedback", async () => {
+    setLocale("zh-CN");
+
+    try {
+      renderHotkeys({ initialPath: "/user/account/hotkeys" });
+      fireEvent.click(await screen.findByRole("button", { name: "导入" }));
+      expect(await screen.findByRole("dialog", { name: "导入快捷键" })).toBeInTheDocument();
+
+      fireEvent.change(screen.getByLabelText("快捷键 JSON"), { target: { value: "{" } });
+      fireEvent.click(screen.getByTestId("hotkeys-import-submit"));
+
+      expect(await screen.findByText("JSON 格式无效，请检查后重试")).toBeInTheDocument();
+    } finally {
+      act(() => setLocale("en-US"));
+    }
+  });
+
   it("renders the selected project heading", async () => {
     renderHotkeys();
 
@@ -180,7 +221,7 @@ describe("HotkeysManager duplicate keys", () => {
     expect(dialog).toHaveTextContent("Undo");
     expect(dialog).toHaveTextContent("Having duplicate hotkeys may cause conflicts");
 
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByTestId("dialog-cancel-button"));
     await waitFor(() => expect(screen.queryByTestId("hotkeys-duplicate-confirm")).toBeNull());
   });
 });

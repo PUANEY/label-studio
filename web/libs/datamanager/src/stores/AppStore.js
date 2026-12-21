@@ -1,4 +1,4 @@
-import { destroy, flow, types } from "mobx-state-tree";
+import { destroy, flow, isAlive, types } from "mobx-state-tree";
 import { runInAction } from "mobx";
 import {
   emitDatamanagerEvent,
@@ -9,7 +9,7 @@ import { FF_PROJECT_DM_COLUMN_DEFAULTS, isActive } from "@humansignal/core/lib/u
 import { History } from "../utils/history";
 import { isDefined } from "../utils/utils";
 import { Action } from "./Action";
-import * as DataStores from "./DataStores";
+import { annotations, tasks } from "./DataStores";
 import { registerModel } from "./DynamicModel";
 import { TabStore } from "./Tabs";
 import { CustomJSON } from "./types";
@@ -24,6 +24,7 @@ import { labelStreamScopeParams } from "./labelStreamScope";
  */
 let networkActivity = null;
 
+const dataStores = { annotations, tasks };
 const PROJECTS_FETCH_PERIOD = 20 * 1000; // interaction timer for 20 sec fetch period for project api
 
 /** The tab's ordering, selection and filters, as Data Manager actions receive them. */
@@ -167,6 +168,7 @@ export const AppStore = types
 
       const poll = async (store) => {
         if (networkActivity.active) await store.fetchProject({ interaction: "timer" });
+        if (!isAlive(store)) return;
         store._poll = setTimeout(() => poll(store), PROJECTS_FETCH_PERIOD);
       };
 
@@ -379,7 +381,7 @@ export const AppStore = types
       }, new Map());
 
       grouppedColumns.forEach((columns, target) => {
-        const dataStore = DataStores[target].create?.(columns);
+        const dataStore = dataStores[target]?.create?.(columns);
 
         if (dataStore) registerModel(`${target}Store`, dataStore);
       });
@@ -659,6 +661,7 @@ export const AppStore = types
 
       try {
         const newProject = yield self.apiCall("project", params);
+        if (!isAlive(self)) return false;
         const hasExistingProjectData = Object.entries(self.project ?? {}).length > 0;
         const hasNewProjectData = Object.entries(newProject ?? {}).length > 0;
 
@@ -676,6 +679,7 @@ export const AppStore = types
           self.project = newProject;
         }
       } catch {
+        if (!isAlive(self)) return false;
         // When in timer (polling project counts) mode, we can still continue
         // but we need to crash for non-polling interactions
         // because we can't display the app without the project itself and will need to redirect
@@ -739,6 +743,7 @@ export const AppStore = types
       let projectFetched = true;
       if (applyProjectDefaultsFirst) {
         projectFetched = yield self.fetchProject();
+        if (!isAlive(self)) return;
       }
 
       const shouldLoadTabs = !isLabelStream || (self.project?.show_annotation_history && task);
@@ -786,7 +791,7 @@ export const AppStore = types
         [projectFetched] = yield Promise.all(requests);
       }
 
-      if (projectFetched) {
+      if (isAlive(self) && projectFetched) {
         self.resolveURLParams();
 
         self.setLoading(false);

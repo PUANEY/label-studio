@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { NavLink } from "react-router-dom";
 import { useConfig } from "../../providers/ConfigProvider";
 import { useBreadcrumbs, useFindRouteComponent } from "../../providers/RoutesProvider";
 import { cn } from "../../utils/bem";
 import { absoluteURL } from "../../utils/helpers";
 import { Dropdown } from "@humansignal/ui";
+import { accountT, useAccountSettingsI18n } from "@humansignal/app-common/pages/AccountSettings/accountSettingsI18n";
 import { Menu } from "../Menu/Menu";
 import "./Breadcrumbs.prefix.css";
 
@@ -22,10 +24,30 @@ export const Breadcrumbs = () => {
     }
   }, [reactBreadcrumbs, config]);
 
+  const { locale } = useAccountSettingsI18n();
+  void locale;
+  const location = useLocation();
+  const accountSectionTitles = {
+    "personal-info": accountT("account.profile"),
+    "email-preferences": accountT("account.emailPreferences"),
+    "membership-info": accountT("account.membershipInfo"),
+    "personal-access-token": accountT("account.personalAccessToken"),
+    hotkeys: accountT("account.hotkeys"),
+  };
+  const accountMatch = location.pathname.match(/^\/user\/account(?:\/([^/]+))?/);
+  const accountBreadcrumbs = accountMatch
+    ? [
+        { title: accountT("account.settings"), path: "/user/account" },
+        ...(accountMatch[1] && accountSectionTitles[accountMatch[1]]
+          ? [{ title: accountSectionTitles[accountMatch[1]], path: location.pathname }]
+          : []),
+      ]
+    : breadcrumbs;
+
   return (
     <div className={cn("breadcrumbs").toClassName()}>
       <ul className={cn("breadcrumbs").elem("list").toClassName()}>
-        {breadcrumbs.map((item, index, list) => {
+        {accountBreadcrumbs.map((item, index, list) => {
           const isLastItem = index === list.length - 1;
 
           const key = `item-${index}-${item.titleRaw ?? item.key ?? index}`;

@@ -32,6 +32,8 @@ interface DmView {
   conjunction?: string;
   filters: Array<{
     filter?: { id?: string };
+    operator?: string;
+    value?: unknown;
     setFilter: (type: unknown, save?: boolean) => void;
     setOperator: (operator: string) => void;
     setValue: (value: unknown) => void;
@@ -90,7 +92,6 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle }: MzsDmBarProps
   const toast = useToast();
   const { has } = usePermissions();
   const canRunPrelabel = has("prelabel.run");
-  const [quick, setQuick] = useState<QuickFilter>("all");
   const [prelabelOpen, setPrelabelOpen] = useState(false);
   const focus = dm.focus;
   const taskId = focus?.task?.id;
@@ -160,7 +161,6 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle }: MzsDmBarProps
     projectId,
     taskId,
   ]);
-  const inFlight = useRef(false);
   /** 项目与任务计数在 DM 里是冻结 JSON，不会触发 observer：监听数据事件强制重读。 */
   const [, forceRefresh] = useReducer((value: number) => value + 1, 0);
 
@@ -180,10 +180,9 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle }: MzsDmBarProps
   const mode = store?.mode ?? "explorer";
   const total = store?.taskStore?.total ?? 0;
 
-  // 视图切换（标签页）后回到「全部」。
-  useEffect(() => {
-    setQuick("all");
-  }, [view?.id]);
+  // 筛选保存在 DM 视图中；刷新、切换视图或在原生筛选器中清除后仍以实际值为准。
+  const statusFilter = view?.filters.find((item) => item.filter?.id === QUICK_FILTER_ID && item.operator === "empty");
+  const quick: QuickFilter = statusFilter ? (statusFilter.value ? "unlabeled" : "labeled") : "all";
 
   /**
    * 快捷筛选通过当前视图的过滤器表达（completed_at 为空 = 未标注），并走 DM 自己的保存路径：
@@ -191,10 +190,11 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle }: MzsDmBarProps
    */
   const applyQuickFilter = (next: QuickFilter) => {
     const currentView = dm.store?.currentView;
-    if (!currentView || inFlight.current) return;
-
-    inFlight.current = true;
-    setQuick(next);
+    if (!currentView) return;
+    if (currentView.isLockedByManager) {
+      toast?.show({ message: t("dm.filterLocked"), type: ToastType.error });
+      return;
+    }
 
     try {
       const matching = currentView.filters.filter((item) => item.filter?.id === QUICK_FILTER_ID);
@@ -204,7 +204,6 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle }: MzsDmBarProps
       const others = currentView.filters.filter((item) => item.filter?.id !== QUICK_FILTER_ID);
       if (next !== "all" && currentView.conjunction === "or" && others.length > 0) {
         toast?.show({ message: t("dm.filterConflict"), type: ToastType.error });
-        setQuick("all");
         return;
       }
       // 只保留一行，避免历史残留叠加成 AND。
@@ -235,10 +234,6 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle }: MzsDmBarProps
         message: currentView.isLockedByManager ? t("dm.filterLocked") : t("dm.filterFailed"),
         type: ToastType.error,
       });
-    } finally {
-      window.setTimeout(() => {
-        inFlight.current = false;
-      }, 1200);
     }
   };
 

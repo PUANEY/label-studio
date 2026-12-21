@@ -7,6 +7,12 @@ import { DataStore, DataStoreItem } from "../../mixins/DataStore";
 import * as coreFf from "@humansignal/core/lib/utils/feature-flags";
 import { FF_PROJECT_DM_COLUMN_DEFAULTS } from "@humansignal/core/lib/utils/feature-flags";
 
+// These tests replace the singleton directly; do not leak the stub into editor navigation tests.
+const originalNavigate = History.navigate;
+afterEach(() => {
+  History.navigate = originalNavigate;
+});
+
 const RootStore = types
   .model({
     viewsStore: types.optional(TabStore, {}),
@@ -151,7 +157,10 @@ describe("TabStore setSelected after the store is destroyed", () => {
     });
     const tab = deferred();
     const tasks = deferred();
-    root.apiCall = (method) => (method === "tab" ? tab.promise : Promise.resolve({}));
+    root.apiCall = (method) => {
+      if (method === "tabs") return Promise.resolve([]);
+      return method === "tab" ? tab.promise : Promise.resolve({});
+    };
     root.dataStore.reload = () => tasks.promise;
     return { root, invoke, tab, tasks };
   };
@@ -159,6 +168,16 @@ describe("TabStore setSelected after the store is destroyed", () => {
   const flush = async () => {
     for (let i = 0; i < 10; i++) await Promise.resolve();
   };
+
+  it("stops fetching tabs if the data manager closes while selecting the first view", async () => {
+    const { root, tab, tasks } = setup();
+    const pending = root.viewsStore.fetchTabs(5);
+    await flush();
+    destroy(root);
+    tasks.resolve();
+    tab.resolve({ id: 5 });
+    await expect(pending).resolves.toBeUndefined();
+  });
 
   it("does not invoke SDK events once the tree is destroyed mid-refresh", async () => {
     const { root, invoke, tab, tasks } = setup();

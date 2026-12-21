@@ -5,12 +5,13 @@ import { Button, Field, Input, TextArea, Typography } from "@humansignal/ui";
 import { atom, useAtomValue } from "jotai";
 import { atomWithMutation } from "jotai-tanstack-query";
 import { useStepUp, type WithStepUp } from "../../../components/step-up/step-up-provider";
+import { accountT, useAccountSettingsI18n } from "../accountSettingsI18n";
 
 // The token is a credential: it is shown on request, after the user confirms their identity
 const revealTokenAtom = atomWithMutation(() => ({
   mutationKey: ["access-token"],
   mutationFn: async (withStepUp: WithStepUp) => {
-    const result = await withStepUp("Show your access token", () => sameOriginFetch("/api/current-user/token"));
+    const result = await withStepUp(accountT("account.showToken"), () => sameOriginFetch("/api/current-user/token"));
     return result.ok ? result.json() : {};
   },
 }));
@@ -18,7 +19,7 @@ const revealTokenAtom = atomWithMutation(() => ({
 const resetTokenAtom = atomWithMutation(() => ({
   mutationKey: ["reset-token"],
   mutationFn: async (withStepUp: WithStepUp) => {
-    const result = await withStepUp("Reset your access token", () =>
+    const result = await withStepUp(accountT("account.resetToken"), () =>
       sameOriginFetch("/api/current-user/reset-token/", {
         method: "post",
       }),
@@ -41,6 +42,7 @@ const curlStringAtom = atom((get) => {
 });
 
 export const PersonalAccessToken = () => {
+  useAccountSettingsI18n();
   const token = useAtomValue(currentTokenAtom);
   const withStepUp = useStepUp();
   const reveal = useAtomValue(revealTokenAtom);
@@ -54,7 +56,7 @@ export const PersonalAccessToken = () => {
       <div className="flex flex-col gap-wide">
         <div className="flex w-full items-end justify-between gap-tight">
           <div className="min-w-0 flex-1">
-            <Input name="token" label="Access Token" readOnly value={token ?? "••••••••••••••••"} />
+            <Input name="token" label={accountT("account.accessToken")} readOnly value={token ?? "••••••••••••••••"} />
           </div>
           {!token && (
             <Button
@@ -64,7 +66,7 @@ export const PersonalAccessToken = () => {
               waiting={reveal.isPending}
               data-testid="access-token-show"
             >
-              Show
+              {accountT("account.show")}
             </Button>
           )}
           <Button
@@ -75,13 +77,13 @@ export const PersonalAccessToken = () => {
             look="outlined"
             className="w-[116px]"
           >
-            {tokenCopied ? "Copied!" : "Copy"}
+            {tokenCopied ? accountT("account.copied") : accountT("account.copy")}
           </Button>
           <Button variant="negative" look="outlined" onClick={() => reset.mutate(withStepUp)}>
-            Reset
+            {accountT("account.reset")}
           </Button>
         </div>
-        <Field id="example-curl" label="Example CURL Request" wired>
+        <Field id="example-curl" label={accountT("account.exampleCurl")} wired>
           <div className="flex w-full items-start justify-between gap-tight">
             <div className="min-w-0 flex-1">
               <TextArea
@@ -103,7 +105,7 @@ export const PersonalAccessToken = () => {
               className="w-[116px]"
               data-testid="example-curl-copy"
             >
-              {curlCopied ? "Copied!" : "Copy"}
+              {curlCopied ? accountT("account.copied") : accountT("account.copy")}
             </Button>
           </div>
         </Field>
@@ -115,18 +117,17 @@ export const PersonalAccessToken = () => {
 export function PersonalAccessTokenDescription() {
   return (
     <Typography>
-      Authenticate with our API using your personal access token.
+      {accountT("account.accessTokenDescription")}
       {!window.APP_SETTINGS?.whitelabel_is_active && (
         <>
           {" "}
-          See{" "}
           <a
             href="https://labelstud.io/guide/api.html"
             target="_blank"
             rel="noreferrer"
             className="inline-flex gap-tighter"
           >
-            Docs <ArrowSquareOutIcon size={20} />
+            {accountT("account.docs")} <ArrowSquareOutIcon size={20} />
           </a>
         </>
       )}

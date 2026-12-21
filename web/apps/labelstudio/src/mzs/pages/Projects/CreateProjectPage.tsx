@@ -200,7 +200,10 @@ export const CreateProjectPage = () => {
   };
 
   return (
-    <div className="flex flex-col gap-wide p-wide max-w-[1100px]" data-testid="mzs-create-project">
+    <div
+      className="mzs-create-project-page mx-auto w-full flex flex-col gap-wide p-wide max-w-[1240px]"
+      data-testid="mzs-create-project"
+    >
       <div className="flex items-center gap-tight">
         <Button
           look="ghost"

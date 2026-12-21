@@ -208,7 +208,7 @@ export const SystemMenusPage = () => {
       {
         id: "name",
         header: t("system.menus.column.name"),
-        size: 300,
+        size: 194,
         cell: ({ row }) => {
           const node = row.original;
           const title = pickTitle(node, locale);
@@ -259,13 +259,13 @@ export const SystemMenusPage = () => {
       {
         id: "permission",
         header: t("system.menus.column.permission"),
-        size: 200,
+        size: 175,
         cell: ({ row }) => (row.original.permission ? <CodeChip>{row.original.permission}</CodeChip> : <span>—</span>),
       },
       {
         id: "order",
         header: t("system.menus.column.order"),
-        size: 80,
+        size: 66,
         cell: ({ row }) => <span className="tabular-nums">{row.original.order}</span>,
       },
       {
@@ -281,7 +281,7 @@ export const SystemMenusPage = () => {
       {
         id: "actions",
         header: t("common.actions"),
-        size: 260,
+        size: 195,
         cell: ({ row }) => (
           <div className="flex items-center gap-tightest">
             <RowAction onClick={() => openCreate(row.original)} testId={`mzs-menu-add-child-${row.original.key}`}>

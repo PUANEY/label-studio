@@ -763,6 +763,7 @@ export const TabStore = types
       const preloadedViews = root.SDK?.explorerPreload?.views ?? null;
       if (root.SDK?.explorerPreload) root.SDK.explorerPreload.views = null;
       const response = yield resolvePreloaded(preloadedViews, () => root.apiCall("tabs"));
+      if (!isAlive(self)) return;
       const tabs = response.tabs ?? response ?? [];
 
       const snapshots = tabs.map((t) => {
@@ -782,7 +783,10 @@ export const TabStore = types
         pushState: tab === undefined,
       });
 
-      yield self.selected?.save();
+      // A quick return to the project list or home can destroy the store during selection.
+      if (!isAlive(self) || !self.selected) return;
+      yield self.selected.save();
+      if (!isAlive(self)) return;
 
       if (labeling) {
         getRoot(self).startLabelStream({

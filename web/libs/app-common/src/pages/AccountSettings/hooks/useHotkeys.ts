@@ -2,6 +2,7 @@ import { type ConfirmDialogContent, ToastType, useToast } from "@humansignal/ui"
 // @ts-ignore
 import { useAPI } from "@humansignal/core";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { localizeHotkeyUi as message } from "../sections/Hotkeys/i18n";
 import { type CustomHotkeys, effectiveHotkeys, mergeCustomHotkeys } from "../hotkeys/effectiveHotkeys";
 import {
   type ApiResponse,
@@ -32,12 +33,10 @@ interface ApiRequestError {
 export type HotkeyScope = { kind: "account" } | { kind: "project"; projectId: number };
 
 export const getResetSuccessMessage = (projectId: number | undefined): string =>
-  projectId === undefined
-    ? "All hotkeys and settings have been reset to defaults and saved"
-    : "This project's hotkey override has been reset and saved";
+  message(projectId === undefined ? "reset_account" : "reset_project");
 
 export const getSaveSuccessMessage = (sectionName: string, projectId: number | undefined): string =>
-  projectId === undefined ? `${sectionName} account defaults saved` : `${sectionName} project override saved`;
+  message(projectId === undefined ? "saved_account" : "saved_project", undefined, { section: sectionName });
 
 const isApiFailure = (response: HotkeyApiResponse | null): boolean =>
   response === null || Boolean(response.error) || response.$meta?.ok === false;
@@ -204,7 +203,7 @@ export const useHotkeys = (scope: HotkeyScope = { kind: "account" }) => {
         setIsReadOnly(true);
       } else if (toast) {
         toast.show({
-          message: "Could not load custom hotkeys from server, using cached settings",
+          message: message("load_cached"),
           type: ToastType.error,
         });
       }
@@ -242,7 +241,7 @@ export const useHotkeys = (scope: HotkeyScope = { kind: "account" }) => {
           }
           return {
             ok: false,
-            error: response?.error || "Failed to save hotkeys",
+            error: response?.error || message("save_failed"),
             data: response,
             projectAccessLost,
           };
@@ -267,7 +266,7 @@ export const useHotkeys = (scope: HotkeyScope = { kind: "account" }) => {
         const operation = isReset ? "resetting" : "saving";
         console.error(`Error ${operation} hotkeys:`, error);
 
-        let errorMessage = `Failed to ${isReset ? "reset" : "save"} hotkeys`;
+        let errorMessage = message(isReset ? "reset_failed" : "save_failed");
         if (error && typeof error === "object" && "response" in error) {
           const err = error as ApiRequestError;
           if (projectId !== undefined && isProjectAccessStatus(err.response?.status)) {
@@ -275,14 +274,14 @@ export const useHotkeys = (scope: HotkeyScope = { kind: "account" }) => {
             setIsReadOnly(true);
           }
           if (err.response?.status === 400) {
-            errorMessage = err.response.data?.error || `Invalid ${isReset ? "reset request" : "hotkeys configuration"}`;
+            errorMessage = err.response.data?.error || message(isReset ? "invalid_reset" : "invalid_config");
           } else if (err.response?.status === 401) {
-            errorMessage = "Authentication required";
+            errorMessage = message("auth_required");
           } else if (err.response?.status >= 500) {
-            errorMessage = "Server error - please try again later";
+            errorMessage = message("server_error");
           }
         } else if (error && typeof error === "object" && "request" in error) {
-          errorMessage = "Network error - please check your connection";
+          errorMessage = message("network_error");
         }
 
         return {
@@ -321,15 +320,15 @@ export const useHotkeys = (scope: HotkeyScope = { kind: "account" }) => {
               onSuccess?.();
             } else if (toast) {
               toast.show({
-                message: `Failed to save reset hotkeys: ${result.error || "Unknown error"}`,
+                message: message("reset_error", undefined, { error: result.error || message("unknown_error") }),
                 type: ToastType.error,
               });
             }
           } catch (error: unknown) {
             if (toast) {
-              const errorMessage = error instanceof Error ? error.message : "Unknown error";
+              const errorMessage = error instanceof Error ? error.message : message("unknown_error");
               toast.show({
-                message: `Error resetting hotkeys: ${errorMessage}`,
+                message: message("reset_error", undefined, { error: errorMessage }),
                 type: ToastType.error,
               });
             }
@@ -363,7 +362,7 @@ export const useHotkeys = (scope: HotkeyScope = { kind: "account" }) => {
 
     if (toast) {
       toast.show({
-        message: "Hotkeys exported successfully",
+        message: message("exported"),
         type: ToastType.info,
       });
     }
@@ -379,14 +378,14 @@ export const useHotkeys = (scope: HotkeyScope = { kind: "account" }) => {
 
         const result = await saveHotkeysToAPI(importedHotkeys, importedSettings);
         if (!result.ok) {
-          throw new Error(result.error || "Failed to save imported hotkeys");
+          throw new Error(result.error || message("save_failed"));
         }
 
         setHotkeys(importedHotkeys);
 
         if (toast) {
           toast.show({
-            message: "Hotkeys imported successfully",
+            message: message("imported"),
             type: ToastType.info,
           });
         }
@@ -396,9 +395,9 @@ export const useHotkeys = (scope: HotkeyScope = { kind: "account" }) => {
         return true;
       } catch (error: unknown) {
         if (toast) {
-          const errorMessage = error instanceof Error ? error.message : "Unknown error";
+          const errorMessage = error instanceof Error ? error.message : message("unknown_error");
           toast.show({
-            message: `Error importing hotkeys: ${errorMessage}`,
+            message: message("import_error", undefined, { error: errorMessage }),
             type: ToastType.error,
           });
         }

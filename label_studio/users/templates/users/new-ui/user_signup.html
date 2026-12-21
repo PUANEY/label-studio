@@ -23,7 +23,7 @@
     >
     {% csrf_token %}
       <div class="input-wrapper">
-        <label>{% mzs_t 'login.email_address' %}</label>
+        <label for="email">{% mzs_t 'login.email_address' %}</label>
         <input type="text" class="lsf-input-ls" name="email" id="email" value="{{ user_form.data.email }}">
         {% if user_form.errors.email %}
           <ul class="field_errors">
@@ -34,7 +34,7 @@
         {% endif %}
         </div>
       <div class="input-wrapper">
-        <label>{% mzs_t 'login.password' %}</label>
+        <label for="password">{% mzs_t 'login.password' %}</label>
         <input type="password" class="lsf-input-ls" name="password" id="password">
         {% if user_form.errors.password %}
           <ul class="field_errors">
@@ -61,10 +61,10 @@
       <div class="form-group">
         <input name="allow_newsletters" id="allow_newsletters" type="hidden" value="{% if user_form.data.allow_newsletters == 'false' %}false{% else %}true{% endif %}">
         <input name="allow_newsletters_visual" id="allow_newsletters_visual" class="lsf-checkbox-ls"
-                type="checkbox" style="width: auto" {% if user_form.data.allow_newsletters == 'false' %}{% else %}checked="checked{% endif %}"
+                type="checkbox" style="width: auto" {% if user_form.data.allow_newsletters != 'false' %}checked="checked"{% endif %}
                 onchange="document.getElementById('allow_newsletters').value=document.getElementById('allow_newsletters_visual').checked">
         <label for="allow_newsletters_visual" style="display: inline-block; cursor: pointer;">
-          Get the latest news from Heidi
+          {% mzs_t 'login.newsletter' %}
           <img src="{{ settings.HOSTNAME }}{% static 'images/heidi.png' %}" alt="Heidi"
               width="25" style="position: absolute; right: -2.5em; top: -.25rem;">
         </label>

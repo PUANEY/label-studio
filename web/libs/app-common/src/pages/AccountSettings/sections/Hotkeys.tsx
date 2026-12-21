@@ -23,6 +23,7 @@ import { Skeleton } from "@humansignal/ui";
 import { HotkeySection } from "./Hotkeys/Section";
 import { ImportDialog } from "./Hotkeys/Import";
 import { KeyboardKey } from "./Hotkeys/Key";
+import { useHotkeyTranslations } from "./Hotkeys/i18n";
 import {
   type Hotkey,
   type Section,
@@ -143,6 +144,7 @@ interface PropsScopedHotkeysContent {
 
 const ScopedHotkeysContent = ({ scope, onDirtyChange }: PropsScopedHotkeysContent) => {
   const { t } = useI18n();
+  const { translateSection, translateUi } = useHotkeyTranslations();
   const typedHotkeySections = useHotkeySections(scope);
   const toast = useToast();
   const [importDialogOpen, setImportDialogOpen] = useState(false);
@@ -214,7 +216,7 @@ const ScopedHotkeysContent = ({ scope, onDirtyChange }: PropsScopedHotkeysConten
 
   const getSectionTitle = (sectionId: string): string => {
     const section = typedHotkeySections.find((s: Section) => s.id === sectionId);
-    return section ? section.title : sectionId;
+    return section ? translateSection(section).title : sectionId;
   };
 
   const updateHotkeyKey = (hotkeyId: string, newKey: string) => {
@@ -293,10 +295,7 @@ const ScopedHotkeysContent = ({ scope, onDirtyChange }: PropsScopedHotkeysConten
         delete newDirtyState[sectionId];
         setDirtyState(newDirtyState);
 
-        const sectionName =
-          sectionId === "settings"
-            ? t("editor.settings.modal_title")
-            : typedHotkeySections.find((s: Section) => s.id === sectionId)?.title;
+        const sectionName = sectionId === "settings" ? t("editor.settings.modal_title") : getSectionTitle(sectionId);
 
         if (toast) {
           toast.show({
@@ -309,15 +308,15 @@ const ScopedHotkeysContent = ({ scope, onDirtyChange }: PropsScopedHotkeysConten
         }
       } else if (toast) {
         toast.show({
-          message: `Failed to save: ${result.error || "Unknown error"}`,
+          message: translateUi("save_error", { error: result.error || translateUi("unknown_error") }),
           type: ToastType.error,
         });
       }
     } catch (error: unknown) {
       if (toast) {
-        const errorMessage = error instanceof Error ? error.message : "Unknown error";
+        const errorMessage = error instanceof Error ? error.message : translateUi("unknown_error");
         toast.show({
-          message: `Error saving: ${errorMessage}`,
+          message: translateUi("save_error", { error: errorMessage }),
           type: ToastType.error,
         });
       }
@@ -329,6 +328,8 @@ const ScopedHotkeysContent = ({ scope, onDirtyChange }: PropsScopedHotkeysConten
   const getHotkeysBySection = (sectionId: string): Hotkey[] => {
     return hotkeys.filter((hotkey: Hotkey) => hotkey.section === sectionId);
   };
+  const duplicateBody = translateUi("duplicate_body", { key: "__HOTKEY__" });
+  const [duplicateBodyBeforeKey, duplicateBodyAfterKey] = duplicateBody.split("__HOTKEY__");
 
   return (
     <div className="flex flex-col gap-wide">
@@ -405,8 +406,8 @@ const ScopedHotkeysContent = ({ scope, onDirtyChange }: PropsScopedHotkeysConten
         onOpenChange={(open) => {
           if (!open) handleCancelDuplicate();
         }}
-        title="Duplicate hotkey"
-        okText="Allow Duplicate"
+        title={translateUi("duplicate_title")}
+        okText={translateUi("duplicate_allow")}
         onOk={handleConfirmDuplicate}
         onCancel={handleCancelDuplicate}
         allowClose
@@ -414,7 +415,9 @@ const ScopedHotkeysContent = ({ scope, onDirtyChange }: PropsScopedHotkeysConten
       >
         <div className="flex flex-col gap-base">
           <Typography variant="body" size="medium" className="m-0 text-neutral-content">
-            The hotkey combination "<strong>{duplicateConfirmDialog.newKey}</strong>" is already being used by:
+            {duplicateBodyBeforeKey}
+            <strong>{duplicateConfirmDialog.newKey}</strong>
+            {duplicateBodyAfterKey}
           </Typography>
           <div className="max-h-60 overflow-y-auto">
             <div className="flex flex-col gap-base">
@@ -439,13 +442,16 @@ const ScopedHotkeysContent = ({ scope, onDirtyChange }: PropsScopedHotkeysConten
             </div>
           </div>
           <Message variant="warning" size="small">
-            Having duplicate hotkeys may cause conflicts and unexpected behavior. Are you sure you want to proceed?
+            {translateUi("duplicate_warning")}
           </Message>
         </div>
       </ConfirmDialog>
 
       <ConfirmDialog
         {...resetConfirm}
+        title={scope.kind === "project" ? t("account.reset_project_title") : t("account.reset_confirm_title")}
+        children={scope.kind === "project" ? t("account.reset_project_body") : t("account.reset_confirm_body")}
+        okText={scope.kind === "project" ? t("account.reset_project") : t("account.reset_defaults")}
         open={resetConfirm !== null}
         onOpenChange={(open) => {
           if (!open) closeResetConfirm();

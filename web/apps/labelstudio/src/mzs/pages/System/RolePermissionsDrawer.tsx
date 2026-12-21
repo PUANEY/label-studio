@@ -48,7 +48,7 @@ const PermissionNode = ({
   return (
     <div className="flex flex-col">
       <div
-        className={`flex items-center gap-tight py-tightest ${DEPTH_PADDING[Math.min(depth, DEPTH_PADDING.length - 1)]}`}
+        className={`flex items-center gap-tight py-tight text-sm ${DEPTH_PADDING[Math.min(depth, DEPTH_PADDING.length - 1)]}`}
       >
         {hasChildren ? (
           <Button
@@ -69,7 +69,7 @@ const PermissionNode = ({
           indeterminate={!allSelected && someSelected}
           onChange={(event) => onToggle(codes, event.target.checked)}
           label={
-            <span className="flex items-center gap-tight">
+            <span className="flex flex-wrap items-center gap-tight text-sm">
               <span>{title}</span>
               {node.code && (
                 <code className="rounded-small bg-neutral-surface-inset px-tightest text-xs text-neutral-content-subtle">
@@ -158,7 +158,7 @@ export const RolePermissionsDrawer = ({
       onOpenChange={onOpenChange}
       title={role ? t("system.roles.permissionsTitle", { name: role.name }) : ""}
       description={t("system.roles.permissionsHint")}
-      contentClassName="w-[520px] max-w-full sm:max-w-[90vw]"
+      contentClassName="w-[560px] max-w-full sm:max-w-[90vw]"
       footer={
         <div className="flex items-center justify-between gap-tight w-full">
           <span className="text-sm text-neutral-content-subtle">
@@ -176,7 +176,7 @@ export const RolePermissionsDrawer = ({
       }
       data-testid="mzs-permissions-drawer"
     >
-      <div className="flex flex-col">
+      <div className="flex flex-col px-wide py-normal">
         {PERMISSION_CATALOG.map((node, index) => (
           <PermissionNode
             key={String(index)}

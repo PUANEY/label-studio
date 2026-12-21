@@ -7,7 +7,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   Card,
@@ -27,6 +27,7 @@ import {
 } from "@humansignal/ui";
 import { useAPI } from "../../../providers/ApiProvider";
 import {
+  invalidateProject,
   mzsKeys,
   useJob,
   useModels,
@@ -41,7 +42,15 @@ import {
 } from "../../api/hooks";
 import { ErrorState, LoadingState, useErrorMessage } from "../../components/StateViews";
 import { useI18n, type I18nKey } from "../../i18n";
-import type { Job, PrelabelPolicy, PrelabelTrigger, ProjectDetail, PurgeKind, PurgePreview } from "../../types";
+import type {
+  Job,
+  PrelabelPolicy,
+  PrelabelTrigger,
+  ProjectDetail,
+  ProjectNativeFields,
+  PurgeKind,
+  PurgePreview,
+} from "../../types";
 import { parseLabels, validateLabelConfig } from "./templates";
 
 type TabKey = "general" | "config" | "interface" | "prelabel" | "danger";
@@ -65,14 +74,13 @@ interface TabProps {
   detail: ProjectDetail;
   onDirty: (dirty: boolean) => void;
   saveProject: (patch: Record<string, unknown>) => Promise<boolean>;
-  saving: boolean;
   /** 把当前标签页的保存函数交给弹窗，用于「未保存修改」拦截里的「保存并继续」。 */
   registerSave: (save: (() => Promise<boolean>) | null) => void;
 }
 
 /* ------------------------------------------------------------------ 常规 */
 
-const GeneralTab = ({ detail, onDirty, saveProject, saving, registerSave }: TabProps) => {
+const GeneralTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) => {
   const { t } = useI18n();
   const project = detail.project;
   const [title, setTitle] = useState(project.title);
@@ -112,12 +120,12 @@ const GeneralTab = ({ detail, onDirty, saveProject, saving, registerSave }: TabP
   });
 
   return (
-    <div className="flex flex-col gap-wide" data-testid="mzs-settings-general">
+    <div className="mzs-general-settings" data-testid="mzs-settings-general">
       <Typography variant="title" size="small">
         {t("settings.general.title")}
       </Typography>
-      <Card size="compact">
-        <div className="flex flex-col gap-wide max-w-[560px]">
+      <div className="mzs-settings-fields">
+        <div className="flex flex-col gap-wide">
           <label className="flex flex-col gap-tightest text-sm">
             <span>
               {t("create.field.title")} <span className="text-negative-content">*</span>
@@ -145,8 +153,9 @@ const GeneralTab = ({ detail, onDirty, saveProject, saving, registerSave }: TabP
               data-testid="mzs-settings-description"
             />
           </label>
-
-          <div className="flex flex-col gap-tightest">
+        </div>
+        <div className="flex flex-col gap-wide">
+          <div className="flex flex-col gap-tight">
             <span className="text-sm">{t("settings.general.color")}</span>
             <ColorSwatchGroup value={color || null} onValueChange={(value) => change({ color: value })} />
           </div>
@@ -170,23 +179,16 @@ const GeneralTab = ({ detail, onDirty, saveProject, saving, registerSave }: TabP
               />
             </RadioGroup>
           </div>
-
-          <p className="text-xs text-neutral-content-subtler">{t("settings.general.statsNote")}</p>
-
-          <div>
-            <Button onClick={save} waiting={saving} data-testid="mzs-settings-general-save">
-              {t("common.save")}
-            </Button>
-          </div>
         </div>
-      </Card>
+      </div>
+      <p className="text-sm text-neutral-content-subtler">{t("settings.general.statsNote")}</p>
     </div>
   );
 };
 
 /* ------------------------------------------------------------------ 标注配置 */
 
-const ConfigTab = ({ detail, onDirty, saveProject, saving, registerSave }: TabProps) => {
+const ConfigTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) => {
   const { t } = useI18n();
   const [config, setConfig] = useState(detail.project.label_config ?? "");
   const [message, setMessage] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
@@ -224,65 +226,52 @@ const ConfigTab = ({ detail, onDirty, saveProject, saving, registerSave }: TabPr
       <Typography variant="title" size="small">
         {t("settings.tab.config")}
       </Typography>
-      <Card size="compact">
-        <div className="flex flex-col gap-wide">
-          <p className="text-sm text-neutral-content-subtler">{t("settings.config.hint")}</p>
-          <TextArea
-            value={config}
-            rows={14}
-            className="font-mono text-xs"
-            onChange={(event) => {
-              setConfig(event.target.value);
-              onDirty(true);
-            }}
-            data-testid="mzs-settings-config-editor"
-          />
-          <div className="flex flex-wrap items-center gap-tight">
-            <Button
-              look="outlined"
-              variant="neutral"
-              size="small"
-              onClick={validate}
-              data-testid="mzs-settings-config-validate"
+      <div className="flex flex-col gap-base">
+        <p className="text-sm text-neutral-content-subtler">{t("settings.config.hint")}</p>
+        <TextArea
+          value={config}
+          rows={10}
+          className="font-mono text-sm"
+          onChange={(event) => {
+            setConfig(event.target.value);
+            onDirty(true);
+          }}
+          data-testid="mzs-settings-config-editor"
+        />
+        <div className="flex flex-wrap items-center gap-tight">
+          <Button
+            look="outlined"
+            variant="neutral"
+            size="small"
+            onClick={validate}
+            data-testid="mzs-settings-config-validate"
+          >
+            {t("settings.config.validate")}
+          </Button>
+          {message && (
+            <span
+              className={`text-sm ${message.tone === "error" ? "text-negative-content" : "text-positive-content"}`}
+              role="status"
             >
-              {t("settings.config.validate")}
-            </Button>
-            {message && (
-              <span
-                className={`text-sm ${message.tone === "error" ? "text-negative-content" : "text-positive-content"}`}
-                role="status"
-              >
-                {message.text}
-              </span>
-            )}
-          </div>
-          <div className="flex flex-wrap gap-tightest">
-            {labels.map((label) => (
-              <span key={label} className="rounded-small bg-neutral-surface-inset px-tight py-tightest text-xs">
-                {label}
-              </span>
-            ))}
-          </div>
-          <div>
-            <Button
-              onClick={async () => {
-                if (validate()) await saveProject({ label_config: config });
-              }}
-              waiting={saving}
-              data-testid="mzs-settings-config-save"
-            >
-              {t("common.save")}
-            </Button>
-          </div>
+              {message.text}
+            </span>
+          )}
         </div>
-      </Card>
+        <div className="flex flex-wrap gap-tightest">
+          {labels.map((label) => (
+            <span key={label} className="rounded-small bg-neutral-surface-inset px-tight py-tightest text-xs">
+              {label}
+            </span>
+          ))}
+        </div>
+      </div>
     </div>
   );
 };
 
 /* ------------------------------------------------------------------ 标注界面 */
 
-const InterfaceTab = ({ detail, onDirty, saveProject, saving, registerSave }: TabProps) => {
+const InterfaceTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) => {
   const { t } = useI18n();
   const project = detail.project;
   const [showInstruction, setShowInstruction] = useState(project.show_instruction ?? false);
@@ -313,53 +302,36 @@ const InterfaceTab = ({ detail, onDirty, saveProject, saving, registerSave }: Ta
       <Typography variant="title" size="small">
         {t("settings.interface.title")}
       </Typography>
-      <Card size="compact">
-        <div className="flex flex-col gap-wide max-w-[560px]">
-          <Toggle
-            checked={showInstruction}
+      <div className="flex flex-col gap-wide">
+        <Toggle
+          checked={showInstruction}
+          onChange={(event) => {
+            setShowInstruction(event.target.checked);
+            onDirty(true);
+          }}
+          label={t("settings.interface.showInstruction")}
+        />
+        <label className="flex flex-col gap-tightest text-sm">
+          <span>{t("settings.interface.expertInstruction")}</span>
+          <TextArea
+            value={expertInstruction}
+            rows={4}
+            placeholder={t("settings.interface.expertInstructionPlaceholder")}
             onChange={(event) => {
-              setShowInstruction(event.target.checked);
+              setExpertInstruction(event.target.value);
               onDirty(true);
             }}
-            label={t("settings.interface.showInstruction")}
           />
-          <label className="flex flex-col gap-tightest text-sm">
-            <span>{t("settings.interface.expertInstruction")}</span>
-            <TextArea
-              value={expertInstruction}
-              rows={4}
-              placeholder={t("settings.interface.expertInstructionPlaceholder")}
-              onChange={(event) => {
-                setExpertInstruction(event.target.value);
-                onDirty(true);
-              }}
-            />
-          </label>
-          <Toggle
-            checked={collabPredictions}
-            onChange={(event) => {
-              setCollabPredictions(event.target.checked);
-              onDirty(true);
-            }}
-            label={t("settings.interface.collabPredictions")}
-          />
-          <div>
-            <Button
-              onClick={() =>
-                saveProject({
-                  show_instruction: showInstruction,
-                  expert_instruction: expertInstruction,
-                  show_collab_predictions: collabPredictions,
-                })
-              }
-              waiting={saving}
-              data-testid="mzs-settings-interface-save"
-            >
-              {t("common.save")}
-            </Button>
-          </div>
-        </div>
-      </Card>
+        </label>
+        <Toggle
+          checked={collabPredictions}
+          onChange={(event) => {
+            setCollabPredictions(event.target.checked);
+            onDirty(true);
+          }}
+          label={t("settings.interface.collabPredictions")}
+        />
+      </div>
     </div>
   );
 };
@@ -367,10 +339,12 @@ const InterfaceTab = ({ detail, onDirty, saveProject, saving, registerSave }: Ta
 /* ------------------------------------------------------------------ 智能标注 */
 
 const PrelabelTab = ({
+  updatePolicy,
   detail,
   onDirty,
   registerSave,
 }: {
+  updatePolicy: ReturnType<typeof useUpdatePrelabelPolicy>;
   detail: ProjectDetail;
   onDirty: (dirty: boolean) => void;
   registerSave: (save: (() => Promise<boolean>) | null) => void;
@@ -381,7 +355,6 @@ const PrelabelTab = ({
   const { has } = usePermissions();
   const projectId = detail.project.id;
   const policyQuery = usePrelabelPolicy(projectId);
-  const updatePolicy = useUpdatePrelabelPolicy();
   const modelsQuery = useModels({ page_size: 100 }, { enabled: has("models.view") });
 
   const policy = policyQuery.data ?? detail.prelabel_policy;
@@ -429,25 +402,24 @@ const PrelabelTab = ({
   });
 
   return (
-    <div className="flex flex-col gap-wide" data-testid="mzs-settings-prelabel">
-      <Typography variant="title" size="small">
-        {t("settings.prelabel.title")}
-      </Typography>
-      <Card size="compact">
-        <div className="flex flex-col gap-wide max-w-[640px]">
-          <div className="flex items-start justify-between gap-wide">
-            <div className="flex flex-col gap-tightest">
-              <span className="font-medium">{t("create.prelabel.title")}</span>
-              <span className="text-sm text-neutral-content-subtler">{t("settings.prelabel.hint")}</span>
-            </div>
-            <div className="flex items-center gap-tight">
-              <Toggle checked={false} disabled onChange={() => undefined} aria-label={t("create.prelabel.enable")} />
-              <span className="text-sm text-neutral-content-subtle">{t("settings.prelabel.off")}</span>
-            </div>
-          </div>
+    <div className="mzs-policy" data-testid="mzs-settings-prelabel">
+      <div className="flex items-start justify-between gap-wide">
+        <div className="flex flex-col gap-tightest">
+          <Typography variant="title" size="small">
+            {t("settings.prelabel.title")}
+          </Typography>
+          <span className="text-sm text-neutral-content-subtler">{t("settings.prelabel.hint")}</span>
+        </div>
+        <div className="flex items-center gap-tight">
+          <Toggle checked={false} disabled onChange={() => undefined} aria-label={t("create.prelabel.enable")} />
+          <span className="text-sm text-neutral-content-subtle">{t("settings.prelabel.off")}</span>
+        </div>
+      </div>
 
-          <label className="flex flex-col gap-tightest text-sm">
-            <span>{t("create.prelabel.model")}</span>
+      <div className="mzs-policy-columns">
+        <div className="flex flex-col gap-normal">
+          <label className="flex flex-col gap-tight text-sm">
+            <span className="font-medium">{t("create.prelabel.model")}</span>
             <Select
               value={detail.model_binding?.model_id ?? undefined}
               disabled
@@ -465,60 +437,59 @@ const PrelabelTab = ({
           <p className="rounded-small bg-primary-background text-primary-content p-tight text-sm" role="note">
             {models.length === 0 ? t("settings.prelabel.noModel") : t("create.prelabel.m1Notice")}
           </p>
-
-          <div className="flex flex-col gap-tightest">
-            <span className="text-sm">{t("create.prelabel.trigger")}</span>
-            <RadioGroup
-              name="mzs-settings-trigger"
-              value={trigger}
-              onValueChange={(value) => {
-                setTrigger(value as PrelabelTrigger);
-                onDirty(true);
-              }}
-            >
-              {TRIGGERS.map((item) => (
-                <Radio
-                  key={item}
-                  value={item}
-                  label={t(`create.prelabel.trigger.${item}` as I18nKey)}
-                  description={t(`create.prelabel.trigger.${item}.hint` as I18nKey)}
-                />
-              ))}
-            </RadioGroup>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-wide">
-            <label className="flex flex-col gap-tightest text-sm">
-              <span>{t("create.prelabel.display")}</span>
-              <NumberInput
-                value={displayThreshold}
-                min={0}
-                max={1}
-                step={0.05}
-                precision={2}
-                onValueChange={(value) => {
-                  setDisplayThreshold(value ?? 0);
-                  onDirty(true);
-                }}
-                data-testid="mzs-settings-display-threshold"
+        </div>
+        <div className="mzs-policy-trigger flex flex-col">
+          <span className="text-sm font-medium">{t("create.prelabel.trigger")}</span>
+          <RadioGroup
+            name="mzs-settings-trigger"
+            value={trigger}
+            onValueChange={(value) => {
+              setTrigger(value as PrelabelTrigger);
+              onDirty(true);
+            }}
+          >
+            {TRIGGERS.map((item) => (
+              <Radio
+                key={item}
+                value={item}
+                label={t(`create.prelabel.trigger.${item}` as I18nKey)}
+                description={t(`create.prelabel.trigger.${item}.hint` as I18nKey)}
               />
-            </label>
-            <label className="flex flex-col gap-tightest text-sm">
-              <span>{t("create.prelabel.autoAccept")}</span>
-              <NumberInput
-                value={acceptThreshold}
-                min={0}
-                max={1}
-                step={0.05}
-                precision={2}
-                onValueChange={(value) => {
-                  setAcceptThreshold(value ?? 0);
-                  onDirty(true);
-                }}
-              />
-            </label>
-          </div>
-
+            ))}
+          </RadioGroup>
+        </div>
+      </div>
+      <div className="mzs-policy-thresholds">
+        <label className="flex flex-col gap-tight text-sm">
+          <span>{t("create.prelabel.display")}</span>
+          <NumberInput
+            value={displayThreshold}
+            min={0}
+            max={1}
+            step={0.05}
+            precision={2}
+            onValueChange={(value) => {
+              setDisplayThreshold(value ?? 0);
+              onDirty(true);
+            }}
+            data-testid="mzs-settings-display-threshold"
+          />
+        </label>
+        <label className="flex flex-col gap-tight text-sm">
+          <span>{t("create.prelabel.autoAccept")}</span>
+          <NumberInput
+            value={acceptThreshold}
+            min={0}
+            max={1}
+            step={0.05}
+            precision={2}
+            onValueChange={(value) => {
+              setAcceptThreshold(value ?? 0);
+              onDirty(true);
+            }}
+          />
+        </label>
+        <div className="flex items-center min-h-10">
           <Toggle
             checked={autoAccept}
             disabled={!has("prelabel.auto_accept")}
@@ -528,14 +499,8 @@ const PrelabelTab = ({
             }}
             label={t("create.prelabel.autoAccept")}
           />
-
-          <div>
-            <Button onClick={save} waiting={updatePolicy.isPending} data-testid="mzs-settings-prelabel-save">
-              {t("common.save")}
-            </Button>
-          </div>
         </div>
-      </Card>
+      </div>
     </div>
   );
 };
@@ -631,7 +596,7 @@ const DangerTab = ({
       <p className="text-sm text-neutral-content-subtler">{t("danger.hint")}</p>
 
       {PURGE_KINDS.map((item) => (
-        <Card key={item} size="compact" variant="negative">
+        <Card key={item} size="compact" variant="negative" className="p-base">
           <div className="flex flex-wrap items-center justify-between gap-wide">
             <div className="flex flex-col gap-tightest">
               <span className="font-medium">{t(`danger.${item}` as I18nKey)}</span>
@@ -721,7 +686,15 @@ const DangerTab = ({
 
 /* ------------------------------------------------------------------ 弹窗 */
 
-export const ProjectSettingsModal = ({ projectId, onClose }: { projectId: number; onClose: () => void }) => {
+export const ProjectSettingsModal = ({
+  projectId,
+  onClose,
+  onProjectSaved,
+}: {
+  projectId: number;
+  onClose: () => void;
+  onProjectSaved?: () => void;
+}) => {
   const { t } = useI18n();
   const toast = useToast();
   const errorMessage = useErrorMessage();
@@ -731,6 +704,7 @@ export const ProjectSettingsModal = ({ projectId, onClose }: { projectId: number
   const detailQuery = useProject(projectId);
   const updateProject = useUpdateProject();
 
+  const updatePolicy = useUpdatePrelabelPolicy();
   const [tab, setTab] = useState<TabKey>("general");
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -742,7 +716,23 @@ export const ProjectSettingsModal = ({ projectId, onClose }: { projectId: number
     saveRef.current = save;
   }, []);
 
-  const detail = detailQuery.data;
+  // The MZS detail endpoint supplies a summary, not the native editable settings.
+  const nativeQuery = useQuery({
+    queryKey: [...mzsKeys.project(projectId), "settings"],
+    enabled: !isMock && !!detailQuery.data,
+    retry: false,
+    queryFn: async () => {
+      const response = await api.callApi<ProjectNativeFields>("project", { params: { pk: projectId } });
+      if (!response?.$meta?.ok) throw response;
+      const { label_config, sampling, show_instruction, expert_instruction, show_collab_predictions } = response;
+      return { label_config, sampling, show_instruction, expert_instruction, show_collab_predictions };
+    },
+  });
+  const detail = useMemo(() => {
+    if (isMock) return detailQuery.data;
+    if (!detailQuery.data || !nativeQuery.data) return undefined;
+    return { ...detailQuery.data, project: { ...detailQuery.data.project, ...nativeQuery.data } };
+  }, [detailQuery.data, nativeQuery.data, isMock]);
 
   const saveProject = async (patch: Record<string, unknown>) => {
     if (!detail) return false;
@@ -752,8 +742,9 @@ export const ProjectSettingsModal = ({ projectId, onClose }: { projectId: number
         await updateProject.mutateAsync({ id: projectId, version: detail.project.version, patch });
       } else {
         // 契约：常规/标注配置/标注界面仍走原生项目 PATCH。
-        await api.callApi("updateProject", { params: { pk: projectId }, body: patch });
-        await queryClient.invalidateQueries({ queryKey: mzsKeys.project(projectId) });
+        const response = await api.callApi("updateProject", { params: { pk: projectId }, body: patch });
+        if (!response?.$meta?.ok) throw response;
+        await Promise.all([onProjectSaved?.(), invalidateProject(queryClient, projectId)]);
       }
       toast?.show({ message: t("settings.saved"), type: ToastType.info });
       setDirty(false);
@@ -800,11 +791,25 @@ export const ProjectSettingsModal = ({ projectId, onClose }: { projectId: number
         title={detail ? t("settings.title", { name: detail.project.title }) : t("projects.settings")}
         size="larger"
         dataTestId="mzs-project-settings"
+        footer={
+          tab !== "danger" && detail ? (
+            <Button
+              onClick={() => void saveRef.current?.()}
+              waiting={tab === "prelabel" ? updatePolicy.isPending : saving}
+              data-testid={`mzs-settings-${tab}-save`}
+            >
+              {t("common.save")}
+            </Button>
+          ) : undefined
+        }
         bodyClassName="p-0"
       >
         {detailQuery.isLoading || !detail ? (
-          detailQuery.isError ? (
-            <ErrorState error={detailQuery.error} onRetry={() => detailQuery.refetch()} />
+          detailQuery.isError || nativeQuery.isError ? (
+            <ErrorState
+              error={detailQuery.error ?? nativeQuery.error}
+              onRetry={() => (detailQuery.isError ? detailQuery.refetch() : nativeQuery.refetch())}
+            />
           ) : (
             <LoadingState rows={6} />
           )
@@ -831,35 +836,29 @@ export const ProjectSettingsModal = ({ projectId, onClose }: { projectId: number
               ))}
             </div>
 
-            <div className="p-wide">
+            <div className={tab === "general" || tab === "prelabel" ? "p-0" : "p-8"}>
               {tab === "general" && (
-                <GeneralTab
-                  detail={detail}
-                  onDirty={setDirty}
-                  saveProject={saveProject}
-                  saving={saving}
-                  registerSave={registerSave}
-                />
+                <GeneralTab detail={detail} onDirty={setDirty} saveProject={saveProject} registerSave={registerSave} />
               )}
               {tab === "config" && (
-                <ConfigTab
-                  detail={detail}
-                  onDirty={setDirty}
-                  saveProject={saveProject}
-                  saving={saving}
-                  registerSave={registerSave}
-                />
+                <ConfigTab detail={detail} onDirty={setDirty} saveProject={saveProject} registerSave={registerSave} />
               )}
               {tab === "interface" && (
                 <InterfaceTab
                   detail={detail}
                   onDirty={setDirty}
                   saveProject={saveProject}
-                  saving={saving}
                   registerSave={registerSave}
                 />
               )}
-              {tab === "prelabel" && <PrelabelTab detail={detail} onDirty={setDirty} registerSave={registerSave} />}
+              {tab === "prelabel" && (
+                <PrelabelTab
+                  updatePolicy={updatePolicy}
+                  detail={detail}
+                  onDirty={setDirty}
+                  registerSave={registerSave}
+                />
+              )}
               {tab === "danger" && <DangerTab detail={detail} registerSave={registerSave} />}
             </div>
           </div>

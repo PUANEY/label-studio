@@ -11,6 +11,7 @@ import { ABILITY, type AuthPermissions } from "@humansignal/core/providers/AuthP
 import { ff, isViewOnlyUser } from "@humansignal/core";
 import type { APIUser } from "@humansignal/core/types/user";
 import { Badge } from "@humansignal/ui";
+import { accountT } from "../accountSettingsI18n";
 
 export type SectionType = {
   title: string | React.ReactNode;
@@ -31,7 +32,7 @@ export const accountSettingsSections = (
 
   return [
     {
-      title: "Profile",
+      title: accountT("account.profile"),
       id: "personal-info",
       component: Profile,
       rendersOwnCards: true,
@@ -41,9 +42,9 @@ export const accountSettingsSections = (
     !isViewOnly && {
       title: (
         <div className="flex items-center gap-tight">
-          <span>Hotkeys</span>
+          <span>{accountT("account.hotkeys")}</span>
           <Badge variant="beta" look="solid" shape="rounded">
-            Beta
+            {accountT("account.hotkeysBeta")}
           </Badge>
         </div>
       ),
@@ -52,26 +53,26 @@ export const accountSettingsSections = (
       rendersOwnCards: true,
     },
     {
-      title: "Email Preferences",
+      title: accountT("account.emailPreferences"),
       id: "email-preferences",
       component: EmailPreferences,
     },
     {
-      title: "Membership Info",
+      title: accountT("account.membershipInfo"),
       id: "membership-info",
       component: MembershipInfo,
     },
     settings.api_tokens_enabled &&
       canCreateTokens &&
       ff.isActive(ff.FF_AUTH_TOKENS) && {
-        title: "Personal Access Token",
+        title: accountT("account.personalAccessToken"),
         id: "personal-access-token",
         component: PersonalJWTToken,
         description: PersonalAccessTokenDescription,
       },
     settings.legacy_api_tokens_enabled &&
       canCreateTokens && {
-        title: ff.isActive(ff.FF_AUTH_TOKENS) ? "Legacy Token" : "Access Token",
+        title: ff.isActive(ff.FF_AUTH_TOKENS) ? accountT("account.legacyToken") : accountT("account.accessToken"),
         id: "legacy-token",
         component: PersonalAccessToken,
         description: PersonalAccessTokenDescription,

@@ -34,7 +34,7 @@ export const TopBar = ({ onOpenMobileNav }: TopBarProps) => {
 
   return (
     <header
-      className="sticky top-0 z-30 flex items-center gap-tight h-[var(--mzs-topbar-height)] px-4 bg-[var(--mzs-topbar-bg)] border-b border-[var(--mzs-divider)]"
+      className="sticky top-0 z-30 flex items-center gap-tight h-[var(--mzs-topbar-height)] px-wide text-base text-[var(--mzs-ink)] bg-[var(--mzs-topbar-bg)] border-b border-[var(--mzs-divider)]"
       data-testid="mzs-topbar"
     >
       <div className="lg:hidden">
@@ -69,7 +69,7 @@ export const TopBar = ({ onOpenMobileNav }: TopBarProps) => {
                   look="ghost"
                   size="small"
                   aria-label={t("shell.taskCenter")}
-                  leading={<BellIcon className="w-5 h-5" />}
+                  leading={<BellIcon className="w-6 h-6" />}
                   data-testid="mzs-task-center-trigger"
                 />
               </Tooltip>

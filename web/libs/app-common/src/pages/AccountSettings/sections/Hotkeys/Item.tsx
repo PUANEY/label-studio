@@ -5,6 +5,7 @@ import clsx from "clsx";
 // UI components
 import { Button, Tooltip } from "@humansignal/ui";
 import { Toggle as UiToggle } from "@humansignal/ui";
+import { useHotkeyTranslations } from "./i18n";
 import { KeyboardKey } from "./Key";
 import { IconClose } from "@humansignal/icons";
 
@@ -38,6 +39,8 @@ interface HotkeyItemProps {
  */
 export const HotkeyItem = ({ hotkey, onEdit, isEditing, onSave, onCancel, onToggle }: HotkeyItemProps) => {
   const { t } = useI18n();
+  const { translateHotkey, translateUi } = useHotkeyTranslations();
+  const localizedHotkey = translateHotkey(hotkey);
   const [editedKey, setEditedKey] = useState<string>(hotkey.key);
   const [keyRecordingMode, setKeyRecordingMode] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
@@ -133,7 +136,7 @@ export const HotkeyItem = ({ hotkey, onEdit, isEditing, onSave, onCancel, onTogg
   if (isEditing) {
     return (
       <div className="py-tight space-y-tight border-b border-border last:border-0">
-        <div className="font-medium">{hotkey.label}</div>
+        <div className="font-medium">{localizedHotkey.label}</div>
         <div className="flex gap-tight">
           {/* Key recording input area */}
           <Button
@@ -162,7 +165,12 @@ export const HotkeyItem = ({ hotkey, onEdit, isEditing, onSave, onCancel, onTogg
             <Button variant="primary" onClick={handleSave} disabled={!editedKey || !!error}>
               {t("account.apply")}
             </Button>
-            <Button variant="neutral" icon={<IconClose />} onClick={handleCancel} />
+            <Button
+              variant="neutral"
+              icon={<IconClose />}
+              onClick={handleCancel}
+              aria-label={translateUi("cancel_edit")}
+            />
           </div>
         </div>
         {error && <div className="text-sm text-destructive mt-tighter">{error}</div>}
@@ -183,18 +191,18 @@ export const HotkeyItem = ({ hotkey, onEdit, isEditing, onSave, onCancel, onTogg
         <UiToggle
           checked={hotkey.active}
           onChange={handleToggle}
-          aria-label={`${hotkey.active ? "Disable" : "Enable"} ${hotkey.label}`}
+          aria-label={`${translateUi(hotkey.active ? "disable" : "enable")} ${localizedHotkey.label}`}
         />
       </div>
 
       {/* Label and description */}
       <div className="flex-1 mr-base">
-        <div className="font-medium">{hotkey.label}</div>
-        <div className="text-sm text-neutral-content-subtler">{hotkey.description}</div>
+        <div className="font-medium">{localizedHotkey.label}</div>
+        <div className="text-sm text-neutral-content-subtler">{localizedHotkey.description}</div>
       </div>
 
       {/* Current hotkey display (clickable to edit) */}
-      <Tooltip title="Click to edit hotkey">
+      <Tooltip title={translateUi("click_to_edit")}>
         <div
           className="flex items-center gap-tight cursor-pointer hover:opacity-80 hover:bg-primary-emphasis-subtle px-base py-base rounded-small"
           onClick={handleEdit}

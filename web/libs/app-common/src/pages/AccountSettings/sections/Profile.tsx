@@ -2,6 +2,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@humansignal/ui";
 import { PersonalInfo } from "./PersonalInfo";
 import { getAccountSettingsProfileExtras } from "../extensions";
 import { ProfileDirtyProvider, useDiscardProfileDrafts, useProfileFormsDirty } from "../ProfileDirtyContext";
+import { accountT, useAccountSettingsI18n } from "../accountSettingsI18n";
 
 /**
  * FIXME: This is a legacy import. We're not supposed to reach into the app from app-common;
@@ -16,6 +17,8 @@ import { UnsavedChanges } from "apps/labelstudio/src/pages/CreateProject/Config/
  * this reads the aggregate so one react-router blocker covers both. Warn-only: Stay / Leave.
  */
 const ProfileUnsavedGuard = () => {
+  const { locale } = useAccountSettingsI18n();
+  void locale;
   const anyDirty = useProfileFormsDirty();
   const discardProfileDrafts = useDiscardProfileDrafts();
 
@@ -23,9 +26,9 @@ const ProfileUnsavedGuard = () => {
     <UnsavedChanges
       hasChanges={anyDirty}
       onDiscard={discardProfileDrafts}
-      modalBody="You have unsaved changes on this page. If you leave, your changes will be lost."
-      modalDiscardText="Leave"
-      modalCancelText="Stay"
+      modalBody={accountT("account.unsavedChanges")}
+      modalDiscardText={accountT("account.leave")}
+      modalCancelText={accountT("account.stay")}
     />
   );
 };
@@ -39,7 +42,7 @@ export const Profile = () => {
     <ProfileDirtyProvider>
       <Card className="w-full">
         <CardHeader>
-          <CardTitle>Account Details</CardTitle>
+          <CardTitle>{accountT("account.accountDetails")}</CardTitle>
         </CardHeader>
         <CardContent>
           <PersonalInfo />

@@ -1,5 +1,6 @@
 import { Card, CardHeader, CardTitle, CardContent, CardDescription } from "@humansignal/ui";
 import { useMemo, isValidElement } from "react";
+import { accountT, useAccountSettingsI18n } from "./accountSettingsI18n";
 import { Redirect, Route, Switch, useParams, useRouteMatch } from "react-router-dom";
 import { useUpdatePageTitle, createTitleFromSegments } from "@humansignal/core";
 import { useAccountSettingsExtension } from "./extensions";
@@ -17,7 +18,7 @@ import { useAuth } from "@humansignal/core/providers/AuthProvider";
 import { SidebarMenu } from "apps/labelstudio/src/components/SidebarMenu/SidebarMenu";
 
 const AccountSettingsSection = () => {
-  const { permissions, user } = useAuth();
+  const { permissions, user, isLoading: loadingUser } = useAuth();
   const { extraSections = [] } = useAccountSettingsExtension();
   const { sectionId } = useParams<{ sectionId: string }>();
   const settings = useAtomValue(settingsAtom);
@@ -27,11 +28,12 @@ const AccountSettingsSection = () => {
   });
   const contentClassName = styles.accountSettings__content;
 
+  const { locale } = useAccountSettingsI18n();
   const resolvedSections = useMemo(() => {
     return settings.data && !("error" in settings.data)
       ? accountSettingsSections(settings.data, permissions, extraSections, user)
       : [];
-  }, [settings.data, permissions, extraSections, user]);
+  }, [settings.data, permissions, extraSections, user, locale]);
 
   const currentSection = useMemo(
     () => resolvedSections.find((section) => section.id === sectionId),
@@ -39,21 +41,29 @@ const AccountSettingsSection = () => {
   );
 
   const pageTitleText = useMemo(() => {
-    if (!currentSection) return "My Account";
+    if (!currentSection) return accountT("account.settings");
 
     if (typeof currentSection.title === "string") {
-      return createTitleFromSegments([currentSection.title, "My Account"]);
+      return createTitleFromSegments([currentSection.title, accountT("account.settings")]);
     }
 
-    const titleFromId = currentSection.id
-      .split("-")
-      .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-      .join(" ");
+    const titleFromId =
+      currentSection.id === "hotkeys"
+        ? accountT("account.hotkeys")
+        : currentSection.id
+            .split("-")
+            .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+            .join(" ");
 
-    return createTitleFromSegments([titleFromId, "My Account"]);
+    return createTitleFromSegments([titleFromId, accountT("account.settings")]);
   }, [currentSection]);
 
   useUpdatePageTitle(pageTitleText);
+
+  // Token sections depend on user permissions, which may arrive after the settings response.
+  if (!settings.isSuccess || (!user && loadingUser)) {
+    return null;
+  }
 
   if (!currentSection && resolvedSections.length > 0) {
     return <Redirect to={`${AccountSettingsPage.path}/${resolvedSections[0].id}`} />;
@@ -102,11 +112,12 @@ const AccountSettingsPage = () => {
   const { sectionId } = useParams<{ sectionId: string }>();
   const { permissions, user } = useAuth();
   const { extraSections = [] } = useAccountSettingsExtension();
+  const { locale } = useAccountSettingsI18n();
   const resolvedSections = useMemo(() => {
     return settings.data && !("error" in settings.data)
       ? accountSettingsSections(settings.data, permissions, extraSections, user)
       : [];
-  }, [settings.data, permissions, extraSections, user]);
+  }, [settings.data, permissions, extraSections, user, locale]);
 
   const menuItems = useMemo(
     () =>
@@ -125,7 +136,9 @@ const AccountSettingsPage = () => {
         <Switch>
           <Route path={`${match.path}/:sectionId`} component={AccountSettingsSection} />
           <Route exact path={match.path}>
-            {resolvedSections.length > 0 && <Redirect to={`${match.path}/${resolvedSections[0].id}`} />}
+            {resolvedSections.length > 0 && settings.isSuccess && (
+              <Redirect to={`${match.path}/${resolvedSections[0].id}`} />
+            )}
           </Route>
         </Switch>
       </SidebarMenu>
@@ -138,7 +151,7 @@ AccountSettingsPage.path = "/user/account";
 AccountSettingsPage.exact = false;
 AccountSettingsPage.routes = () => [
   {
-    title: () => "My Account",
+    title: () => accountT("account.settings"),
     path: "/account",
     component: () => <Redirect to={AccountSettingsPage.path} />,
   },

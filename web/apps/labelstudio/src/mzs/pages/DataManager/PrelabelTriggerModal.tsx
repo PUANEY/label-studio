@@ -141,7 +141,7 @@ export const PrelabelTriggerModal = ({
           )}
         </div>
 
-        <div className="flex flex-col gap-tightest">
+        <div className="mzs-batch-scope flex flex-col">
           <span className="text-sm font-medium">{t("prelabel.scope")}</span>
           <RadioGroup
             name="mzs-prelabel-scope"

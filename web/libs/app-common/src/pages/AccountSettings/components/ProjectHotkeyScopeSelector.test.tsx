@@ -1,5 +1,6 @@
 import { ApiContext, type ApiContextType } from "@humansignal/core";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { getLocale, setLocale } from "@humansignal/core/lib/i18n";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryHistory } from "history";
 import type { PropsWithChildren } from "react";
 import { Router } from "react-router-dom";
@@ -64,6 +65,19 @@ describe("ProjectHotkeyScopeSelector", () => {
 
   afterEach(() => {
     window.APP_SETTINGS.billing = originalBilling;
+  });
+
+  it("updates the selected scope immediately on language changes", () => {
+    const original = getLocale();
+    try {
+      renderSelector();
+      act(() => setLocale("zh-CN"));
+      expect(screen.getByText("账号默认值（所有项目）")).toBeInTheDocument();
+      act(() => setLocale("en-US"));
+      expect(screen.getByText("Account defaults (all projects)")).toBeInTheDocument();
+    } finally {
+      act(() => setLocale(original));
+    }
   });
 
   it("selects account defaults when the URL has no project query", () => {

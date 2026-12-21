@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { format } from "date-fns";
 import { getApiInstance, useCopyText } from "@humansignal/core";
 import { useStepUp, type WithStepUp } from "../../../components/step-up/step-up-provider";
+import { accountT, useAccountSettingsI18n } from "../accountSettingsI18n";
 import {
   Button,
   ConfirmDialog,
@@ -45,7 +46,7 @@ const refreshTokenAtom = atomWithMutation((get) => {
     mutationKey: ["refresh-token"],
     async mutationFn(withStepUp: WithStepUp) {
       const api = getApiInstance();
-      const token = await withStepUp("Create an access token", () => api.invoke("accessTokenGetRefreshToken"));
+      const token = await withStepUp(accountT("account.createToken"), () => api.invoke("accessTokenGetRefreshToken"));
       if (!token.$meta.ok) {
         console.error(token.error);
         return "";
@@ -97,6 +98,7 @@ const revokeTokenAtom = atomWithMutation((get) => {
 });
 
 export function PersonalJWTToken() {
+  const { locale } = useAccountSettingsI18n();
   const [pendingConfirm, setPendingConfirm] = useState<ConfirmDialogContent | null>(null);
   const [dialogOpened, setDialogOpened] = useState(false);
   const tokens = useAtomValue(tokensListAtom);
@@ -107,11 +109,9 @@ export function PersonalJWTToken() {
   const revoke = useCallback(
     async (token: string) => {
       setPendingConfirm({
-        title: "Revoke Token",
-        children: `Are you sure you want to delete this access token? Any application using this token will need a new token to be able to access ${
-          window?.APP_SETTINGS?.app_name || "Label Studio"
-        }`,
-        okText: "Revoke",
+        title: accountT("account.revokeToken"),
+        children: accountT("account.revokeTokenConfirm", { appName: window?.APP_SETTINGS?.app_name || "Label Studio" }),
+        okText: accountT("account.revoke"),
         buttonLook: "negative",
         onOk: async () => {
           await revokeToken.mutateAsync({ token });
@@ -142,7 +142,7 @@ export function PersonalJWTToken() {
       ) : tokens.isSuccess && tokens.data && tokens.data.length ? (
         <div className="flex flex-col gap-tight">
           <Typography variant="label" size="medium">
-            Access Token
+            {accountT("account.accessToken")}
           </Typography>
           {tokens.data.map((token, index) => (
             <div
@@ -151,25 +151,25 @@ export function PersonalJWTToken() {
             >
               <Typography variant="body" size="medium">
                 {token.expires_at
-                  ? `Expires on ${format(new Date(token.expires_at), "MMM dd, yyyy HH:mm")}`
-                  : "Personal access token"}
+                  ? `${accountT("account.tokenExpiryDate")}: ${format(new Date(token.expires_at), locale === "zh-CN" ? "yyyy年M月d日 HH:mm" : "MMM dd, yyyy HH:mm")}`
+                  : accountT("account.accessToken")}
               </Typography>
               <Typography variant="body" size="medium" className="truncate text-neutral-content-subtlest">
                 {token.token}
               </Typography>
               <Button variant="negative" look="outlined" onClick={() => revoke(token.token)}>
-                Revoke
+                {accountT("account.revoke")}
               </Button>
             </div>
           ))}
         </div>
       ) : tokens.isError ? (
-        <Message variant="negative">Unable to load tokens list</Message>
+        <Message variant="negative">{accountT("account.tokensError")}</Message>
       ) : null}
-      <Tooltip title="You can only have one active token" disabled={!disallowAddingTokens}>
+      <Tooltip title={accountT("account.onlyOneToken")} disabled={!disallowAddingTokens}>
         <div className="w-max">
           <Button disabled={disallowAddingTokens || dialogOpened} onClick={openDialog}>
-            Create New Token
+            {accountT("account.createNewToken")}
           </Button>
         </div>
       </Tooltip>
@@ -183,7 +183,7 @@ export function PersonalJWTToken() {
       <ModalWindow
         open={dialogOpened}
         onOpenChange={(open) => !open && closeDialog()}
-        title="New Auth Token"
+        title={accountT("account.newAuthToken")}
         size="medium"
         closeOnScrimClick={false}
         dataTestId="new-auth-token-modal"
@@ -195,6 +195,7 @@ export function PersonalJWTToken() {
 }
 
 function CreateTokenForm() {
+  const { locale } = useAccountSettingsI18n();
   const { data, mutate: createToken } = useAtomValue(refreshTokenAtom);
   const withStepUp = useStepUp();
   const [copy, copied] = useCopyText({ defaultText: data ?? "" });
@@ -206,32 +207,31 @@ function CreateTokenForm() {
   return (
     <div className="flex flex-col gap-base">
       <Typography variant="body" size="medium">
-        Copy your new access token from below and keep it secure.
+        {accountT("account.copyTokenHint")}
       </Typography>
 
       <div className="flex w-full items-end gap-tight">
         <div className="min-w-0 flex-1">
-          <Input label="Access Token" readOnly value={data ?? ""} />
+          <Input label={accountT("account.accessToken")} readOnly value={data ?? ""} />
         </div>
         <Button onClick={() => copy()} disabled={copied} variant="neutral" look="outlined">
-          {copied ? "Copied!" : "Copy"}
+          {copied ? accountT("account.copied") : accountT("account.copy")}
         </Button>
       </div>
 
       {data?.expires_at && (
         <div className="flex flex-col gap-tightest">
           <Typography variant="label" size="medium">
-            Token Expiry Date
+            {accountT("account.tokenExpiryDate")}
           </Typography>
           <Typography variant="body" size="medium">
-            {format(new Date(data?.expires_at), "MMM dd, yyyy HH:mm z")}
+            {format(new Date(data?.expires_at), locale === "zh-CN" ? "yyyy年M月d日 HH:mm z" : "MMM dd, yyyy HH:mm z")}
           </Typography>
         </div>
       )}
 
-      <Message variant="warning" title="Manage your access tokens securely">
-        Do not share this key with anyone. If you suspect any keys have been compromised, you should revoke them and
-        create new ones.
+      <Message variant="warning" title={accountT("account.secureTokens")}>
+        {accountT("account.secureTokensHint")}
       </Message>
     </div>
   );

@@ -21,7 +21,7 @@ export const PageLayout = ({
   children: ReactNode;
   footer?: ReactNode;
 }) => (
-  <div className="mzs-page-frame flex flex-col gap-wide p-wide" data-testid="mzs-page-layout">
+  <div className="mzs-page-layout mzs-page-frame flex flex-col gap-wide p-wide" data-testid="mzs-page-layout">
     <div className="flex flex-wrap items-start justify-between gap-tight">
       <div className="flex flex-col gap-tightest">
         <Typography variant="headline" size="small" className="text-xl font-semibold">
@@ -32,7 +32,7 @@ export const PageLayout = ({
       {actions}
     </div>
     <Card size="compact" className="mzs-content-card flex flex-col gap-wide">
-      {filters && <div className="flex flex-wrap items-center gap-tight">{filters}</div>}
+      {filters && <div className="mzs-page-filters flex flex-wrap items-center gap-tight">{filters}</div>}
       {children}
       {footer}
     </Card>

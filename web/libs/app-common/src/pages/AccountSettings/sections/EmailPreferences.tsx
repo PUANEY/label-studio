@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { Checkbox, Spinner } from "@humansignal/ui";
 import { useAuth } from "@humansignal/core/providers/AuthProvider";
 import { useAPI } from "@humansignal/core";
+import { accountT, useAccountSettingsI18n } from "../accountSettingsI18n";
 
 /**
  * FIXME: This is legacy imports. We're not supposed to use such statements
@@ -30,6 +31,8 @@ const NotificationCheckbox = ({ id, label, checked, onToggle }: NotificationChec
 };
 
 export const EmailPreferences = () => {
+  const { locale } = useAccountSettingsI18n();
+  void locale;
   const isEnterpriseEmailNotificationsEnabled = window.APP_SETTINGS?.billing?.enterprise;
   const config = useConfig();
   const { user, refetch } = useAuth();
@@ -67,8 +70,8 @@ export const EmailPreferences = () => {
 
   const message = useMemo(() => {
     return window.APP_SETTINGS?.whitelabel_is_active
-      ? "Subscribe for news and tips"
-      : "Subscribe to HumanSignal news and tips from Heidi";
+      ? accountT("account.newsletterWhitelabel")
+      : accountT("account.newsletter");
   }, []);
 
   return (

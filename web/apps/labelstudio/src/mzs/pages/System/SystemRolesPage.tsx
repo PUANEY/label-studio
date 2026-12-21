@@ -152,7 +152,7 @@ export const SystemRolesPage = () => {
       {
         id: "name",
         header: t("system.roles.column.name"),
-        size: 220,
+        size: 145,
         cell: ({ row }) => (
           <div className="flex items-center gap-tight">
             <span className="font-medium truncate">{row.original.name}</span>
@@ -169,7 +169,7 @@ export const SystemRolesPage = () => {
       {
         id: "description",
         header: t("system.roles.column.description"),
-        size: 320,
+        size: 188,
         cell: ({ row }) => (
           <span className="text-neutral-content-subtle truncate" title={row.original.description}>
             {row.original.description}
@@ -179,13 +179,13 @@ export const SystemRolesPage = () => {
       {
         id: "members",
         header: t("system.roles.column.members"),
-        size: 100,
+        size: 72,
         cell: ({ row }) => <span className="tabular-nums">{row.original.member_count}</span>,
       },
       {
         id: "enabled",
         header: t("common.status"),
-        size: 100,
+        size: 66,
         cell: ({ row }) => (
           <Toggle
             checked={row.original.enabled}
@@ -199,7 +199,7 @@ export const SystemRolesPage = () => {
       {
         id: "created_at",
         header: t("system.roles.column.createdAt"),
-        size: 180,
+        size: 145,
         cell: ({ row }) => (
           <span className="text-neutral-content-subtle">
             {row.original.created_at ? formatDateTime(row.original.created_at) : "—"}
@@ -209,7 +209,7 @@ export const SystemRolesPage = () => {
       {
         id: "actions",
         header: t("common.actions"),
-        size: 240,
+        size: 190,
         cell: ({ row }) => (
           <div className="flex items-center gap-tightest">
             <RowAction onClick={() => setAssigning(row.original)} testId={`mzs-role-assign-${row.original.key}`}>

@@ -1,4 +1,5 @@
 import { ApiContext } from "@humansignal/core";
+import { getLocale, setLocale } from "@humansignal/core/lib/i18n";
 import { ToastProvider } from "@humansignal/ui";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type PropsWithChildren } from "react";
@@ -173,6 +174,17 @@ describe("useHotkeys project scope", () => {
 });
 
 describe("useHotkeys reset confirmation copy", () => {
+  it("localizes account and project notifications at display time", () => {
+    const locale = getLocale();
+    try {
+      setLocale("zh-CN");
+      expect(getResetSuccessMessage(undefined)).toBe("已恢复并保存所有快捷键的默认设置");
+      expect(getSaveSuccessMessage("标注操作", 42)).toBe("已保存当前项目的标注操作快捷键");
+    } finally {
+      setLocale(locale);
+    }
+  });
+
   it("uses account and project reset messages", () => {
     expect(getResetSuccessMessage(undefined)).toBe("All hotkeys and settings have been reset to defaults and saved");
     expect(getResetSuccessMessage(42)).toBe("This project's hotkey override has been reset and saved");

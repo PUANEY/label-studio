@@ -4,8 +4,12 @@
 
 import type { ComponentType } from "react";
 import {
+  ArchiveIcon,
+  BrainIcon,
+  CpuIcon,
   CubeIcon,
   DatabaseIcon,
+  DownloadSimpleIcon,
   FolderIcon,
   FolderOpenIcon,
   GearIcon,
@@ -16,7 +20,7 @@ import {
   UsersIcon,
 } from "@phosphor-icons/react";
 import type { MenuNode } from "../types";
-import { ROUTES } from "../access/catalog";
+import { DEFAULT_MENU_TREE, ROUTES } from "../access/catalog";
 
 export interface MenuTreeNode extends MenuNode {
   children: MenuTreeNode[];
@@ -42,6 +46,28 @@ export const buildMenuTree = (nodes: MenuNode[]): MenuTreeNode[] => {
   return roots;
 };
 
+// Group legacy built-in pages already authorized by the server.
+export const buildSidebarTree = (nodes: MenuNode[]): MenuTreeNode[] => {
+  const groups = new Map([
+    ["projects", "data"],
+    ["models", "model_management"],
+    ["deliveries", "delivery_management"],
+  ]);
+  const directories = new Map<string, MenuNode>();
+  const presented = nodes.map((node) => {
+    if (node.system === false || node.parent_id !== null || node.type !== "page" || node.route_key !== node.key)
+      return node;
+    const key = groups.get(node.key);
+    if (!key || nodes.some((item) => item.key === key)) return node;
+    const fallback = DEFAULT_MENU_TREE.find((item) => item.key === key);
+    if (!fallback) return node;
+    const id = -fallback.id;
+    directories.set(key, { ...fallback, id, order: node.order });
+    return { ...node, parent_id: id };
+  });
+  return buildMenuTree([...presented, ...directories.values()]);
+};
+
 /** 侧边栏只展示目录与页面；按钮级节点由页面自身按权限控制。 */
 export const isNavigable = (node: MenuNode) => node.type === "page" || node.type === "directory";
 
@@ -56,13 +82,15 @@ export const isRouteAvailable = (node: MenuNode): boolean => {
 };
 
 const ICONS: Record<string, ComponentType<{ className?: string }>> = {
-  dashboard: SquaresFourIcon,
+  home: SquaresFourIcon,
   data: DatabaseIcon,
   projects: FolderOpenIcon,
-  model_management: CubeIcon,
-  model_registry: CubeIcon,
+  model_management: CpuIcon,
+  models: CubeIcon,
+  model_registry: BrainIcon,
   delivery_management: PackageIcon,
-  delivery_center: PackageIcon,
+  deliveries: ArchiveIcon,
+  delivery_center: DownloadSimpleIcon,
   system: GearIcon,
   system_users: UsersIcon,
   system_roles: ShieldCheckIcon,

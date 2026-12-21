@@ -6,11 +6,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Button, Tooltip } from "@humansignal/ui";
-import { CaretDownIcon, CaretRightIcon, SidebarSimpleIcon } from "@phosphor-icons/react";
+import { CaretDownIcon, CaretUpIcon, SidebarSimpleIcon } from "@phosphor-icons/react";
 import { useAccess, useMzsMode } from "../api/hooks";
 import { pickTitle, useI18n } from "../i18n";
 import {
-  buildMenuTree,
+  buildSidebarTree,
   getMenuIcon,
   getRoutePath,
   isPathActive,
@@ -70,7 +70,12 @@ export const Sidebar = ({ collapsed, onToggleCollapsed, mobileOpen, onCloseMobil
   const { isMock } = useMzsMode();
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(readGroups);
 
-  const tree = useMemo(() => buildMenuTree(access?.menu_tree ?? []).filter(isNavigable), [access]);
+  const tree = useMemo(() => buildSidebarTree(access?.menu_tree ?? []).filter(isNavigable), [access]);
+  const onHome = location.pathname === "/";
+  const [homeGroups, setHomeGroups] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    if (onHome) setHomeGroups({});
+  }, [onHome]);
   const flatPages = useMemo(
     () => tree.flatMap((node) => (node.type === "page" ? [node] : node.children.filter(isNavigable))),
     [tree],
@@ -128,11 +133,11 @@ export const Sidebar = ({ collapsed, onToggleCollapsed, mobileOpen, onCloseMobil
     const available = isRouteAvailable(node);
     const active = path ? isPathActive(location.pathname, path) : false;
     const baseClass =
-      "flex items-center gap-tight w-full rounded-small text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-border-subtle";
+      "mzs-nav-item flex items-center w-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-border-subtle";
     const stateClass = active
       ? "bg-[var(--mzs-nav-active-bg)] text-[var(--mzs-nav-active-fg)] font-medium"
       : "text-neutral-content hover:bg-[var(--mzs-nav-hover-bg)]";
-    const sizeClass = collapsed ? "justify-center h-12 px-0" : "h-12 px-tight";
+    const sizeClass = collapsed ? "mzs-nav-icon-only justify-center" : "";
     const indent = collapsed ? "" : depth > 0 ? "pl-8" : "";
 
     if (!path || !available) {
@@ -169,22 +174,22 @@ export const Sidebar = ({ collapsed, onToggleCollapsed, mobileOpen, onCloseMobil
   const body = (
     <nav
       aria-label={t("shell.main")}
-      className="flex flex-col h-full bg-[var(--mzs-sidebar-bg)] border-r border-[var(--mzs-divider)] select-none"
+      className={`mzs-sidebar ${collapsed ? "mzs-sidebar--collapsed" : ""} flex flex-col h-full bg-[var(--mzs-sidebar-bg)] border-r border-[var(--mzs-divider)] select-none`}
       data-testid="mzs-sidebar"
     >
       <div
-        className={`flex items-center gap-tight h-[var(--mzs-topbar-height)] px-4 shrink-0 ${collapsed ? "justify-center px-0" : ""}`}
+        className={`mzs-sidebar-brand flex items-center h-[var(--mzs-topbar-height)] shrink-0 ${collapsed ? "justify-center" : ""}`}
       >
         <span
-          className="w-8 h-8 rounded-small bg-[var(--mzs-brand)] text-[var(--mzs-brand-ink)] flex items-center justify-center font-semibold shrink-0"
+          className="mzs-sidebar-mark bg-[var(--mzs-brand)] text-[var(--mzs-brand-ink)] flex items-center justify-center font-semibold shrink-0"
           aria-hidden="true"
         >
           数
         </span>
-        {!collapsed && <span className="text-base font-semibold truncate">{t("shell.brand")}</span>}
+        {!collapsed && <span className="truncate">{t("shell.brand")}</span>}
       </div>
 
-      <div className="flex-1 overflow-y-auto px-2 py-tight flex flex-col gap-tightest">
+      <div className="mzs-sidebar-links overflow-y-auto flex flex-col">
         {isLoading ? (
           <div className="flex flex-col gap-tight p-tight" role="status">
             <span className="sr-only">{t("common.loading")}</span>
@@ -209,24 +214,27 @@ export const Sidebar = ({ collapsed, onToggleCollapsed, mobileOpen, onCloseMobil
         ) : (
           tree.map((node) => {
             if (node.type !== "directory") return renderItem(node, 0);
-            const open = openGroups[String(node.id)] ?? false;
+            const open = (onHome ? homeGroups : openGroups)[String(node.id)] ?? false;
             const Icon = getMenuIcon(node);
             const title = pickTitle(node);
 
             return (
-              <div key={node.id} className="flex flex-col gap-tightest">
+              <div key={node.id} className="mzs-sidebar-group" data-group={node.key}>
                 <Button
-                  look="ghost"
+                  type="button"
                   variant="neutral"
+                  look="ghost"
                   align="left"
-                  className="w-full h-12 px-tight justify-start text-sm font-normal"
+                  className="mzs-nav-item flex items-center w-full hover:bg-[var(--mzs-nav-hover-bg)]"
                   aria-expanded={open}
-                  onClick={() => toggleGroup(node.id)}
-                  leading={<Icon className="w-5 h-5 shrink-0" />}
-                  trailing={open ? <CaretDownIcon className="w-4 h-4" /> : <CaretRightIcon className="w-4 h-4" />}
+                  onClick={() =>
+                    onHome ? setHomeGroups((groups) => ({ ...groups, [node.id]: !open })) : toggleGroup(node.id)
+                  }
                   data-testid={`mzs-nav-group-${node.key}`}
                 >
+                  <Icon className="w-5 h-5 shrink-0" />
                   <span className="flex-1 text-left truncate">{title}</span>
+                  {open ? <CaretDownIcon className="w-4 h-4" /> : <CaretUpIcon className="w-4 h-4" />}
                 </Button>
                 {open && node.children.filter(isNavigable).map((child) => renderItem(child, 1))}
               </div>
@@ -235,7 +243,7 @@ export const Sidebar = ({ collapsed, onToggleCollapsed, mobileOpen, onCloseMobil
         )}
       </div>
 
-      <div className="shrink-0 border-t border-[var(--mzs-divider)] p-2 flex flex-col gap-tight">
+      <div className="mzs-sidebar-footer shrink-0 border-t border-[var(--mzs-divider)] flex flex-col">
         {isMock && !collapsed && <MockPanel />}
         <Button
           look="ghost"
@@ -244,10 +252,12 @@ export const Sidebar = ({ collapsed, onToggleCollapsed, mobileOpen, onCloseMobil
           className={`w-full h-12 px-tight text-sm font-normal ${collapsed ? "justify-center px-0" : "justify-start"}`}
           onClick={onToggleCollapsed}
           aria-label={collapsed ? t("shell.expandMenu") : t("shell.collapseMenu")}
-          leading={<SidebarSimpleIcon className="w-5 h-5 shrink-0" />}
           data-testid="mzs-sidebar-toggle"
         >
-          {collapsed ? "" : <span className="flex-1 text-left truncate">{t("shell.collapseMenu")}</span>}
+          <span className="flex items-center justify-center gap-tight w-full">
+            <SidebarSimpleIcon className="w-5 h-5 shrink-0" aria-hidden="true" />
+            {!collapsed && <span className="flex-1 text-left truncate">{t("shell.collapseMenu")}</span>}
+          </span>
         </Button>
       </div>
     </nav>
@@ -268,7 +278,7 @@ export const Sidebar = ({ collapsed, onToggleCollapsed, mobileOpen, onCloseMobil
           collapsed ? "w-[var(--mzs-sidebar-collapsed-width)]" : "w-[var(--mzs-sidebar-width)]"
         } ${mobileOpen ? "block fixed inset-y-0 left-0 z-50 max-w-[80vw]" : "hidden lg:block lg:sticky lg:top-0"}`}
       >
-        {body}
+        <div className="mzs-sidebar-shell">{body}</div>
       </aside>
     </>
   );

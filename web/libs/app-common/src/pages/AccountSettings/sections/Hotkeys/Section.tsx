@@ -1,4 +1,5 @@
 import { useI18n } from "../../../../i18n";
+import { useHotkeyTranslations } from "./i18n";
 import clsx from "clsx";
 import { Button, Typography } from "@humansignal/ui";
 import { HotkeyItem } from "./Item";
@@ -75,6 +76,7 @@ export const HotkeySection = ({
   hasChanges,
 }: HotkeySectionProps) => {
   const { t } = useI18n();
+  const { translateSection, translateHotkey } = useHotkeyTranslations();
   /**
    * Groups hotkeys by their subgroup property
    * Hotkeys without a subgroup are placed in the 'default' group
@@ -109,15 +111,18 @@ export const HotkeySection = ({
     onSaveSection(section.id);
   };
 
+  const localizedSection = translateSection(section);
+  const localizedHotkey = (hotkey: Hotkey) => translateHotkey(hotkey);
+
   return (
     <section className="flex flex-col gap-base pt-wide first:pt-0" data-testid={`hotkey-section-${section.id}`}>
       <div className="flex flex-col gap-tighter">
         <Typography variant="title" size="medium">
-          {section.title}
+          {localizedSection.title}
         </Typography>
-        {section.description && (
+        {localizedSection.description && (
           <Typography variant="body" size="small" className="text-neutral-content-subtle">
-            {section.description}
+            {localizedSection.description}
           </Typography>
         )}
       </div>
@@ -131,7 +136,7 @@ export const HotkeySection = ({
             {groupedHotkeys[subgroup].map((hotkey: Hotkey) => (
               <HotkeyItem
                 key={hotkey.id}
-                hotkey={hotkey}
+                hotkey={localizedHotkey(hotkey)}
                 onEdit={onEditHotkey}
                 onToggle={onToggleHotkey}
                 isEditing={editingHotkeyId === hotkey.id}

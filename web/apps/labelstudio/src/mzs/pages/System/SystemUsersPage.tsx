@@ -159,7 +159,7 @@ export const SystemUsersPage = () => {
       {
         id: "user",
         header: t("system.users.column.user"),
-        size: 220,
+        size: 168,
         cell: ({ row }) => (
           <div className="flex flex-col">
             <span className="font-medium truncate">{row.original.display_name || row.original.email}</span>
@@ -173,13 +173,13 @@ export const SystemUsersPage = () => {
       {
         id: "email",
         header: t("system.users.column.email"),
-        size: 280,
+        size: 205,
         cell: ({ row }) => <span className="truncate">{row.original.email}</span>,
       },
       {
         id: "roles",
         header: t("system.users.column.roles"),
-        size: 220,
+        size: 190,
         cell: ({ row }) =>
           row.original.role_ids.length === 0 ? (
             <Badge variant="neutral">{t("system.users.unassigned")}</Badge>
@@ -209,7 +209,7 @@ export const SystemUsersPage = () => {
       {
         id: "created_at",
         header: t("system.users.column.createdAt"),
-        size: 180,
+        size: 148,
         cell: ({ row }) => (
           <span className="text-neutral-content-subtle">
             {row.original.created_at ? formatDateTime(row.original.created_at) : "—"}

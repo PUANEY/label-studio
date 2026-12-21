@@ -310,7 +310,7 @@ export const ModelRegistryPage = () => {
       {
         id: "name",
         header: t("models.column.name"),
-        size: 320,
+        size: 210,
         cell: ({ row }) => (
           <div className="flex flex-col gap-tightest">
             <span className="font-medium truncate">{row.original.name}</span>
@@ -321,7 +321,7 @@ export const ModelRegistryPage = () => {
       {
         id: "adapter",
         header: t("models.column.adapter"),
-        size: 180,
+        size: 120,
         cell: ({ row }) => (
           <Badge variant="neutral" look="ghost">
             {t(`models.adapter.${row.original.adapter}` as I18nKey)}
@@ -331,7 +331,7 @@ export const ModelRegistryPage = () => {
       {
         id: "capabilities",
         header: t("models.column.capabilities"),
-        size: 240,
+        size: 152,
         cell: ({ row }) => (
           <div className="flex flex-wrap gap-tightest">
             {row.original.capabilities.control_types.length === 0 ? (
@@ -349,7 +349,7 @@ export const ModelRegistryPage = () => {
       {
         id: "version",
         header: t("models.column.version"),
-        size: 200,
+        size: 108,
         cell: ({ row }) => (
           <div className="flex flex-col">
             <span className="truncate">{row.original.model_version ?? "—"}</span>
@@ -362,7 +362,7 @@ export const ModelRegistryPage = () => {
       {
         id: "health",
         header: t("models.column.health"),
-        size: 220,
+        size: 155,
         cell: ({ row }) => (
           <div className="flex flex-col gap-tightest">
             <div className="flex items-center gap-tightest">
@@ -385,9 +385,9 @@ export const ModelRegistryPage = () => {
       {
         id: "actions",
         header: t("common.actions"),
-        size: 240,
+        size: 220,
         cell: ({ row }) => (
-          <div className="flex items-center gap-tightest">
+          <div className="flex flex-wrap items-center gap-tightest">
             {canManage && (
               <Button
                 size="small"

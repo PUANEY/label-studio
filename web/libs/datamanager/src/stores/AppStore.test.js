@@ -351,6 +351,25 @@ describe("AppStore project timer poll (FIT-2914)", () => {
     store = null;
   });
 
+  it("does not start polling if the grid was closed before tab loading completed", async () => {
+    store = AppStore.create({ toolbar: "" });
+    store._sdk = { type: "dm", invoke() {} };
+    store.fetchProject = mock(async () => true);
+    let finish;
+    const tabs = new Promise((resolve) => {
+      finish = resolve;
+    });
+    store.viewsStore.fetchTabs = mock(() => tabs);
+    const startPolling = mock(() => {});
+    store.startPolling = startPolling;
+    const loading = store.fetchData();
+    destroy(store);
+    store = null;
+    finish();
+    await loading;
+    expect(startPolling).not.toHaveBeenCalled();
+  });
+
   it("does not refetch the project in the same turn polling starts", async () => {
     Object.defineProperty(navigator, "onLine", { configurable: true, get: () => true });
     Object.defineProperty(document, "hidden", { configurable: true, get: () => false });

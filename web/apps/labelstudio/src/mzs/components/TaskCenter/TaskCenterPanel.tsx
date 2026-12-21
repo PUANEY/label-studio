@@ -148,11 +148,11 @@ export const TaskCenterPanel = () => {
 
   return (
     <div
-      className="flex flex-col w-[420px] max-w-[92vw] bg-[var(--mzs-topbar-bg)] text-neutral-content"
+      className="flex flex-col w-[464px] max-w-[92vw] gap-tight py-tight text-sm bg-[var(--mzs-topbar-bg)] text-neutral-content"
       data-testid="mzs-task-center"
     >
       <div className="flex items-center justify-between gap-tight px-4 pt-3 pb-2">
-        <span className="font-medium">{t("jobs.title")}</span>
+        <span className="text-base font-semibold">{t("jobs.title")}</span>
         <div className="flex items-center gap-tightest">
           <Button
             look="ghost"
@@ -190,6 +190,7 @@ export const TaskCenterPanel = () => {
                 ? "bg-[var(--mzs-brand)] text-[var(--mzs-brand-ink)]"
                 : "text-neutral-content-subtle hover:bg-neutral-surface-inset"
             }`}
+            aria-pressed={stateFilter === key}
             onClick={() => setStateFilter(key)}
             data-testid={`mzs-jobs-state-${key}`}
           >
@@ -211,6 +212,7 @@ export const TaskCenterPanel = () => {
                   ? "bg-[var(--mzs-brand)] text-[var(--mzs-brand-ink)]"
                   : "text-neutral-content-subtle hover:bg-neutral-surface-inset"
               }`}
+              aria-pressed={kindFilter === kind}
               onClick={() => setKindFilter(kind)}
               data-testid={`mzs-jobs-kind-${kind}`}
             >

@@ -4,9 +4,10 @@ import { ModalWindow } from "@humansignal/ui";
 import clsx from "clsx";
 import { getProjectHotkeysSettingsPath, getProjectIdFromPathname } from "@humansignal/core/lib/utils/hotkeysProject";
 import { effectiveHotkeys } from "../../hotkeys/effectiveHotkeys";
+import { useHotkeyTranslations } from "./i18n";
 import { KeyboardKey } from "./Key";
 // @ts-ignore
-import { HOTKEY_SECTIONS, URL_TO_SECTION_MAPPING } from "./defaults";
+import { URL_TO_SECTION_MAPPING } from "./defaults";
 import type { Hotkey, Section } from "./utils";
 import { getDynamicSections, getHotkeySections, getTypedDefaultHotkeys, subscribeDynamicHotkeys } from "./utils";
 
@@ -74,6 +75,7 @@ const useCurrentHotkeys = (): Hotkey[] =>
 
 const HotkeyHelpModal = ({ sectionsToShow }: HotkeyHelpModalProps) => {
   const { t } = useI18n();
+  const { translateSection, translateHotkey } = useHotkeyTranslations();
   const hotkeys = useCurrentHotkeys();
   const projectId = getProjectIdFromPathname(window.location.pathname);
   const customizationPath = projectId ? getProjectHotkeysSettingsPath(projectId) : "/user/account/hotkeys";
@@ -92,6 +94,7 @@ const HotkeyHelpModal = ({ sectionsToShow }: HotkeyHelpModalProps) => {
       const currentSections = getCurrentSections();
       const section = currentSections.find((s: Section) => s.id === sectionId);
       if (!section) return null;
+      const localizedSection = translateSection(section);
 
       const sectionHotkeys = hotkeys.filter((h: Hotkey) => h.section === sectionId);
       if (sectionHotkeys.length === 0) return null;
@@ -114,8 +117,8 @@ const HotkeyHelpModal = ({ sectionsToShow }: HotkeyHelpModalProps) => {
       return (
         <div key={sectionId} className="border border-neutral-border rounded-lg">
           <div className="px-base py-base border-b border-neutral-border">
-            <h3 className="font-medium">{section.title}</h3>
-            <p className="text-sm text-neutral-content-subtler">{section.description}</p>
+            <h3 className="font-medium">{localizedSection.title}</h3>
+            <p className="text-sm text-neutral-content-subtler">{localizedSection.description}</p>
           </div>
 
           <div className="p-base">
@@ -130,31 +133,44 @@ const HotkeyHelpModal = ({ sectionsToShow }: HotkeyHelpModalProps) => {
                   {subgroup !== "default" && (
                     <div className="mb-base">
                       <div className="text-sm font-medium mb-tighter capitalize">
-                        {currentSections.find((s: Section) => s.id === subgroup)?.title || subgroup}
+                        {
+                          translateSection(
+                            currentSections.find((s: Section) => s.id === subgroup) ?? {
+                              id: subgroup,
+                              title: subgroup,
+                            },
+                          ).title
+                        }
                       </div>
                       {currentSections.find((s: Section) => s.id === subgroup)?.description && (
                         <div className="text-xs text-neutral-content-subtler">
-                          {currentSections.find((s: Section) => s.id === subgroup)?.description}
+                          {translateSection(currentSections.find((s: Section) => s.id === subgroup)!).description}
                         </div>
                       )}
                     </div>
                   )}
 
-                  {groupedHotkeys[subgroup].map((hotkey: Hotkey) => (
-                    <div key={`${section.id}-${hotkey.element}`} className="flex items-center justify-between py-tight">
-                      <div>
-                        <div className="font-medium text-neutral-content">{hotkey.label}</div>
-                        {hotkey.description && (
-                          <div className="text-sm text-neutral-content-subtler">{hotkey.description}</div>
+                  {groupedHotkeys[subgroup].map((hotkey: Hotkey) => {
+                    const localizedHotkey = translateHotkey(hotkey);
+                    return (
+                      <div
+                        key={`${section.id}-${hotkey.element}`}
+                        className="flex items-center justify-between py-tight"
+                      >
+                        <div>
+                          <div className="font-medium text-neutral-content">{localizedHotkey.label}</div>
+                          {localizedHotkey.description && (
+                            <div className="text-sm text-neutral-content-subtler">{localizedHotkey.description}</div>
+                          )}
+                        </div>
+                        {hotkey.active === false || !hotkey.key ? (
+                          <span className="text-sm text-neutral-content-subtler">{t("account.disabled")}</span>
+                        ) : (
+                          <KeyboardKey>{hotkey.key}</KeyboardKey>
                         )}
                       </div>
-                      {hotkey.active === false || !hotkey.key ? (
-                        <span className="text-sm text-neutral-content-subtler">{t("account.disabled")}</span>
-                      ) : (
-                        <KeyboardKey>{hotkey.key}</KeyboardKey>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ))}
             </div>

@@ -8,14 +8,14 @@
 }
 
 .mzs-dm-wrapper_with-bar {
-  --mzs-dm-bar-height: 48px;
+  --mzs-dm-bar-height: 56px;
 }
 
 .mzs-dm-bar {
   display: flex;
   align-items: center;
   gap: var(--spacing-tight);
-  height: 48px;
+  height: var(--mzs-dm-bar-height);
   padding: 0 var(--spacing-wide);
   background: var(--mzs-topbar-bg);
   border-bottom: 1px solid var(--mzs-divider);
@@ -25,19 +25,21 @@
 .mzs-dm-bar__chips {
   display: flex;
   align-items: center;
-  gap: var(--spacing-tightest);
+  gap: var(--spacing-tight);
 }
 
 .mzs-dm-bar__actions {
   display: flex;
   align-items: center;
   gap: var(--spacing-tight);
+  padding-left: var(--spacing-base);
+  border-left: 1px solid var(--mzs-divider);
   margin-left: var(--spacing-tight);
 }
 
 .mzs-dm-bar__stats {
   margin-left: auto;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--color-neutral-content-subtler);
   white-space: nowrap;
   overflow: hidden;

@@ -12,9 +12,9 @@ export const TrendChart = ({ points }: { points: TrendPoint[] }) => {
 
   return (
     <div className="flex flex-col gap-tight" data-testid="mzs-trend-chart">
-      <div className="flex items-end gap-tight h-48 pt-4" role="list" aria-label={t("home.trend")}>
+      <div className="mzs-overview-trend-plot flex items-end gap-tight pt-4" role="list" aria-label={t("home.trend")}>
         {points.map((point) => {
-          const height = point.task_count === 0 ? 2 : Math.max(4, Math.round((point.task_count / max) * 100));
+          const height = point.task_count === 0 ? 2 : Math.max(4, Math.round((point.task_count / max) * 85));
           return (
             <div
               key={point.date}
@@ -24,7 +24,7 @@ export const TrendChart = ({ points }: { points: TrendPoint[] }) => {
               aria-label={t("home.trend.day", { date: point.date, n: point.task_count })}
             >
               <div
-                className={`w-full max-w-[18px] rounded-t-small ${
+                className={`mzs-overview-trend-bar w-full rounded-t-small ${
                   point.task_count === 0 ? "bg-neutral-border-subtler" : "bg-[var(--mzs-brand)]"
                 }`}
                 style={{ height: `${height}%` }}

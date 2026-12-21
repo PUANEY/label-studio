@@ -12,6 +12,37 @@ SUPPORTED_LOCALES = ('zh-CN', 'en-US')
 # key -> {locale: 文案}
 STRINGS: dict[str, dict[str, str]] = {
     # 登录 / 注册
+    'login.newsletter': {'zh-CN': '订阅 Heidi 的最新资讯', 'en-US': 'Get the latest news from Heidi'},
+    'login.forgot': {'zh-CN': '忘记密码？', 'en-US': 'Forgot password?'},
+    'login.reset': {'zh-CN': '找回密码', 'en-US': 'Reset password'},
+    'login.reset_hint': {
+        'zh-CN': '输入注册时使用的邮箱地址，我们会向该邮箱发送密码重置链接。',
+        'en-US': 'Enter the email address you signed up with to request a password reset link.',
+    },
+    'login.send_link': {'zh-CN': '发送重置链接', 'en-US': 'Send reset link'},
+    'login.reset_done': {'zh-CN': '请查收邮件', 'en-US': 'Check your email'},
+    'login.reset_receipt': {
+        'zh-CN': '如果该邮箱对应的账号可以重置密码，你将收到一封包含重置链接的邮件。',
+        'en-US': 'If the account is eligible, you will receive an email with a password reset link.',
+    },
+    'login.reset_unavailable': {
+        'zh-CN': '暂时无法发送重置邮件，请联系管理员。',
+        'en-US': 'Password reset email is unavailable. Contact your administrator.',
+    },
+    'login.reset_email': {
+        'zh-CN': '请通过以下链接设置新密码。如果你没有申请重置密码，请忽略此邮件。',
+        'en-US': 'Use this link to set a new password. If you did not request a reset, ignore this email.',
+    },
+    'login.back_to_login': {'zh-CN': '返回登录', 'en-US': 'Back to login'},
+    'login.email_invalid': {'zh-CN': '请输入有效的邮箱地址。', 'en-US': 'Enter a valid email address.'},
+    'login.new_password': {'zh-CN': '新密码', 'en-US': 'New password'},
+    'login.confirm_password': {'zh-CN': '确认新密码', 'en-US': 'Confirm new password'},
+    'login.password_mismatch': {'zh-CN': '两次输入的密码不一致。', 'en-US': 'The passwords do not match.'},
+    'login.set_password': {'zh-CN': '设置新密码', 'en-US': 'Set password'},
+    'login.invalid_reset': {
+        'zh-CN': '密码重置链接无效或已过期。',
+        'en-US': 'The password reset link is invalid or has expired.',
+    },
     'login.page_title_log_in': {'zh-CN': '登录', 'en-US': 'Log in'},
     'login.email_address': {'zh-CN': '邮箱地址', 'en-US': 'Email Address'},
     'login.email_placeholder_legacy': {'zh-CN': '邮箱', 'en-US': 'Email'},
@@ -21,7 +52,10 @@ STRINGS: dict[str, dict[str, str]] = {
     'login.no_account_prompt': {'zh-CN': '还没有账号？', 'en-US': "Don't have an account?"},
     'login.sign_up_link': {'zh-CN': '注册', 'en-US': 'Sign up'},
     'login.page_title_sign_up': {'zh-CN': '注册', 'en-US': 'Sign Up'},
-    'login.how_did_you_hear': {'zh-CN': '你是如何了解到 Label Studio 的？', 'en-US': 'How did you hear about Label Studio?'},
+    'login.how_did_you_hear': {
+        'zh-CN': '你是如何了解到 Label Studio 的？',
+        'en-US': 'How did you hear about Label Studio?',
+    },
     'login.select_an_option': {'zh-CN': '请选择', 'en-US': 'Select an option'},
     'login.please_elaborate': {'zh-CN': '请补充说明', 'en-US': 'Please elaborate'},
     'login.create_account_button': {'zh-CN': '创建账号', 'en-US': 'Create Account'},

@@ -2,16 +2,20 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding-top: 15vh;
+  justify-content: center;
+  min-height: 100vh;
+  box-sizing: border-box;
+  padding: 32px 24px;
+  text-align: center;
+  gap: 16px;
 }
 
 .ls-global-error__header {
-  position: relative;
-  width: 812px;
+  width: min(100%, 480px);
 }
 
 .ls-global-error__code {
-  font-size: 380px;
+  font-size: clamp(88px, 26vw, 212px);
   font-weight: 700;
   color: var(--color-neutral-content);
   user-select: none;
@@ -21,29 +25,39 @@
 }
 
 .ls-global-error__heidi {
-  width: 812px;
-  position: absolute;
-  top: -22px;
-  left: -22px;
-  height: 100%;
+  width: min(100%, 420px);
+  max-height: 224px;
+  object-fit: contain;
   user-select: none;
   -webkit-user-select: none;
 }
 
+.ls-global-error__header {
+  display: grid;
+  place-items: center;
+}
+
+.ls-global-error__header > * { grid-area: 1 / 1; }
+.ls-global-error__header svg { width: 100%; height: auto; }
+
 .ls-global-error h1 {
-  font-size: 48px;
+  margin: 0;
+  font-size: 26px;
   color: var(--color-neutral-content);
 }
 
 .ls-global-error h2 {
-  font-size: 16px;
+  margin: 0;
+  font-size: 15px;
   color: var(--color-neutral-content);
   font-weight: 500;
 }
 
 .ls-global-error__actions {
   display: flex;
-  gap: 24px;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
 }
 .ls-global-error__actions > * {
   line-height: 1em;
@@ -60,7 +74,8 @@ body > .ls-global-error .button {
   display: inline-flex;
   background-color: var(--color-neutral-background);
   align-items: center;
-  border-radius: 5px;
+  border-radius: 8px;
+  font-size: 14px;
   text-align: center;
   text-decoration: none;
   justify-content: center;
@@ -75,11 +90,12 @@ body > .ls-global-error button:hover {
 }
 
 body > .ls-global-error button.ls-global-error__primary_button {
-  background-color: var(--color-primary-surface);
-  color: var(--color-primary-surface-content);
+  background-color: var(--color-blueberry-500, #3287e2);
+  border-color: transparent;
+  color: var(--color-blueberry-000, #f0f7fe);
   transition: all 150ms ease-out;
 }
 
 body > .ls-global-error button.ls-global-error__primary_button:hover {
-  background-color: var(--color-primary-surface-hover);
+  background-color: var(--color-blueberry-600, #2b78ca);
 }

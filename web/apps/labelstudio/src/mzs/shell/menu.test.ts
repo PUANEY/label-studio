@@ -1,5 +1,14 @@
 import { DEFAULT_MENU_TREE } from "../access/catalog";
-import { buildMenuTree, getRoutePath, isPathActive, isNavigable, isRouteAvailable } from "./menu";
+import type { MenuNode } from "../types";
+import {
+  buildMenuTree,
+  buildSidebarTree,
+  getMenuIcon,
+  getRoutePath,
+  isPathActive,
+  isNavigable,
+  isRouteAvailable,
+} from "./menu";
 
 describe("mzs sidebar menu", () => {
   const tree = buildMenuTree(DEFAULT_MENU_TREE);
@@ -11,6 +20,36 @@ describe("mzs sidebar menu", () => {
 
     const system = tree.find((node) => node.key === "system");
     expect(system?.children.map((child) => child.key)).toEqual(["system_users", "system_roles", "system_menus"]);
+  });
+
+  it("groups authorized legacy pages without adding unauthorized pages or duplicating existing groups", () => {
+    const legacy = DEFAULT_MENU_TREE.filter((node) => ["home", "projects", "system"].includes(node.key)).map(
+      (node) => ({ ...node, parent_id: null }),
+    );
+    const sidebar = buildSidebarTree(legacy);
+    expect(sidebar.map((node) => node.key)).toEqual(["home", "data", "system"]);
+    expect(sidebar[1].children.map((node) => node.key)).toEqual(["projects"]);
+    expect(buildSidebarTree(DEFAULT_MENU_TREE).map((node) => node.key)).toEqual(tree.map((node) => node.key));
+  });
+
+  it("uses a distinct semantic icon for every built-in sidebar node", () => {
+    const keys = [
+      "home",
+      "data",
+      "projects",
+      "model_management",
+      "models",
+      "model_registry",
+      "delivery_management",
+      "deliveries",
+      "delivery_center",
+      "system",
+      "system_users",
+      "system_roles",
+      "system_menus",
+    ];
+    const icons = keys.map((key) => getMenuIcon({ key } as MenuNode));
+    expect(new Set(icons).size).toBe(keys.length);
   });
 
   it("maps route keys to in-app paths and marks unimplemented pages", () => {

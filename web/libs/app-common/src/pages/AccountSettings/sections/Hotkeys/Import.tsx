@@ -1,4 +1,5 @@
 import { useI18n } from "../../../../i18n";
+import { useHotkeyTranslations } from "./i18n";
 import { useState } from "react";
 import { Button, ModalWindow, Message, Typography } from "@humansignal/ui";
 
@@ -39,6 +40,7 @@ interface ImportDialogProps {
  */
 export const ImportDialog = ({ open, onOpenChange, onImport }: ImportDialogProps) => {
   const { t } = useI18n();
+  const { translateUi } = useHotkeyTranslations();
   // State for the import text input
   const [importText, setImportText] = useState<string>("");
   // State for validation errors
@@ -52,7 +54,7 @@ export const ImportDialog = ({ open, onOpenChange, onImport }: ImportDialogProps
    */
   const validateHotkey = (hotkey: unknown): void => {
     if (!hotkey || typeof hotkey !== "object") {
-      throw new Error("Invalid hotkey object");
+      throw new Error(translateUi("invalid_hotkey"));
     }
 
     const hotkeyObj = hotkey as Record<string, unknown>;
@@ -60,7 +62,7 @@ export const ImportDialog = ({ open, onOpenChange, onImport }: ImportDialogProps
     const missingFields = requiredFields.filter((field) => !hotkeyObj[field]);
 
     if (missingFields.length > 0) {
-      throw new Error(`Missing required fields: ${missingFields.join(", ")}`);
+      throw new Error(translateUi("missing_fields", { fields: missingFields.join(", ") }));
     }
   };
 
@@ -75,7 +77,7 @@ export const ImportDialog = ({ open, onOpenChange, onImport }: ImportDialogProps
 
       // Validate input exists
       if (!importText.trim()) {
-        throw new Error("Please enter JSON data to import");
+        throw new Error(translateUi("enter_json"));
       }
 
       // Parse the JSON
@@ -91,16 +93,16 @@ export const ImportDialog = ({ open, onOpenChange, onImport }: ImportDialogProps
         // New format: object with hotkeys property
         const dataObj = parsedData as { hotkeys?: unknown };
         if (!Array.isArray(dataObj.hotkeys)) {
-          throw new Error("Invalid format: hotkeys property must be an array");
+          throw new Error(translateUi("invalid_hotkeys_array"));
         }
         hotkeys = dataObj.hotkeys;
       } else {
-        throw new Error("Invalid format: expected an array of hotkeys or an object with a hotkeys property");
+        throw new Error(translateUi("invalid_import_format"));
       }
 
       // Validate it's not empty
       if (hotkeys.length === 0) {
-        throw new Error("No hotkeys found in the imported data");
+        throw new Error(translateUi("no_hotkeys"));
       }
 
       // Validate each hotkey object
@@ -108,8 +110,9 @@ export const ImportDialog = ({ open, onOpenChange, onImport }: ImportDialogProps
         try {
           validateHotkey(hotkey);
         } catch (validationError: unknown) {
-          const errorMessage = validationError instanceof Error ? validationError.message : "Unknown validation error";
-          throw new Error(`Hotkey at index ${index}: ${errorMessage}`);
+          const errorMessage =
+            validationError instanceof Error ? validationError.message : translateUi("unknown_validation");
+          throw new Error(translateUi("hotkey_at_index", { index: String(index), message: errorMessage }));
         }
       });
 
@@ -119,7 +122,12 @@ export const ImportDialog = ({ open, onOpenChange, onImport }: ImportDialogProps
       if (imported) resetDialogState();
     } catch (err: unknown) {
       // Set error message for display
-      const errorMessage = err instanceof Error ? err.message : "Unknown error occurred";
+      const errorMessage =
+        err instanceof SyntaxError
+          ? translateUi("invalid_json")
+          : err instanceof Error
+            ? err.message
+            : translateUi("unknown_error");
       setError(errorMessage);
     } finally {
       setIsImporting(false);

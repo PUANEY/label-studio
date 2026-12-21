@@ -9,13 +9,16 @@ export const FocusBar = observer(({ store }) => {
   const current = store.taskStore.selected?.id;
   return (
     <div
-      className="flex flex-wrap items-center gap-tight border-b border-neutral-border px-base py-tight"
+      className="flex flex-wrap items-center gap-tight border-b border-neutral-border bg-neutral-background px-wide py-3"
       data-testid="mzs-focus"
     >
       <Button size="small" look="ghost" variant="neutral" leading={<ArrowLeftIcon />} onClick={() => focus.leave()}>
         {t("dm.focus.back")}
       </Button>
-      <span className="flex-1 text-sm font-medium tabular-nums" aria-live="polite">
+      <span
+        className="flex-1 border-l border-neutral-border pl-base text-sm font-medium tabular-nums"
+        aria-live="polite"
+      >
         {current && t("dm.focus.task", { id: current })}
       </span>
       {[-1, 1].map((delta) => (

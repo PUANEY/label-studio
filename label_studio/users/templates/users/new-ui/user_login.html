@@ -19,11 +19,14 @@
     <form id="login-form" action="{% url 'user-login' %}?next={{ next }}" method="post">
       {% csrf_token %}
       <div class="input-wrapper">
-        <label>{% mzs_t 'login.email_address' %}</label>
+        <label for="email">{% mzs_t 'login.email_address' %}</label>
         <input type="text" class="lsf-input-ls" name="email" id="email" value="{{ form.data.email }}">
       </div>
       <div class="input-wrapper">
-        <label>{% mzs_t 'login.password' %}</label>
+        <div class="password-label text-wrapper">
+          <label for="password">{% mzs_t 'login.password' %}</label>
+          <a href="{% url 'password_reset' %}">{% mzs_t 'login.forgot' %}</a>
+        </div>
         <input type="password" class="lsf-input-ls" name="password" id="password">
       </div>
       {% mzs_form_errors form as login_errors %}
