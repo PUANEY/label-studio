@@ -6,13 +6,13 @@ from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.core.cache import cache
-from django.db.models import Count, Q
+from django.db.models import F
 from django.utils import timezone
 from data_import.models import FileUpload
 from mzs.access.api_base import AccessView
 from mzs.delivery.models import DeliveryFile
 from mzs.project_ops.models import ProjectProfile
-from mzs.project_ops.services import annotated_projects, project_data, status_filter
+from mzs.project_ops.services import annotated_projects, project_data, status_of
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from tasks.models import Task
@@ -23,7 +23,7 @@ STORAGE_CACHE_SECONDS = 60
 
 
 def _storage_inventory(org_id, project_ids, as_of):
-    """Inventory registered uploads and published delivery files only; never enumerate buckets."""
+    """Count available managed files as of the snapshot, not physical bucket usage."""
     cache_key = f'mzs:overview:storage:{org_id}'
     cached = cache.get(cache_key)
     if cached is not None:
@@ -37,7 +37,10 @@ def _storage_inventory(org_id, project_ids, as_of):
         for upload in uploads.iterator(chunk_size=500):
             key = upload.file.name
             if key and key not in objects:
-                objects[key] = upload.file.size
+                try:
+                    objects[key] = upload.file.size
+                except Exception:  # Storage backends raise provider-specific metadata errors.
+                    coverage = 'partial'
         upload_inventory_ok = True
     except Exception:  # storage metadata may be inaccessible; retain known delivery inventory
         coverage = 'partial'
@@ -48,6 +51,8 @@ def _storage_inventory(org_id, project_ids, as_of):
             delivery__project_id__in=project_ids,
             delivery__deleted_at__isnull=True,
             delivery__job__state='succeeded',
+            attempt=F('delivery__job__attempt'),
+            expires_at__gt=as_of,
         ).only('storage_key', 'size_bytes').iterator(chunk_size=500):
             objects.setdefault(item.storage_key, item.size_bytes)
         delivery_inventory_ok = True
@@ -56,14 +61,11 @@ def _storage_inventory(org_id, project_ids, as_of):
     if not upload_inventory_ok and not delivery_inventory_ok:
         coverage = 'unavailable'
 
-    # Task JSON may reference external URLs which are outside this controlled inventory.
-    from tasks.models import Task
-
-    task_data = Task.objects.filter(project_id__in=project_ids).values_list('data', flat=True)
-    for data in task_data.iterator(chunk_size=500):
-        if _has_external_url(data):
+    # External links can only downgrade an otherwise complete managed inventory.
+    if coverage == 'managed_only':
+        task_data = Task.objects.filter(project_id__in=project_ids).values_list('data', flat=True)
+        if any(_has_external_url(data) for data in task_data.iterator(chunk_size=500)):
             coverage = 'partial'
-            break
     result = {
         'bytes': sum(objects.values()) if coverage != 'unavailable' else None,
         'file_count': len(objects) if coverage != 'unavailable' else None,
@@ -116,13 +118,10 @@ class Overview(AccessView):
     def get(self, request):
         if 'projects.view' not in self.codes:
             raise PermissionDenied()
-        projects = annotated_projects(self.org_id)
-        project_ids = projects.values('pk')
-        aggregates = Task.objects.filter(project_id__in=project_ids).aggregate(
-            total=Count('pk'),
-            finished=Count('pk', filter=Q(is_labeled=True)),
-        )
-        total, finished = aggregates['total'], aggregates['finished']
+        projects = list(annotated_projects(self.org_id).select_related('created_by'))
+        project_ids = [project.pk for project in projects]
+        total = sum(project.mzs_total for project in projects)
+        finished = sum(project.mzs_finished for project in projects)
         tz = ZoneInfo(settings.TIME_ZONE)
         now = timezone.now().astimezone(tz)
         days = [(now.date() - timedelta(days=offset)) for offset in range(TREND_DAYS - 1, -1, -1)]
@@ -132,12 +131,12 @@ class Overview(AccessView):
         created = task_created.values_list('created_at', flat=True)
         for created_at in created.iterator(chunk_size=1000):
             buckets[created_at.astimezone(tz).date()] += 1
-        recent = _recent_activity(list(projects.select_related('created_by')), project_ids)
+        recent = _recent_activity(projects, project_ids)
         storage = _storage_inventory(self.org_id, project_ids, now)
         return Response(
             {
-                'project_count': projects.count(),
-                'active_project_count': projects.filter(status_filter('in_progress')).count(),
+                'project_count': len(projects),
+                'active_project_count': sum(status_of(project) == 'in_progress' for project in projects),
                 'task_count': total,
                 'finished_task_count': finished,
                 'completion_rate': (finished / total) if total else None,

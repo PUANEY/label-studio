@@ -26,7 +26,7 @@ class FileUploadSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = FileUpload
-        fields = ['id', 'file', 'size']
+        fields = ['id', 'file', 'size', 'created_at']
 
     def get_size(self, obj) -> int | None:
         try:
