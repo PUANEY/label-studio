@@ -124,20 +124,63 @@ class AccessTests(TestCase):
         self.assertEqual(deleted.status_code, 409)
         self.assertEqual(deleted.json()['error']['code'], 'ROLE_HAS_MEMBERS')
 
-    def test_new_member_gets_native_password_reset_email(self):
-        from django.core import mail
-
-        self.grant()
-        response = self.client.post(
+    def invite(self):
+        return self.client.post(
             '/api/mzs/v1/system/users', {'email': 'invited@example.test'}, format='json',
             HTTP_IDEMPOTENCY_KEY='invite-new',
         )
+
+    def test_new_member_gets_native_password_reset_email_once_after_commit(self):
+        from django.core import mail
+
+        self.grant()
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.invite()
+            self.assertEqual(len(mail.outbox), 0)
         self.assertEqual(response.status_code, 201)
         invited = get_user_model().objects.get(email='invited@example.test')
         self.assertFalse(invited.has_usable_password())
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self.invite().json(), response.json())
         self.assertEqual(len(mail.outbox), 1)
         self.assertIn('invited@example.test', mail.outbox[0].to)
         self.assertTrue(mail.outbox[0].body)
+
+    def test_invitation_is_discarded_when_replay_write_rolls_back(self):
+        from django.core import mail
+        from mzs.access.models import AccessReplay
+
+        self.grant()
+        with self.captureOnCommitCallbacks(execute=True):
+            with patch.object(AccessReplay.objects, 'create', side_effect=RuntimeError('replay failed')):
+                self.assertEqual(self.invite().status_code, 500)
+        self.assertFalse(get_user_model().objects.filter(email='invited@example.test').exists())
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_invitation_failure_is_logged_without_invalidating_creation(self):
+        self.grant()
+        with (
+            patch('django.contrib.auth.forms.PasswordResetForm.save', side_effect=OSError('mail unavailable')),
+            self.assertLogs('mzs.access.users_api', level='ERROR'),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            response = self.invite()
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(self.invite().json(), response.json())
+
+    def test_smtp_error_is_logged_after_commit(self):
+        from smtplib import SMTPException
+
+        self.grant()
+        with (
+            patch('django.core.mail.EmailMultiAlternatives.send', side_effect=SMTPException) as send,
+            self.assertLogs('django.contrib.auth', level='ERROR'),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            response = self.invite()
+            send.assert_not_called()
+        send.assert_called_once()
+        self.assertEqual(response.status_code, 201)
 
     def test_token_auth_checks_membership_and_roles(self):
         self.grant()

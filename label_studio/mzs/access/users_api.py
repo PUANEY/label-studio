@@ -1,6 +1,9 @@
+import logging
 from collections.abc import Mapping
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.forms import PasswordResetForm
+from django.db import transaction
 from django.db.models import Q
 from organizations.models import OrganizationMember
 from rest_framework import serializers
@@ -10,6 +13,27 @@ from rest_framework.response import Response
 from .api_base import AccessError, AccessView, StrictInput, validated
 from .models import MemberAccess, Role
 from .services import current_members, effective_admins, member_data, revoke_member
+
+logger = logging.getLogger(__name__)
+
+
+def _send_invitation(request, user_id, email):
+    class InvitePasswordResetForm(PasswordResetForm):
+        # Native password resets skip accounts without a password. Only opt in this invitee.
+        def get_users(self, email):
+            user = get_user_model().objects.filter(pk=user_id, email__iexact=email, is_active=True).first()
+            if user and not user.has_usable_password():
+                yield user
+
+    try:
+        form = InvitePasswordResetForm({'email': email})
+        if not form.is_valid():
+            logger.error('Invalid invitation address for user %s', user_id)
+            return
+        form.save(request=request, use_https=request.is_secure())
+    except Exception:
+        # Django logs SMTP errors itself; rendering or lookup can also fail after commit.
+        logger.exception('Failed to prepare invitation for user %s', user_id)
 
 
 class MemberInput(StrictInput):
@@ -88,26 +112,10 @@ class Users(AccessView):
             member = self.member.organization.add_user(user)
             if member is None:
                 raise PermissionDenied()
-            if user.has_usable_password() is False:
-                # Use Label Studio's configured Django password-reset mail flow; the account
-                # remains unusable until the recipient follows the native reset link.
-                from django.contrib.auth.forms import PasswordResetForm
-
-                class InvitePasswordResetForm(PasswordResetForm):
-                    # Invited accounts deliberately start without a usable password; the native
-                    # form skips those users, so include them while keeping the standard token flow.
-                    def get_users(self, email):
-                        user_model = get_user_model()
-                        field = user_model.get_email_field_name()
-                        return user_model._default_manager.filter(
-                            **{f'{field}__iexact': email, 'is_active': True}
-                        )
-
-                form = InvitePasswordResetForm({'email': email})
-                if form.is_valid():
-                    form.save(request=request, use_https=request.is_secure())
             after = self.save_access(member, data, roles)
             self.audit('member.create', member.pk, None, after)
+            if not user.has_usable_password():
+                transaction.on_commit(lambda: _send_invitation(request, user.pk, email))
             return Response(after, status=201)
 
         return self.mutate(create, replay=True, additional_capability=self.role_capability(request.data))
