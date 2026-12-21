@@ -42,6 +42,7 @@ class ProjectMixin:
         from_scratch=True,
         recalculate_stats_counts: Optional[Mapping[str, int]] = None,
         update_counters=True,
+        write_identity=None,
     ):
         """
         Async start updating tasks counters and than rearrange
@@ -55,7 +56,15 @@ class ProjectMixin:
         """
         # get only id from queryset to decrease data size in job
         task_ids = get_unique_ids_list(tasks_queryset) if update_counters else []
-        start_job_async_or_sync(
+        from mzs.access.legacy_storage import enforced
+        from mzs.project_ops.derived import schedule_derived_project_write
+
+        schedule = start_job_async_or_sync
+        if write_identity is not None and enforced():
+            from functools import partial
+
+            schedule = partial(schedule_derived_project_write, write_identity)
+        schedule(
             self._update_tasks_counters_and_task_states,
             task_ids,
             maximum_annotations_changed,
@@ -67,7 +76,7 @@ class ProjectMixin:
         )
 
     def update_tasks_states(
-        self, maximum_annotations_changed, overlap_cohort_percentage_changed, tasks_number_changed
+        self, maximum_annotations_changed, overlap_cohort_percentage_changed, tasks_number_changed, *, write_identity=None
     ):
         """
         Async start updating tasks states after settings change
@@ -75,7 +84,15 @@ class ProjectMixin:
         :param overlap_cohort_percentage_changed: If cohort_percentage param changed
         :param tasks_number_changed: If tasks number changed in project
         """
-        start_job_async_or_sync(
+        from mzs.access.legacy_storage import enforced
+        from mzs.project_ops.derived import schedule_derived_project_write
+
+        schedule = start_job_async_or_sync
+        if write_identity is not None and enforced():
+            from functools import partial
+
+            schedule = partial(schedule_derived_project_write, write_identity)
+        schedule(
             self._update_tasks_states,
             maximum_annotations_changed,
             overlap_cohort_percentage_changed,

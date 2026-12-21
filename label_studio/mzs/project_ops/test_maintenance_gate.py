@@ -35,6 +35,98 @@ def actor(settings):
     return org, user, client
 
 
+@pytest.mark.parametrize(
+    'operation',
+    [
+        'next',
+        'prediction-legacy',
+        'prediction-batch',
+        'attachment',
+        'attachments',
+        'storage-create',
+        'storage-update',
+        'storage-delete',
+        'storage-sync',
+        'storage-sync-race',
+    ],
+)
+def test_other_native_writes_observe_maintenance(actor, operation):
+    from data_import.models import FileUpload
+    from io_storages.s3.models import S3ImportStorage
+    from tasks.models import TaskLock
+
+    org, user, client = actor
+    project = Project.objects.create(organization=org, title='Native operations')
+    task = Task.objects.create(project=project, data={'text': 'test'})
+    upload = FileUpload.objects.create(project=project, user=user, file='dummy.txt')
+    storage = S3ImportStorage.objects.create(project=project, bucket='test-bucket')
+    profile = ProjectProfile.objects.create(
+        project=project, maintenance_state='idle' if operation == 'storage-sync-race' else 'queued'
+    )
+    project_path = f'/api/projects/{project.pk}'
+    storage_path = f'/api/storages/s3/{storage.pk}'
+
+    def validate_connection():
+        if operation == 'storage-sync-race':
+            ProjectProfile.objects.filter(pk=profile.pk).update(maintenance_state='queued')
+
+    with patch('io_storages.s3.models.S3ImportStorage.validate_connection', side_effect=validate_connection):
+        if operation == 'next':
+            response = client.get(f'{project_path}/next/')
+        elif operation.startswith('prediction'):
+            with patch('data_import.api.flag_set', return_value=operation == 'prediction-batch'):
+                response = client.post(
+                    f'{project_path}/import/predictions', [{'task': task.pk, 'result': []}], format='json'
+                )
+        elif operation == 'attachment':
+            response = client.delete(f'/api/import/file-upload/{upload.pk}')
+        elif operation == 'attachments':
+            response = client.delete(f'{project_path}/file-uploads', {'file_upload_ids': [upload.pk]}, format='json')
+        elif operation == 'storage-create':
+            response = client.post('/api/storages/s3/', {'project': project.pk, 'bucket': 'second-bucket'}, format='json')
+        elif operation == 'storage-update':
+            response = client.patch(storage_path, {'title': 'changed'}, format='json')
+        elif operation == 'storage-delete':
+            response = client.delete(storage_path)
+        else:
+            with patch('io_storages.base_models.import_sync_background') as sync_background:
+                response = client.post(f'{storage_path}/sync')
+            sync_background.assert_not_called()
+
+    assert response.status_code == 409, response.content
+    assert not TaskLock.objects.filter(task=task).exists()
+    assert not Prediction.objects.filter(task=task).exists()
+    assert FileUpload.objects.filter(pk=upload.pk).exists()
+    assert list(S3ImportStorage.objects.filter(project=project).values_list('pk', flat=True)) == [storage.pk]
+    assert S3ImportStorage.objects.get(pk=storage.pk).title != 'changed'
+
+
+def test_legacy_inference_rechecks_maintenance_after_remote_call(actor):
+    from types import SimpleNamespace
+
+    from ml.models import MLBackend
+
+    org, _, client = actor
+    project = Project.objects.create(organization=org, title='Legacy ML', evaluate_predictions_automatically=True)
+    task = Task.objects.create(project=project, data={'text': 'test'})
+    MLBackend.objects.bulk_create([MLBackend(project=project, url='http://ml.example.test')])
+
+    def predictions(tasks):
+        ProjectProfile.objects.filter(project=project).update(maintenance_state='queued')
+        return [{'task': task.pk, 'project': project.pk, 'result': [], 'model_version': 'test'}]
+
+    with (
+        patch.object(MLBackend, 'healthcheck', return_value=SimpleNamespace(is_error=False)),
+        patch.object(MLBackend, 'setup', return_value=SimpleNamespace(is_error=False, response={'model_version': 'test'})),
+        patch.object(MLBackend, '_get_predictions_from_ml_backend', side_effect=predictions) as remote,
+    ):
+        response = client.get(f'/api/tasks/{task.pk}/')
+
+    remote.assert_called_once()
+    assert response.status_code == 409, response.content
+    assert not Prediction.objects.filter(task=task).exists()
+
+
 def purge(client, project, kind, key='purge', version='"1"'):
     root = f'{BASE}/projects/{project.pk}'
     preview = client.post(f'{root}/purge-preview', {'kind': kind}, format='json')

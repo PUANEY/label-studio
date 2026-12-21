@@ -178,6 +178,39 @@ def test_pending_event_is_recovered_once_the_active_batch_finished(actor, projec
     assert recovered.actor_member_id == member.pk
 
 
+@pytest.mark.parametrize('failure', ['persistence', 'maintenance'])
+def test_transient_admission_failure_keeps_event_for_poller(actor, project, monkeypatch, failure):
+    from mzs.prelabel import service
+    from mzs.project_ops.models import ProjectProfile
+
+    _, user, _ = actor
+    event = record_import_event(project, [task(project).pk], user=user)
+    if failure == 'persistence':
+        from mzs.access.api_base import AccessError
+
+        def unavailable(*args, **kwargs):
+            raise AccessError('PERSISTENCE_UNAVAILABLE', 'Job could not be persisted.', 503)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(service, 'submit', unavailable)
+            call_command('mzs_dispatch_import_sync', once=True)
+        expected = 'PERSISTENCE_UNAVAILABLE'
+    else:
+        profile, _ = ProjectProfile.objects.get_or_create(project=project)
+        ProjectProfile.objects.filter(pk=profile.pk).update(maintenance_state='purging')
+        call_command('mzs_dispatch_import_sync', once=True)
+        ProjectProfile.objects.filter(pk=profile.pk).update(maintenance_state='')
+        expected = 'MAINTENANCE_LOCKED'
+    event.refresh_from_db()
+    assert (event.state, event.reason, event.attempts) == ('pending', expected, 1)
+    assert event.next_attempt_at > timezone.now()
+    assert not Job.objects.exists()
+    due(event)
+    call_command('mzs_dispatch_import_sync', once=True)
+    event.refresh_from_db()
+    assert event.state == 'queued' and event.job_id == Job.objects.get().pk
+
+
 def test_actorless_sync_needs_a_project_scoped_service_identity(actor, project, django_capture_on_commit_callbacks):
     _, _, member = actor
     created = task(project)

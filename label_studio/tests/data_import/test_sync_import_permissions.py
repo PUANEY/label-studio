@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -103,6 +104,42 @@ def test_sync_import_rechecks_maintenance_before_creating_tasks(settings, tmp_pa
 
     assert response.status_code == 409
     assert response.json()['detail'] == 'Project maintenance is in progress.'
+    assert not project.tasks.exists()
+    assert not FileUpload.objects.filter(project=project).exists()
+    assert not any(path.is_file() for path in tmp_path.rglob('*'))
+
+
+@pytest.mark.django_db(transaction=True)
+def test_url_import_download_precedes_write_transaction(settings, tmp_path):
+    from django.db import connection
+
+    settings.MZS_ACCESS_ENFORCED = True
+    settings.VERSION_EDITION = 'Community'
+    settings.MEDIA_ROOT = tmp_path
+    organization = OrganizationFactory()
+    project = ProjectFactory(organization=organization)
+    client = APIClient()
+    client.force_authenticate(organization.created_by)
+    url = 'https://example.com/tasks.json'
+
+    def fetch(*args, **kwargs):
+        assert not connection.in_atomic_block
+        ProjectProfile.objects.update_or_create(project=project, defaults={'maintenance_state': 'purging'})
+        return SimpleNamespace(url=url, headers={}, content=b'[{"data": {"text": "remote"}}]')
+
+    with (
+        patch('data_import.uploader.ssrf_safe_get', side_effect=fetch),
+        patch.multiple(
+            'mzs.access.policy',
+            visible_projects=lambda user: Project.objects.filter(organization=organization),
+            has_capability=lambda user, code, project_id=None: code == 'tasks.create',
+        ),
+    ):
+        response = client.post(
+            f'/api/projects/{project.pk}/import', f'url={url}', content_type='application/x-www-form-urlencoded'
+        )
+
+    assert response.status_code == 409, response.json()
     assert not project.tasks.exists()
     assert not FileUpload.objects.filter(project=project).exists()
     assert not any(path.is_file() for path in tmp_path.rglob('*'))

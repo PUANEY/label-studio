@@ -15,8 +15,9 @@ from mzs.access.services import seed_organization
 from organizations.models import Organization, OrganizationMember
 from projects.api import ProjectAPI
 from projects.models import Project
+from requests import Response
 from rest_framework.test import APIClient
-from webhooks.models import WebhookAction
+from webhooks.models import Webhook, WebhookAction
 
 pytestmark = pytest.mark.django_db
 
@@ -82,6 +83,53 @@ def test_typed_name_must_match_the_live_title_and_the_deletion_is_audited(actor,
     audit = AccessAudit.objects.get(action='project.delete')
     assert (audit.object_id, audit.before, audit.after) == (project.pk, {'title': 'Renamed project'}, None)
     assert client.get(path).status_code == 404
+
+
+@pytest.mark.django_db(transaction=True)
+def test_delete_delivers_organization_webhook_after_commit(actor):
+    member, project, client, _ = actor
+    project_id = project.pk
+    webhook = Webhook.objects.create(organization=member.organization, url='https://example.test/webhook')
+
+    delivery_state = []
+
+    def receive_webhook(*args, **kwargs):
+        delivery_state.append((connection.in_atomic_block, Project.objects.filter(pk=project_id).exists()))
+        response = Response()
+        response.status_code = 204
+        return response
+
+    with (
+        patch('webhooks.utils.flag_set', return_value=False),
+        patch('webhooks.utils.ssrf_safe_post', side_effect=receive_webhook) as post,
+    ):
+        response = delete(client, project, project.title)
+
+    assert response.status_code == 204, response.content
+    assert delivery_state == [(False, False)]
+    post.assert_called_once()
+    assert post.call_args.args == (webhook.url,)
+    assert post.call_args.kwargs['json'] == {'action': WebhookAction.PROJECT_DELETED, 'project': {'id': project_id}}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_delete_returns_success_when_webhook_enqueue_fails(actor, caplog):
+    _, project, client, _ = actor
+
+    with (
+        patch(
+            'webhooks.utils.flag_set',
+            side_effect=lambda name: name == 'fflag_fix_back_lsdv_4604_excess_sql_queries_in_api_short',
+        ),
+        patch('webhooks.utils.start_job_async_or_sync', side_effect=RuntimeError('queue unavailable')) as enqueue,
+    ):
+        response = delete(client, project, project.title)
+
+    assert response.status_code == 204, response.content
+    assert not Project.objects.filter(pk=project.pk).exists()
+    assert AccessAudit.objects.filter(action='project.delete', object_id=project.pk).exists()
+    enqueue.assert_called_once()
+    assert 'queue unavailable' in caplog.text
 
 
 def test_sdk_delete_without_a_name_keeps_the_native_contract(actor):

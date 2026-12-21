@@ -11,7 +11,7 @@ from core.utils.io import read_yaml
 from django.conf import settings
 from drf_spectacular.utils import extend_schema
 from io_storages.serializers import ExportStorageSerializer, ImportStorageSerializer
-from mzs.access.legacy_storage import enforced, require_access
+from mzs.access.legacy_storage import enforced, require_access, worker_project_write
 from projects.models import Project
 from rest_framework import generics, status
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
@@ -33,6 +33,20 @@ class StorageAccessMixin:
             check_storage_request_scope(request, self.serializer_class, instance=self.get_object())
         return super().update(request, *args, **kwargs)
 
+    def _storage_write(self, project_id):
+        user = self.request.user
+        return worker_project_write(user.pk, user.active_organization_id, project_id, 'storages.manage')
+
+    def perform_update(self, serializer):
+        with self._storage_write(serializer.instance.project_id):
+            if enforced():
+                serializer.instance = self.get_object()
+            super().perform_update(serializer)
+
+    def perform_destroy(self, instance):
+        with self._storage_write(instance.project_id):
+            super().perform_destroy(self.get_object() if enforced() else instance)
+
     def check_object_permissions(self, request, obj):
         if enforced():
             project_id = obj.pk if isinstance(obj, Project) else obj.project_id
@@ -41,6 +55,11 @@ class StorageAccessMixin:
 
 
 class StorageCreateMixin(StorageAccessMixin):
+    def perform_create(self, serializer):
+        project = serializer.validated_data.get('project')
+        with self._storage_write(project.pk if project else None):
+            super().perform_create(serializer)
+
     def create(self, request, *args, **kwargs):
         from io_storages.functions import check_storage_request_scope
 
@@ -140,7 +159,8 @@ class ExportStorageListAPI(StorageCreateMixin, generics.ListCreateAPIView):
         except Exception as exc:
             raise ValidationError(exc)
 
-        storage = serializer.save()
+        with self._storage_write(project.pk if project else None):
+            storage = serializer.save()
         if settings.SYNC_ON_TARGET_STORAGE_CREATION and not enforced():
             storage.sync()
 

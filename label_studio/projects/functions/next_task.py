@@ -9,6 +9,7 @@ from django.conf import settings
 from django.db.models import Case, Count, Exists, F, Max, OuterRef, Q, QuerySet, When
 from django.db.models.fields import DecimalField
 from projects.functions.stream_history import add_stream_history
+from mzs.access.legacy_storage import worker_project_write
 from projects.models import Project
 from tasks.models import Annotation, Task
 from users.models import User
@@ -530,7 +531,10 @@ def get_next_task(
 ) -> Tuple[Union[Task, None], str]:
     logger.debug(f'get_next_task called. user: {user.id}, project: {project}, dm_queue: {dm_queue}')
 
-    with conditional_atomic(predicate=db_is_not_sqlite):
+    with (
+        worker_project_write(user.pk, project.organization_id, project.pk, 'tasks.view', 'annotations.create'),
+        conditional_atomic(predicate=db_is_not_sqlite),
+    ):
         next_task = None
         use_task_lock = True
         queue_info = ''

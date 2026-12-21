@@ -367,11 +367,15 @@ def _run_event(event_id):
             event.digest,
             service_identity_id=identity.pk if identity else None,
         )
-    except (AccessError, ValidationError) as exc:
-        code = getattr(exc, 'code', None) or 'INELIGIBLE'
+    except AccessError as exc:
+        code = exc.get_codes()
         if code == 'RATE_LIMITED' and batch_active(project):
-            return _finish(event, PENDING, 'BATCH_ACTIVE', defer_seconds=event_backoff(event.attempts))
+            code = 'BATCH_ACTIVE'
+        if code in ('BATCH_ACTIVE', 'MAINTENANCE_LOCKED', 'PERSISTENCE_UNAVAILABLE'):
+            return _finish(event, PENDING, code, defer_seconds=event_backoff(event.attempts))
         return _finish(event, CLOSED, code)
+    except ValidationError:
+        return _finish(event, CLOSED, 'INELIGIBLE')
     except PermissionDenied:
         return _finish(event, CLOSED, 'ACTOR_UNAUTHORIZED')
     except Http404:

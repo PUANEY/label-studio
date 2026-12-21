@@ -17,7 +17,6 @@ from core.utils.exceptions import extract_message
 from core.utils.io import ssrf_safe_get
 from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import transaction
 from rest_framework.exceptions import ValidationError
 
 from .models import FileUpload
@@ -65,11 +64,10 @@ def check_request_files_size(files):
 
 @contextmanager
 def stage_file_uploads():
-    """Keep upload rows uncommitted while checking the parsed import."""
+    """Track staged file contents so rejected imports can remove them."""
     uploads = []
     try:
-        with transaction.atomic():
-            yield uploads
+        yield uploads
     except Exception:
         # The database rolled back, but FileField writes are outside its transaction.
         for upload in uploads:
@@ -93,7 +91,8 @@ def create_file_upload(user, project, file, *, staged_uploads=None):
         # Track the stored object before inserting its row, which can also fail.
         instance.file.save(instance.file.name, instance.file.file, save=False)
         staged_uploads.append(instance)
-    instance.save()
+    else:
+        instance.save()
     return instance
 
 
@@ -179,8 +178,11 @@ def tasks_from_url(file_upload_ids, project, user, url, could_be_tasks_list, *, 
         )
         if file_upload.format_could_be_tasks_list:
             could_be_tasks_list = True
-        file_upload_ids.append(file_upload.id)
-        tasks, found_formats, data_keys = FileUpload.load_tasks_from_uploaded_files(project, file_upload_ids)
+        if staged_uploads is None:
+            file_upload_ids.append(file_upload.id)
+        tasks, found_formats, data_keys = FileUpload.load_tasks_from_uploaded_files(
+            project, file_upload_ids, staged_uploads=staged_uploads
+        )
 
     except ValidationError as e:
         raise e
@@ -364,8 +366,11 @@ def load_tasks(request, project, *, staged_uploads=None):
             file_upload = create_file_upload(request.user, project, file, staged_uploads=staged_uploads)
             if file_upload.format_could_be_tasks_list:
                 could_be_tasks_list = True
-            file_upload_ids.append(file_upload.id)
-        tasks, found_formats, data_keys = FileUpload.load_tasks_from_uploaded_files(project, file_upload_ids)
+            if staged_uploads is None:
+                file_upload_ids.append(file_upload.id)
+        tasks, found_formats, data_keys = FileUpload.load_tasks_from_uploaded_files(
+            project, file_upload_ids, staged_uploads=staged_uploads
+        )
 
     # take tasks from url address
     elif 'application/x-www-form-urlencoded' in request.content_type:
@@ -382,8 +387,11 @@ def load_tasks(request, project, *, staged_uploads=None):
             file_upload = create_file_upload(
                 request.user, project, SimpleUploadedFile('inplace.json', url.encode()), staged_uploads=staged_uploads
             )
-            file_upload_ids.append(file_upload.id)
-            tasks, found_formats, data_keys = FileUpload.load_tasks_from_uploaded_files(project, file_upload_ids)
+            if staged_uploads is None:
+                file_upload_ids.append(file_upload.id)
+            tasks, found_formats, data_keys = FileUpload.load_tasks_from_uploaded_files(
+                project, file_upload_ids, staged_uploads=staged_uploads
+            )
 
         # download file using url and read tasks from it
         else:

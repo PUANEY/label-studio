@@ -329,13 +329,7 @@ class ImportAPI(LegacyProjectAccessMixin, GetParentObjectMixin, generics.CreateA
         start = time.time()
         tasks = None
         staging = stage_file_uploads() if enforced() else nullcontext()
-        write = (
-            worker_project_write(request.user.pk, project.organization_id, project.pk, 'tasks.create')
-            if commit_to_project
-            else nullcontext()
-        )
-        # Lock before uploading: an inserted FileUpload already holds a project foreign-key lock.
-        with write, staging as staged_uploads:
+        with staging as staged_uploads:
             parsed_data, file_upload_ids, could_be_tasks_list, found_formats, data_columns = load_tasks(
                 request, project, staged_uploads=staged_uploads
             )
@@ -344,15 +338,42 @@ class ImportAPI(LegacyProjectAccessMixin, GetParentObjectMixin, generics.CreateA
                 # Turn flat task fields into task data and predictions.
                 raise_errors = flag_set('fflag_feat_utc_210_prediction_validation_15082025', user='auto')
                 logger.info(f'Reformatting predictions with raise_errors: {raise_errors}')
-                parsed_data = reformat_predictions(parsed_data, preannotated_from_fields, project, raise_errors)
+                source_tasks = parsed_data
+                parsed_data = reformat_predictions(source_tasks, preannotated_from_fields, project, raise_errors)
+                if staged_uploads:
+                    for source, task in zip(source_tasks, parsed_data, strict=True):
+                        task['file_upload_id'] = source['file_upload_id']
 
-            validate_import_batch(parsed_data, project, request.user.pk, project.organization_id, 'tasks.create')
-            if commit_to_project:
-                self._validate_sync_predictions(project, parsed_data)
-                tasks, serializer = self._save(parsed_data)
-
-        if not commit_to_project:
             self._validate_sync_predictions(project, parsed_data)
+            write = (
+                worker_project_write(request.user.pk, project.organization_id, project.pk, 'tasks.create')
+                if commit_to_project or staged_uploads
+                else nullcontext()
+            )
+            with write:
+                if staged_uploads:
+                    for upload in staged_uploads:
+                        upload.save()
+                        file_upload_ids.append(upload.pk)
+                    for task in parsed_data:
+                        task['file_upload_id'] = file_upload_ids[task['file_upload_id']]
+                validate_import_batch(parsed_data, project, request.user.pk, project.organization_id, 'tasks.create')
+                if commit_to_project:
+                    tasks, serializer = self._save(parsed_data)
+                    project.summary.update_data_columns(parsed_data)
+                    # Counters affect bulk is_labeled updates, so schedule them together.
+                    project.update_tasks_counters_and_task_states(
+                        tasks_queryset=tasks,
+                        maximum_annotations_changed=False,
+                        overlap_cohort_percentage_changed=False,
+                        tasks_number_changed=True,
+                        recalculate_stats_counts={
+                            'task_count': len(tasks),
+                            'annotation_count': len(serializer.db_annotations),
+                            'prediction_count': len(serializer.db_predictions),
+                        },
+                        write_identity=(request.user.pk, project.organization_id, project.pk, ('tasks.create',)),
+                    )
 
         if commit_to_project:
             self._notify_tasks_created(project, tasks)
@@ -360,24 +381,6 @@ class ImportAPI(LegacyProjectAccessMixin, GetParentObjectMixin, generics.CreateA
             annotation_count = len(serializer.db_annotations)
             prediction_count = len(serializer.db_predictions)
 
-            recalculate_stats_counts = {
-                'task_count': task_count,
-                'annotation_count': annotation_count,
-                'prediction_count': prediction_count,
-            }
-
-            # Update counters (like total_annotations) for new tasks and after bulk update tasks stats. It should be a
-            # single operation as counters affect bulk is_labeled update
-            project.update_tasks_counters_and_task_states(
-                tasks_queryset=tasks,
-                maximum_annotations_changed=False,
-                overlap_cohort_percentage_changed=False,
-                tasks_number_changed=True,
-                recalculate_stats_counts=recalculate_stats_counts,
-            )
-            logger.info('Tasks bulk_update finished (sync import)')
-
-            project.summary.update_data_columns(parsed_data)
             # TODO: project.summary.update_created_annotations_and_labels
         else:
             # Do nothing - just output file upload ids for further use
@@ -557,6 +560,11 @@ class ImportPredictionsAPI(LegacyProjectAccessMixin, generics.CreateAPIView):
         else:
             return self._create_legacy(project)
 
+    def _prediction_write(self, project):
+        return worker_project_write(
+            self.request.user.pk, project.organization_id, project.pk, 'predictions.manage'
+        )
+
     @staticmethod
     def _validate_custom_interface_prediction(project, item, index):
         custom_interface_validator = load_func(getattr(settings, 'CUSTOM_INTERFACE_PREDICTION_VALIDATOR', None))
@@ -629,11 +637,13 @@ class ImportPredictionsAPI(LegacyProjectAccessMixin, generics.CreateAPIView):
                 raise ValidationError(batch_validation_errors)
 
             # Bulk create this batch with the configured batch size
-            batch_created = Prediction.objects.bulk_create(batch_predictions, batch_size=settings.BATCH_SIZE)
-            total_created += len(batch_created)
-            # bulk_create skips Prediction.save()->update_task(); bump per batch for incremental export
-            # (FIT-3092) so tasks of committed batches are covered even if a later batch fails validation.
-            touch_tasks_updated_at(p.task_id for p in batch_created)
+            with self._prediction_write(project):
+                batch_created = Prediction.objects.bulk_create(batch_predictions, batch_size=settings.BATCH_SIZE)
+                total_created += len(batch_created)
+                # bulk_create skips Prediction.save()->update_task(); keep derived writes in this batch.
+                touch_tasks_updated_at(p.task_id for p in batch_created)
+                if enforced():
+                    update_tasks_counters(Task.objects.filter(pk__in=[p.task_id for p in batch_created]))
 
             logger.debug(
                 f'Processed batch {batch_start}-{batch_end - 1}: created {len(batch_created)} predictions '
@@ -642,7 +652,7 @@ class ImportPredictionsAPI(LegacyProjectAccessMixin, generics.CreateAPIView):
 
         # Update task counters for all affected tasks
         # Only pass the unique task IDs that were actually processed
-        if all_task_ids:
+        if all_task_ids and not enforced():
             start_job_async_or_sync(update_tasks_counters, Task.objects.filter(id__in=all_task_ids))
 
         return Response({'created': total_created}, status=status.HTTP_201_CREATED)
@@ -723,10 +733,14 @@ class ImportPredictionsAPI(LegacyProjectAccessMixin, generics.CreateAPIView):
                 logger.error(f'Prediction validation failed ({len(validation_errors)} errors):\n{validation_errors}')
 
         affected_task_ids = {p.task_id for p in predictions if p.task_id}
-        predictions_obj = Prediction.objects.bulk_create(predictions, batch_size=settings.BATCH_SIZE)
-        # bulk_create skips Prediction.save()→update_task(); bump for incremental export (FIT-3092).
-        touch_tasks_updated_at(affected_task_ids)
-        start_job_async_or_sync(update_tasks_counters, Task.objects.filter(id__in=tasks_ids))
+        with self._prediction_write(project):
+            predictions_obj = Prediction.objects.bulk_create(predictions, batch_size=settings.BATCH_SIZE)
+            # bulk_create skips Prediction.save()→update_task(); bump for incremental export (FIT-3092).
+            touch_tasks_updated_at(affected_task_ids)
+            if enforced():
+                update_tasks_counters(Task.objects.filter(id__in=affected_task_ids))
+            else:
+                start_job_async_or_sync(update_tasks_counters, Task.objects.filter(id__in=tasks_ids))
         return Response({'created': len(predictions_obj)}, status=status.HTTP_201_CREATED)
 
 
@@ -773,6 +787,7 @@ class ReImportAPI(ImportAPI):
                 'annotation_count': annotation_count,
                 'prediction_count': prediction_count,
             },
+            write_identity=(self.request.user.pk, project.organization_id, project.pk, ('tasks.create', 'tasks.change')),
         )
         logger.info('Tasks bulk_update finished (sync reimport)')
 
@@ -954,17 +969,18 @@ class FileUploadListAPI(
     def delete(self, request, *args, **kwargs):
         project = self.parent_object
         ids = self.request.data.get('file_upload_ids')
-        if enforced():
-            if not isinstance(ids, list) or not ids or any(type(pk) is not int for pk in ids):
-                raise ValidationError('file_upload_ids must be a nonempty list of integers')
-            if FileUpload.objects.filter(project=project, pk__in=ids).count() != len(set(ids)):
-                raise NotFound()
-        if ids is None:
-            deleted, _ = FileUpload.objects.filter(project=project).delete()
-        elif isinstance(ids, list):
-            deleted, _ = FileUpload.objects.filter(project=project, id__in=ids).delete()
-        else:
-            raise ValueError('"file_upload_ids" parameter must be a list of integers')
+        with worker_project_write(request.user.pk, project.organization_id, project.pk, 'tasks.view', 'tasks.delete'):
+            if enforced():
+                if not isinstance(ids, list) or not ids or any(type(pk) is not int for pk in ids):
+                    raise ValidationError('file_upload_ids must be a nonempty list of integers')
+                if FileUpload.objects.filter(project=project, pk__in=ids).count() != len(set(ids)):
+                    raise NotFound()
+            if ids is None:
+                deleted, _ = FileUpload.objects.filter(project=project).delete()
+            elif isinstance(ids, list):
+                deleted, _ = FileUpload.objects.filter(project=project, id__in=ids).delete()
+            else:
+                raise ValueError('"file_upload_ids" parameter must be a list of integers')
         return Response({'deleted': deleted}, status=status.HTTP_200_OK)
 
 
@@ -1031,6 +1047,21 @@ class FileUploadAPI(generics.RetrieveUpdateDestroyAPIView):
 
     def patch(self, *args, **kwargs):
         return super(FileUploadAPI, self).patch(*args, **kwargs)
+
+    def perform_destroy(self, instance):
+        with self._upload_write(instance, 'tasks.delete'):
+            super().perform_destroy(self.get_object() if enforced() else instance)
+
+    def perform_update(self, serializer):
+        with self._upload_write(serializer.instance, 'tasks.change'):
+            if enforced():
+                serializer.instance = self.get_object()
+            super().perform_update(serializer)
+
+    def _upload_write(self, upload, code):
+        return worker_project_write(
+            self.request.user.pk, self.request.user.active_organization_id, upload.project_id, 'tasks.view', code
+        )
 
     def delete(self, *args, **kwargs):
         return super(FileUploadAPI, self).delete(*args, **kwargs)

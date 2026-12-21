@@ -320,7 +320,16 @@ def delete_tasks_predictions(project, queryset, **kwargs):
     # exports (FIT-3092). Runs before the delete, while real_task_ids still resolves to these tasks.
     touch_tasks_updated_at(real_task_ids)
     predictions.delete()
-    start_job_async_or_sync(update_tasks_counters_by_ids, real_task_ids, job_tenant=project.organization_id)
+    if enforced():
+        from mzs.project_ops.derived import schedule_derived_project_write
+
+        schedule_derived_project_write(
+            (kwargs['request'].user.pk, project.organization_id, project.pk, ('tasks.view', 'predictions.manage')),
+            update_tasks_counters_by_ids,
+            real_task_ids,
+        )
+    else:
+        start_job_async_or_sync(update_tasks_counters_by_ids, real_task_ids, job_tenant=project.organization_id)
     return {'processed_items': count, 'detail': 'Deleted ' + str(count) + ' predictions'}
 
 

@@ -245,7 +245,7 @@ class Task(TaskMixin, FsmHistoryStateModel):
         if lock:
             return lock.task
 
-    def get_predictions_for_prelabeling(self):
+    def get_predictions_for_prelabeling(self, *, actor=None):
         """This is called to return either new predictions from the
         model or grab static predictions if they were set, depending
         on the projects configuration.
@@ -259,7 +259,7 @@ class Task(TaskMixin, FsmHistoryStateModel):
         # TODO if we use live_model on project then we will need to check for it here
         if project.show_collab_predictions and project.model_version is not None:
             if project.ml_backend_in_model_version:
-                new_predictions = evaluate_predictions([self])
+                new_predictions = evaluate_predictions([self], actor=actor)
                 # TODO this is not as clean as I'd want it to
                 # be. Effectively retrieve_predictions will work only for
                 # tasks where there is no predictions matching current

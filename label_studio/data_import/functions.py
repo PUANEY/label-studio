@@ -335,6 +335,7 @@ def _async_reimport_background_streaming(reimport, project, organization_id, use
                 tasks_number_changed=True,
                 recalculate_stats_counts=recalculate_stats_counts,
                 update_counters=not _counters_set_on_create(project, total_annotation_count, total_prediction_count),
+                write_identity=(user.pk, organization_id, project.pk, ('tasks.create', 'tasks.change')),
             )
             logger.info('Tasks bulk_update finished (async streaming reimport)')
 
@@ -517,6 +518,7 @@ def _async_import_background_streaming(project_import, user, actor_organization_
                 tasks_number_changed=True,
                 recalculate_stats_counts=recalculate_stats_counts,
                 update_counters=not _counters_set_on_create(project, total_annotation_count, total_prediction_count),
+                write_identity=(user.pk, actor_organization_id, project.pk, ('tasks.create',)),
             )
             logger.info('Tasks bulk_update finished (async streaming import)')
 

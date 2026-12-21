@@ -886,7 +886,15 @@ class ImportStorage(Storage):
                 load_func(settings.TASK_SERIALIZER_BULK).post_process_storage_sync(self.project.id)
 
         self.project.update_tasks_states(
-            maximum_annotations_changed=False, overlap_cohort_percentage_changed=False, tasks_number_changed=True
+            maximum_annotations_changed=False,
+            overlap_cohort_percentage_changed=False,
+            tasks_number_changed=True,
+            write_identity=(
+                getattr(self, '_sync_actor_id', None),
+                getattr(self, '_sync_organization_id', None),
+                self.project_id,
+                ('storages.manage', 'tasks.create'),
+            ),
         )
         if validation_errors:
             # sync is finished, set completed with errors status for storage info
@@ -911,9 +919,10 @@ class ImportStorage(Storage):
         self._scan_and_create_links(ImportStorageLink)
 
     def sync(self, *, actor_id=None):
-        if redis_connected():
+        with worker_project_write(actor_id, self.project.organization_id, self.project_id, 'storages.manage', 'tasks.create'):
             if not self.info_set_queued():
                 return
+        if redis_connected():
             sync_job = start_job_async_or_sync(
                 import_sync_background,
                 self.__class__,
@@ -932,8 +941,6 @@ class ImportStorage(Storage):
         else:
             try:
                 logger.info(f'Start syncing storage {self}')
-                if not self.info_set_queued():
-                    return
                 import_sync_background(
                     self.__class__, self.id, actor_id=actor_id, actor_organization_id=self.project.organization_id
                 )
@@ -1266,9 +1273,10 @@ class ExportStorage(Storage, ProjectStorageMixin):
         else:
             export_sync_fn = export_sync_background
 
-        if redis_connected():
+        with worker_project_write(actor_id, self.project.organization_id, self.project_id, 'storages.manage', 'deliveries.create'):
             if not self.info_set_queued():
                 return
+        if redis_connected():
             sync_job = start_job_async_or_sync(
                 export_sync_fn,
                 self.__class__,
@@ -1286,8 +1294,6 @@ class ExportStorage(Storage, ProjectStorageMixin):
         else:
             try:
                 logger.info(f'Start syncing storage {self}')
-                if not self.info_set_queued():
-                    return
                 export_sync_fn(
                     self.__class__, self.id, actor_id=actor_id, actor_organization_id=self.project.organization_id
                 )

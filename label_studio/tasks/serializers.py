@@ -1317,7 +1317,7 @@ class NextTaskSerializer(TaskWithAnnotationsAndPredictionsAndDraftsSerializer):
                 capable(request, code, task.project_id) for code in ('prelabel.run', 'predictions.manage')
             ):
                 return super().get_predictions(task)
-        predictions = task.get_predictions_for_prelabeling()
+        predictions = task.get_predictions_for_prelabeling(actor=request.user if request and enforced() else None)
         predictions = apply_prediction_ordering(predictions, self.context.get('annotations_ordering'))
         return PredictionSerializer(predictions, many=True, read_only=True, default=[], context=self.context).data
 

@@ -469,9 +469,8 @@ class ProjectAPI(LegacyAccessMixin, generics.RetrieveUpdateDestroyAPIView):
             audit_project_delete(request, project)
             self.perform_destroy(project)
             transaction.on_commit(
-                lambda: emit_webhooks_for_instance(
-                    organization, project, WebhookAction.PROJECT_DELETED, {'id': project_id}
-                )
+                lambda: emit_webhooks_for_instance(organization, None, WebhookAction.PROJECT_DELETED, {'id': project_id}),
+                robust=True,
             )
         return Response(status=status.HTTP_204_NO_CONTENT)
 

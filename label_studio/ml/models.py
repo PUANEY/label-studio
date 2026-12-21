@@ -5,6 +5,8 @@ from typing import Dict, List
 
 from core.utils.common import conditional_atomic, db_is_not_sqlite, load_func
 from django.conf import settings
+from contextlib import nullcontext
+
 from django.db import models, transaction
 from django.db.models import Count, JSONField, Q
 from django.db.models.signals import post_save, pre_delete
@@ -199,7 +201,7 @@ class MLBackend(models.Model):
     def not_ready(self):
         return self.state in (MLBackendState.DISCONNECTED, MLBackendState.ERROR)
 
-    def update_state(self):
+    def update_state(self, *, write_context=None):
         model_version = None
         if self.healthcheck().is_error:
             self.state = MLBackendState.DISCONNECTED
@@ -217,7 +219,11 @@ class MLBackend(models.Model):
                     logger.debug(f'Changing model version: {self.model_version} -> {model_version}')
                     self.model_version = model_version
                 self.error_message = None
-        self.save()
+        if write_context is None:
+            self.save()
+        else:
+            with write_context():
+                self.save(update_fields=['state', 'model_version', 'error_message'])
         return model_version
 
     def train(self):
@@ -338,7 +344,7 @@ class MLBackend(models.Model):
                 )
         return predictions
 
-    def predict_tasks(self, tasks):
+    def predict_tasks(self, tasks, *, actor=None):
         # Interactive backends (e.g. SAM2) only respond to per-prompt requests via
         # `interactive_annotating`. Running them through batch prediction (e.g. when
         # one is selected as the project's pre-labeling model) yields an empty result
@@ -347,7 +353,18 @@ class MLBackend(models.Model):
             logger.debug(f'ML backend {self} is interactive; skipping batch prediction')
             return []
 
-        model_version = self.update_state()
+        from mzs.access.legacy_storage import worker_project_write
+
+        def write_context():
+            if actor is None:
+                return nullcontext()
+            return worker_project_write(
+                actor.pk, self.project.organization_id, self.project_id, 'tasks.view', 'prelabel.run', 'predictions.manage'
+            )
+
+        with write_context():
+            pass  # Reject active maintenance before contacting the backend.
+        model_version = self.update_state(write_context=write_context) if actor is not None else self.update_state()
         if self.not_ready:
             logger.debug(f'ML backend {self} is not ready')
             return
@@ -366,7 +383,7 @@ class MLBackend(models.Model):
             return model_version
         tasks_ser = TaskSimpleSerializer(tasks, many=True).data
         predictions = self._get_predictions_from_ml_backend(tasks_ser)
-        with conditional_atomic(predicate=db_is_not_sqlite):
+        with write_context(), conditional_atomic(predicate=db_is_not_sqlite):
             prediction_ser = PredictionSerializer(data=predictions, many=True)
             prediction_ser.is_valid(raise_exception=True)
             instances = prediction_ser.save()

@@ -457,7 +457,10 @@ class TaskAPI(LegacyAccessMixin, generics.RetrieveUpdateDestroyAPIView):
                 capable(request, code, project.pk) for code in ('prelabel.run', 'predictions.manage')
             ):
                 return
-        evaluate_predictions([self.task])
+        if enforced():
+            evaluate_predictions([self.task], actor=request.user)
+        else:
+            evaluate_predictions([self.task])
         self.refresh_predictions(request)
 
     def refresh_predictions(self, request):

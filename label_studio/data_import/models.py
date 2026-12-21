@@ -339,23 +339,26 @@ class FileUpload(models.Model):
 
     @classmethod
     def load_tasks_from_uploaded_files(
-        cls, project, file_upload_ids=None, formats=None, files_as_tasks_list=True, trim_size=None
+        cls, project, file_upload_ids=None, formats=None, files_as_tasks_list=True, trim_size=None, *, staged_uploads=None
     ):
         tasks = []
         fileformats = []
         common_data_fields = set()
 
         # scan all files
-        file_uploads = FileUpload.objects.filter(project=project)
-        if file_upload_ids:
-            file_uploads = file_uploads.filter(id__in=file_upload_ids)
-        for file_upload in file_uploads:
+        if staged_uploads is None:
+            file_uploads = FileUpload.objects.filter(project=project)
+            if file_upload_ids:
+                file_uploads = file_uploads.filter(id__in=file_upload_ids)
+        else:
+            file_uploads = staged_uploads
+        for index, file_upload in enumerate(file_uploads):
             file_format = file_upload.format
             if formats and file_format not in formats:
                 continue
             new_tasks = file_upload.read_tasks(files_as_tasks_list)
             for task in new_tasks:
-                task['file_upload_id'] = file_upload.id
+                task['file_upload_id'] = file_upload.id if staged_uploads is None else index
 
             new_data_fields = set(iter(new_tasks[0]['data'].keys())) if len(new_tasks) > 0 else set()
             if not common_data_fields:
