@@ -26,13 +26,12 @@
         <label>{% mzs_t 'login.password' %}</label>
         <input type="password" class="lsf-input-ls" name="password" id="password">
       </div>
-      {% if form.non_field_errors %}
-        {% for error in form.non_field_errors %}
-          <p class="error">
-            {{ error }}
-          </p>
-        {% endfor %}
-      {% endif %}
+      {% mzs_form_errors form as login_errors %}
+      {% for error in login_errors %}
+        <p class="error">
+          {{ error }}
+        </p>
+      {% endfor %}
       <div class="form-group">
         <input type="checkbox" id="persist_session" name="persist_session" class="lsf-checkbox-ls" checked="checked" style="width: auto;" />
         <label for="persist_session">{% mzs_t 'login.keep_logged_in' %}</label>

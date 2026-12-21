@@ -6,13 +6,12 @@
     {% csrf_token %}
     <p><input type="text" class="lsf-input-ls" name="email" id="email" placeholder="{% mzs_t 'login.email_placeholder_legacy' %}" value="{{ form.data.email }}"></p>
     <p><input type="password" class="lsf-input-ls" name="password" id="password" placeholder="{% mzs_t 'login.password' %}"></p>
-    {% if form.non_field_errors %}
-      {% for error in form.non_field_errors %}
-        <p class="error">
-          {{ error }}
-        </p>
-      {% endfor %}
-    {% endif %}
+    {% mzs_form_errors form as login_errors %}
+    {% for error in login_errors %}
+      <p class="error">
+        {{ error }}
+      </p>
+    {% endfor %}
     <p>
       <input type="checkbox" id="persist_session" name="persist_session" class="lsf-checkbox-ls" checked="checked" style="width: auto;" />
       <label for="persist_session">{% mzs_t 'login.keep_logged_in' %}</label>

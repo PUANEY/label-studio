@@ -27,6 +27,12 @@ STRINGS: dict[str, dict[str, str]] = {
     'login.create_account_button': {'zh-CN': '创建账号', 'en-US': 'Create Account'},
     'login.have_account_prompt': {'zh-CN': '已有账号？', 'en-US': 'Already have an account?'},
     'login.log_in_link': {'zh-CN': '登录', 'en-US': 'Log in'},
+    # 登录错误：按稳定 code 渲染（users/forms.py 提供 invalid_credentials / account_disabled）
+    'login.invalid_credentials': {
+        'zh-CN': '输入的邮箱和密码不匹配。',
+        'en-US': "The email and password you entered don't match.",
+    },
+    'login.account_disabled': {'zh-CN': '该账号已被停用。', 'en-US': 'This account has been disabled.'},
     # 错误页
     'error_pages.forbidden_heading': {'zh-CN': '抱歉，没有权限执行此操作。', 'en-US': 'Uh oh, this is not permitted.'},
     'error_pages.try_following': {'zh-CN': '可以尝试以下操作：', 'en-US': 'Here’s a few things you can try:'},
@@ -41,6 +47,11 @@ STRINGS: dict[str, dict[str, str]] = {
 def normalize_locale(value: str | None) -> str:
     """只接受 zh-CN / en-US，其余（含缺失与非法 cookie）一律回落 zh-CN。"""
     return value if value in SUPPORTED_LOCALES else DEFAULT_LOCALE
+
+
+def has(key: str) -> bool:
+    """是否登记了该 key。"""
+    return key in STRINGS
 
 
 def translate(key: str, locale: str | None = None, **kwargs: object) -> str:
