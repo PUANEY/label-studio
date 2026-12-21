@@ -8,9 +8,20 @@ import { useMutation, useQuery, useQueryClient, type UseQueryOptions } from "@ta
 import { getResolvedMode, mzsRequest, resolveMode, subscribeMode } from "./index";
 import type {
   AccessInfo,
+  Compatibility,
   CreateProjectInput,
+  Delivery,
+  DeliveryCreate,
+  DeliveryFormats,
+  DeliveryListParams,
   Job,
-  ModelSummary,
+  JobListParams,
+  ModelBinding,
+  ModelCheckAccepted,
+  ModelCheckReport,
+  ModelEndpoint,
+  ModelListParams,
+  ModelWrite,
   PrelabelPolicy,
   PrelabelPolicyWrite,
   ProjectDetail,
@@ -40,7 +51,14 @@ export const mzsKeys = {
   projects: (params: ProjectListParams) => ["mzs", "projects", params] as const,
   project: (id: number) => ["mzs", "project", id] as const,
   policy: (id: number) => ["mzs", "project", id, "prelabel-policy"] as const,
-  models: (params: { q?: string; page?: number; page_size?: number }) => ["mzs", "models", params] as const,
+  binding: (id: number) => ["mzs", "project", id, "model-binding"] as const,
+  deliveryFormats: (id: number) => ["mzs", "project", id, "delivery-formats"] as const,
+  models: (params: ModelListParams) => ["mzs", "models", params] as const,
+  model: (id: number) => ["mzs", "model", id] as const,
+  modelCheck: (id: number, checkId: string) => ["mzs", "model", id, "check", checkId] as const,
+  deliveries: (params: DeliveryListParams) => ["mzs", "deliveries", params] as const,
+  delivery: (id: string) => ["mzs", "delivery", id] as const,
+  jobs: (params: JobListParams) => ["mzs", "jobs", params] as const,
   job: (id: string) => ["mzs", "job", id] as const,
   users: (params: SystemUserListParams) => ["mzs", "system", "users", params] as const,
   roles: (params: SystemRoleListParams) => ["mzs", "system", "roles", params] as const,
@@ -463,16 +481,237 @@ export const useSubmitPrelabel = () => {
   });
 };
 
-export const useModels = (
-  params: { q?: string; page?: number; page_size?: number } = {},
-  options: { enabled?: boolean } = {},
-) =>
+export const useModels = (params: ModelListParams = {}, options: { enabled?: boolean } = {}) =>
   useQuery({
     queryKey: mzsKeys.models(params),
-    queryFn: () => request<Paginated<ModelSummary>>("GET", "/models", { params: { ...params } }),
+    queryFn: () => request<Paginated<ModelEndpoint>>("GET", "/models", { params: { ...params } }),
     enabled: options.enabled ?? true,
     retry: false,
   });
+
+export const useModel = (id: number | undefined, options: { enabled?: boolean } = {}) =>
+  useQuery({
+    queryKey: mzsKeys.model(id ?? 0),
+    queryFn: () => request<ModelEndpoint>("GET", `/models/${id}`),
+    enabled: (options.enabled ?? true) && id !== undefined,
+    retry: false,
+  });
+
+export const useCreateModel = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: ModelWrite) =>
+      request<ModelEndpoint>("POST", "/models", { body: input, idempotencyKey: crypto.randomUUID() }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["mzs", "models"] }),
+  });
+};
+
+export const useUpdateModel = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, version, patch }: { id: number; version: number; patch: ModelWrite }) =>
+      request<ModelEndpoint>("PATCH", `/models/${id}`, { body: patch, ifMatch: version }),
+    onSuccess: (model) => {
+      queryClient.invalidateQueries({ queryKey: ["mzs", "models"] });
+      queryClient.invalidateQueries({ queryKey: mzsKeys.model(model.id) });
+    },
+  });
+};
+
+export const useDeleteModel = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, version }: { id: number; version: number }) =>
+      request<null>("DELETE", `/models/${id}`, { idempotencyKey: crypto.randomUUID(), ifMatch: version }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["mzs", "models"] }),
+  });
+};
+
+/** 连通测试：受理后拿到 check_id，再按 check_id 读取结果。 */
+export const useStartModelCheck = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: number) =>
+      request<ModelCheckAccepted>("POST", `/models/${id}/checks`, { idempotencyKey: crypto.randomUUID() }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["mzs", "models"] }),
+  });
+};
+
+export const useModelCheck = (
+  id: number | undefined,
+  checkId: string | undefined,
+  options: { enabled?: boolean } = {},
+) =>
+  useQuery({
+    queryKey: mzsKeys.modelCheck(id ?? 0, checkId ?? ""),
+    queryFn: () => request<ModelCheckReport>("GET", `/models/${id}/checks/${checkId}`),
+    enabled: (options.enabled ?? true) && id !== undefined && !!checkId,
+    retry: false,
+    // 只在测试未结束时轮询。
+    refetchInterval: (report?: ModelCheckReport) =>
+      report && ["queued", "running"].includes(report.status) ? 2000 : false,
+  });
+
+export const useCheckCompatibility = () =>
+  useMutation({
+    mutationFn: ({
+      id,
+      projectId,
+      labelConfig,
+      labelMap,
+    }: {
+      id: number;
+      projectId?: number;
+      labelConfig?: string;
+      labelMap?: Record<string, string>;
+    }) =>
+      request<Compatibility>("POST", `/models/${id}/compatibility`, {
+        body: {
+          ...(projectId === undefined ? {} : { project_id: projectId }),
+          ...(labelConfig === undefined ? {} : { label_config: labelConfig }),
+          ...(labelMap === undefined ? {} : { label_map: labelMap }),
+        },
+      }),
+  });
+
+/* ------------------------------------------------------------------ 项目绑定 */
+
+export const useProjectModelBinding = (id: number | undefined, options: { enabled?: boolean } = {}) =>
+  useQuery({
+    queryKey: mzsKeys.binding(id ?? 0),
+    queryFn: () => request<ModelBinding | null>("GET", `/projects/${id}/model-binding`),
+    enabled: (options.enabled ?? true) && id !== undefined,
+    retry: false,
+  });
+
+export const useUpdateModelBinding = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      id,
+      modelId,
+      labelMap,
+      expectedEndpointRevision,
+    }: {
+      id: number;
+      modelId: number | null;
+      labelMap?: Record<string, string>;
+      expectedEndpointRevision?: number;
+    }) =>
+      request<ModelBinding | null>("PUT", `/projects/${id}/model-binding`, {
+        body: {
+          model_id: modelId,
+          ...(labelMap === undefined ? {} : { label_map: labelMap }),
+          ...(expectedEndpointRevision === undefined ? {} : { expected_endpoint_revision: expectedEndpointRevision }),
+        },
+      }),
+    onSuccess: (_binding, variables) => {
+      queryClient.invalidateQueries({ queryKey: mzsKeys.binding(variables.id) });
+      queryClient.invalidateQueries({ queryKey: mzsKeys.project(variables.id) });
+      queryClient.invalidateQueries({ queryKey: ["mzs", "models"] });
+    },
+  });
+};
+
+/* ------------------------------------------------------------------ 数据集交付 */
+
+export const useDeliveryFormats = (projectId: number | undefined, options: { enabled?: boolean } = {}) =>
+  useQuery({
+    queryKey: mzsKeys.deliveryFormats(projectId ?? 0),
+    queryFn: () => request<DeliveryFormats>("GET", `/projects/${projectId}/delivery-formats`),
+    enabled: (options.enabled ?? true) && projectId !== undefined,
+    retry: false,
+  });
+
+export const useDeliveries = (params: DeliveryListParams = {}, options: { enabled?: boolean } = {}) =>
+  useQuery({
+    queryKey: mzsKeys.deliveries(params),
+    queryFn: () => request<Paginated<Delivery>>("GET", "/deliveries", { params: { ...params } }),
+    enabled: options.enabled ?? true,
+    retry: false,
+  });
+
+export const useDelivery = (id: string | undefined, options: { enabled?: boolean } = {}) =>
+  useQuery({
+    queryKey: mzsKeys.delivery(id ?? ""),
+    queryFn: () => request<Delivery>("GET", `/deliveries/${id}`),
+    enabled: (options.enabled ?? true) && !!id,
+    retry: false,
+  });
+
+export const useCreateDelivery = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: DeliveryCreate) =>
+      request<{ delivery: Delivery; job: Job }>("POST", "/deliveries", {
+        body: input,
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["mzs", "deliveries"] });
+      queryClient.invalidateQueries({ queryKey: ["mzs", "jobs"] });
+    },
+  });
+};
+
+export const useDeleteDelivery = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => request<null>("DELETE", `/deliveries/${id}`, { idempotencyKey: crypto.randomUUID() }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["mzs", "deliveries"] });
+      queryClient.invalidateQueries({ queryKey: ["mzs", "jobs"] });
+    },
+  });
+};
+
+/* ------------------------------------------------------------------ 任务中心 */
+
+export const useJobs = (params: JobListParams = {}, options: { enabled?: boolean } = {}) =>
+  useQuery({
+    queryKey: mzsKeys.jobs(params),
+    queryFn: () => request<Paginated<Job>>("GET", "/jobs", { params: { ...params } }),
+    enabled: options.enabled ?? true,
+    retry: false,
+    // 只在页面可见时轮询：有活动任务 3 秒，空闲退避到 10 秒（契约 §6.1）。
+    refetchInterval: (data?: Paginated<Job>) => {
+      if (typeof document !== "undefined" && document.hidden) return false;
+      const active = (data?.results ?? []).some((job) =>
+        ["queued", "running", "pausing", "paused", "canceling"].includes(job.state),
+      );
+      return active ? 3000 : 10000;
+    },
+  });
+
+export const useJobAction = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, action, version }: { id: string; action: Job["allowed_actions"][number]; version?: number }) =>
+      request<Job>("POST", `/jobs/${id}/actions`, {
+        body: { action },
+        ...(version === undefined ? {} : { ifMatch: version }),
+        ...(action === "retry" ? { idempotencyKey: crypto.randomUUID() } : {}),
+      }),
+    onSuccess: (job) => {
+      queryClient.invalidateQueries({ queryKey: ["mzs", "jobs"] });
+      queryClient.invalidateQueries({ queryKey: mzsKeys.job(job.id) });
+      if (job.result_ref?.type === "delivery") {
+        queryClient.invalidateQueries({ queryKey: ["mzs", "deliveries"] });
+      }
+    },
+  });
+};
+
+export const useDismissTerminalJobs = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      request<{ dismissed_count: number }>("POST", "/jobs/dismiss-terminal", {
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["mzs", "jobs"] }),
+  });
+};
 
 /** 维护任务进度：仅在页面可见且任务未终态时轮询。 */
 export const useJob = (id: string | undefined, options: { enabled?: boolean } = {}) =>

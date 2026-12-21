@@ -49,7 +49,7 @@ export class MzsApiError extends Error {
   }
 }
 
-export type QueryParams = Record<string, string | number | boolean | null | undefined>;
+export type QueryParams = Record<string, string | number | boolean | null | undefined | (string | number)[]>;
 
 export interface MzsRequestOptions {
   method?: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
@@ -80,6 +80,14 @@ export const buildUrl = (path: string, params?: QueryParams): string => {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined || value === null || value === "") continue;
+    // 数组参数按重复键展开（契约里 state 可多值）。
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item === undefined || item === null || item === "") continue;
+        search.append(key, String(item));
+      }
+      continue;
+    }
     search.set(key, String(value));
   }
   const query = search.toString();
@@ -154,4 +162,34 @@ export const mzsFetch = async <T>(path: string, options: MzsRequestOptions = {})
 
   const data = (await response.json()) as T;
   return { status: response.status, data, version };
+};
+
+/**
+ * 交付产物下载：每次请求重新鉴权，同源流式返回（包或清单）。
+ * 与 mzsFetch 分开：响应体是二进制，不能按 JSON 解析。
+ */
+export const mzsFetchBlob = async (
+  path: string,
+  options: { signal?: AbortSignal } = {},
+): Promise<{ blob: Blob; filename: string | null }> => {
+  let response: Response;
+  try {
+    response = await fetch(buildUrl(path), {
+      method: "GET",
+      headers: { Accept: "*/*" },
+      credentials: "same-origin",
+      signal: options.signal,
+    });
+  } catch (error) {
+    if ((error as Error)?.name === "AbortError") throw error;
+    throw new MzsApiError({ status: 0, code: "PERSISTENCE_UNAVAILABLE", message: "network unreachable" });
+  }
+
+  if (!response.ok) throw await parseError(response);
+
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition);
+  const filename = match ? decodeURIComponent(match[1]) : null;
+
+  return { blob: await response.blob(), filename };
 };

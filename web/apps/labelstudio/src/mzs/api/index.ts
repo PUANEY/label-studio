@@ -14,7 +14,7 @@
  * 覆盖优先级：URL `?mzs_api=` > localStorage `mzs.api.mode` > window.APP_SETTINGS.mzs_api > 构建默认值。
  */
 
-import { MzsApiError, mzsFetch, type MzsRequestOptions, type MzsResponse } from "./client";
+import { MzsApiError, mzsFetch, mzsFetchBlob, type MzsRequestOptions, type MzsResponse } from "./client";
 import { mockServer, type MockScenario } from "./mock/store";
 
 export type MzsApiMode = "auto" | "mock" | "real";
@@ -153,3 +153,20 @@ export const mzsRequest = async <T>(
 export const setMockScenario = (scenario: MockScenario) => mockServer.setScenario(scenario);
 export const getMockScenario = (): MockScenario => mockServer.getScenario();
 export const resetMock = () => mockServer.reset();
+
+/**
+ * 下载交付产物（包 / 清单）。
+ * 真实模式走同源流式接口（每次重新鉴权）；mock 模式返回内存字节。
+ */
+export const mzsDownload = async (path: string): Promise<{ blob: Blob; filename: string | null }> => {
+  const mode = await resolveMode();
+  if (mode === "mock") {
+    const file = await mockServer.downloadFile(path);
+    if (!file) {
+      throw new MzsApiError({ status: 404, code: "NOT_FOUND", message: "artifact is not available" });
+    }
+    const blob = new Blob([file.bytes as unknown as BlobPart], { type: "application/octet-stream" });
+    return { blob, filename: file.filename };
+  }
+  return mzsFetchBlob(path);
+};

@@ -190,6 +190,149 @@ export interface Job {
   allowed_actions: JobActionCode[];
   result_ref?: { type: "project" | "task" | "delivery"; id: number | string };
   error_code?: string;
+  /** 仅交付类任务下发（openapi.yaml Job.snapshot_status）。 */
+  snapshot_status?: SnapshotStatus;
+}
+
+/* ------------------------------------------------------------------ 模型仓库 */
+
+export type ModelAdapter = "native_v1" | "ls_ml";
+export type ModelHealth = "unknown" | "healthy" | "unhealthy" | "stale";
+export type ModelStatus = ModelHealth | "disabled";
+
+export interface ModelCapabilities {
+  modalities: string[];
+  control_types: string[];
+  modes: ("batch" | "interactive")[];
+}
+
+export interface ModelRuntime {
+  provider: string;
+  device: string;
+  arch: string;
+}
+
+export interface ModelEndpoint {
+  id: number;
+  name: string;
+  /** 仅 models.manage 可见（服务端不下发时按未授权处理）。 */
+  endpoint?: string;
+  adapter: ModelAdapter;
+  model_key: string;
+  model_version: string | null;
+  runtime: ModelRuntime | null;
+  capabilities: ModelCapabilities;
+  health: ModelHealth;
+  checked_at: string | null;
+  latency_ms: number | null;
+  bound_project_count: number;
+  enabled: boolean;
+  version: number;
+}
+
+export interface ModelWrite {
+  name?: string;
+  endpoint?: string;
+  adapter?: ModelAdapter;
+  model_key?: string;
+  /** 凭证引用只写不回显。 */
+  credential_ref?: string | null;
+  enabled?: boolean;
+}
+
+export interface ModelCheckAccepted {
+  check_id: string;
+}
+
+export interface ModelCheckReport extends ModelCheckAccepted {
+  status: "queued" | "running" | "succeeded" | "failed";
+  endpoint_revision: number;
+  message?: string;
+}
+
+export interface CompatibilityIssue {
+  code: string;
+  message: string;
+}
+
+export interface Compatibility {
+  compatible: boolean;
+  capabilities: ModelCapabilities;
+  issues: CompatibilityIssue[];
+  config_revision: string;
+  endpoint_revision: number;
+  model_version: string | null;
+  proposed_label_map: Record<string, string>;
+}
+
+export interface ModelListParams extends ListParams {
+  adapter?: ModelAdapter;
+  status?: ModelStatus;
+}
+
+/* ------------------------------------------------------------------ 数据集交付 */
+
+export type SnapshotStatus = "not_captured" | "available" | "expired";
+export type FileKind = "package" | "manifest";
+
+export interface DeliveryFormat {
+  key: string;
+  includes_media: boolean;
+  enabled: boolean;
+  reason?: string;
+}
+
+export interface DeliveryFormats {
+  formats: DeliveryFormat[];
+}
+
+export interface FileMetadata {
+  size_bytes: number;
+  checksum: { algorithm: "sha256"; value: string };
+  filename: string;
+  download_path: string;
+}
+
+export interface Delivery {
+  id: string;
+  number: string;
+  name: string;
+  project_id: number;
+  format: string;
+  task_count: number;
+  status: JobState;
+  snapshot_status: SnapshotStatus;
+  captured_at?: string;
+  package?: FileMetadata;
+  manifest?: FileMetadata;
+  job_id: string;
+  created_at: string;
+}
+
+export interface DeliveryAccepted {
+  delivery: Delivery;
+  job: Job;
+}
+
+export interface DeliveryCreate {
+  project_id: number;
+  name: string;
+  format: string;
+  scope: { type: "all" | "selected"; task_ids?: number[] };
+  /** 省略时用格式默认（ASR_MANIFEST 默认含音频）。 */
+  include_media?: boolean;
+}
+
+export interface DeliveryListParams extends ListParams {
+  project_id?: number;
+  format?: string;
+  status?: JobState;
+}
+
+export interface JobListParams extends ListParams {
+  kind?: JobKind;
+  state?: JobState[];
+  project_id?: number;
 }
 
 export interface ModelSummary {

@@ -1,11 +1,11 @@
 /**
- * 顶栏：窄屏导航开关、面包屑、页面上下文操作、任务中心入口（占位，F3 接管）、账号菜单。
+ * 顶栏：窄屏导航开关、面包屑、页面上下文操作、任务中心入口、账号菜单。
  */
 
 import { Button, Dropdown, Tooltip } from "@humansignal/ui";
 import { BellIcon, ListIcon } from "@phosphor-icons/react";
 import { Breadcrumbs } from "../../components/Breadcrumbs/Breadcrumbs";
-import { Menu } from "../components/Menu";
+import { TaskCenterPanel, useActiveJobCount } from "../components/TaskCenter/TaskCenterPanel";
 import { usePermissions } from "../api/hooks";
 import { useI18n } from "../i18n";
 import type { ComponentType } from "react";
@@ -29,6 +29,7 @@ interface TopBarProps {
 export const TopBar = ({ onOpenMobileNav }: TopBarProps) => {
   const { t } = useI18n();
   const { has } = usePermissions();
+  const { count: activeCount } = useActiveJobCount(has("jobs.view"));
   const { ContextComponent, contextProps } = useContextComponent();
 
   return (
@@ -60,15 +61,8 @@ export const TopBar = ({ onOpenMobileNav }: TopBarProps) => {
         )}
 
         {has("jobs.view") && (
-          <Dropdown.Trigger
-            alignment="bottom-right"
-            content={
-              <Menu>
-                <Menu.Item data-testid="mzs-task-center-empty">{t("shell.taskCenterEmpty")}</Menu.Item>
-              </Menu>
-            }
-          >
-            <div>
+          <Dropdown.Trigger alignment="bottom-right" content={<TaskCenterPanel />}>
+            <div className="relative">
               <Tooltip title={t("shell.taskCenter")}>
                 <Button
                   variant="neutral"
@@ -79,6 +73,14 @@ export const TopBar = ({ onOpenMobileNav }: TopBarProps) => {
                   data-testid="mzs-task-center-trigger"
                 />
               </Tooltip>
+              {activeCount > 0 && (
+                <span
+                  className="absolute -top-tightest -right-tightest min-w-[16px] h-4 px-1 rounded-full bg-[var(--mzs-brand)] text-[var(--mzs-brand-ink)] text-[10px] leading-4 text-center"
+                  data-testid="mzs-task-center-badge"
+                >
+                  {activeCount}
+                </span>
+              )}
             </div>
           </Dropdown.Trigger>
         )}

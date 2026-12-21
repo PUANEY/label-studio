@@ -267,9 +267,10 @@ describe("mzs mock projects", () => {
     await expectApiError(call("GET", "/projects/1"), 404, "NOT_FOUND");
   });
 
-  it("has no models in M1 and protects project deletion behind permission", async () => {
+  it("lists the model registry and protects project deletion behind permission", async () => {
+    // F3 接入模型仓库：列表不再为空。
     const models = await call<{ count: number }>("GET", "/models");
-    expect(models.data.count).toBe(0);
+    expect(models.data.count).toBe(4);
 
     expect((await call("DELETE", "/projects/45")).status).toBe(204);
     await expectApiError(call("GET", "/projects/45"), 404, "NOT_FOUND");
