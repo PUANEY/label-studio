@@ -21,11 +21,42 @@ def external_path(value):
     return path
 
 
+APP_SERVICES = 'app worker dispatcher worker-interactive worker-batch worker-delivery worker-maintenance migrate'.split()
+
+
+def check_release(model):
+    services = model['services']
+    image = services['app']['image']
+    epoch = services['app']['environment']['MZS_JOB_DEPLOYMENT_EPOCH']
+    require(re.fullmatch(r'[1-9][0-9]*', epoch), 'Expected a positive deployment epoch')
+    for name in APP_SERVICES:
+        env = services[name]['environment']
+        require(env.get('MZS_ACCESS_ENFORCED') == 'true', f'{name}: production requires MZS_ACCESS_ENFORCED=true')
+        require(not any(prefix + 'MZS_ACCESS_ENFORCED' in env for prefix in ('LABEL_STUDIO_', 'HEARTEX_')),
+                f'{name}: unexpected authorization override')
+        require(env.get('MZS_JOB_DEPLOYMENT_EPOCH') == epoch, f'{name}: inconsistent deployment epoch')
+    for name in [*APP_SERVICES, 'proxy']:
+        require(services[name]['image'] == image, f'{name}: inconsistent app image')
+    return image
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--files', action='store_true')
+    parser.add_argument('--rollback', action='store_true', help='Compare a pair of resolved JSON models')
     args = parser.parse_args()
-    model = json.load(sys.stdin)
+    if args.rollback:
+        current, model = json.load(sys.stdin)
+        old_image = check_release(model)
+        require(check_release(current).split('@')[-1] != old_image.split('@')[-1], 'Rollback requires a different app digest')
+        for name in [*APP_SERVICES, 'proxy']:
+            current['services'][name]['image'] = old_image
+        if 'x-label-studio' in current:
+            current['x-label-studio']['image'] = old_image
+        require(current == model, 'Rollback may only change the app image; keep project, epoch and settings unchanged')
+    else:
+        model = json.load(sys.stdin)
+        check_release(model)
     services = model['services']
     for name, service in services.items():
         require(re.fullmatch(r'[^@\s]+@sha256:[0-9a-f]{64}', service['image']), f'{name}: supply a pinned image digest')
@@ -54,7 +85,11 @@ def main():
             except OSError:
                 raise SystemExit(f'Cannot read secret: {name}') from None
             require(re.fullmatch(rb'[0-9a-f]{64,}', value), f'{name}: use at least 64 lowercase hex characters and LF line endings')
+        if args.rollback:
+            print(old_image)
+            return
         print('Compose configuration and required host paths passed preflight.')
+        print('TLS certificate/renewal and the external HTTPS proxy were not validated by this Compose configuration.')
     else:
         print('Compose configuration passed static checks.')
 

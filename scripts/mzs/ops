@@ -1,43 +1,165 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-if [[ $# != 2 ]]; then
-    echo 'Usage: scripts/mzs/ops {config|preflight|deploy|migrate|rollback} <compose-env-file>' >&2
-    exit 2
-fi
-action=$1
-env_file=$2
-if [[ ! -r "$env_file" ]]; then
-    echo "Cannot read Compose environment file: $env_file" >&2
-    exit 2
-fi
-compose=(docker compose --env-file "$env_file" -f "$root/deploy/mzs/compose.yml" --profile ops --profile mzs-jobs)
+usage() {
+    cat >&2 <<'EOF'
+Usage:
+  scripts/mzs/ops {config|preflight|drift} <compose-env-file>
+  scripts/mzs/ops {deploy|migrate} <compose-env-file> [--plan|--run]
+  scripts/mzs/ops upgrade <compose-env-file> <verified-database-backup> [--plan|--run]
+  scripts/mzs/ops rollback <current-compose-env-file> <previous-compose-env-file> [--plan|--run]
+  scripts/mzs/ops backup <compose-env-file> <new-output-directory> [--run]
+  scripts/mzs/ops restore <compose-env-file> <archive> <new-database-name> [--run]
+  scripts/mzs/ops inspect <compose-env-file> [--json]
 
+Mutating operations are plan-only unless --run is explicit. --run also requires
+MZS_CONFIRM_MUTATION=YES. deploy/upgrade/rollback require MZS_ROLE_MAPPING_VERIFIED=YES
+and MZS_ADMINS_VERIFIED=YES. rollback also requires MZS_ROLLBACK_AUTHZ_VERIFIED=YES.
+restore refuses an existing database; rollback never reverses schema migrations.
+EOF
+    exit 2
+}
+[[ $# -ge 2 ]] || usage
+action=$1 env_file=$2
+shift 2
+if [[ $action == inspect && ${1:-} == --json && ! -r $env_file ]]; then
+    echo '{"schema_version":1,"checks":[{"name":"compose_env","ok":false}],"ok":false}'
+    exit 1
+fi
+[[ -r "$env_file" ]] || { echo "Cannot read Compose environment file: $env_file" >&2; exit 2; }
+compose=(docker compose --env-file "$env_file" -f "$root/deploy/mzs/compose.yml" --profile ops --profile mzs-jobs)
+run=false
+if [[ ${!#} == --run ]]; then run=true; set -- "${@:1:$#-1}"; elif [[ ${!#} == --plan ]]; then set -- "${@:1:$#-1}"; fi
+require_run() {
+    [[ "$run" == true ]] || { echo 'Plan only. Pass --run to execute.'; return 1; }
+    [[ ${MZS_CONFIRM_MUTATION:-} == YES ]] || { echo 'Refusing mutation: set MZS_CONFIRM_MUTATION=YES after reviewing the plan.' >&2; return 2; }
+}
+check_config() { "${compose[@]}" config --format json | python3 "$root/scripts/mzs/check-config.py" --files; }
+require_release() {
+    require_run
+    [[ ${MZS_ROLE_MAPPING_VERIFIED:-} == YES && ${MZS_ADMINS_VERIFIED:-} == YES ]] || {
+        echo 'Refusing release: require MZS_ROLE_MAPPING_VERIFIED=YES and MZS_ADMINS_VERIFIED=YES after actual grants and admin checks. A dry-run is not a grant.' >&2
+        exit 2
+    }
+}
+check_drift() {
+    "${compose[@]}" run --rm -T --no-deps -e "MZS_FRESH_DB_VERIFIED=${MZS_FRESH_DB_VERIFIED:-NO}" migrate python3 /opt/mzs/check_drift.py "$@"
+}
+verify_archive() {
+    "${compose[@]}" exec -T db pg_restore --list < "$archive" >/dev/null
+}
 case "$action" in
+    drift)
+        [[ $# == 0 ]] || usage
+        check_config
+        check_drift
+        ;;
     config)
+        [[ $# == 0 ]] || usage
         "${compose[@]}" config --format json | python3 "$root/scripts/mzs/check-config.py"
         ;;
     preflight)
-        "${compose[@]}" config --format json | python3 "$root/scripts/mzs/check-config.py" --files
+        [[ $# == 0 ]] || usage
+        check_config
         ;;
-    deploy|migrate|rollback)
-        "$root/scripts/mzs/ops" preflight "$env_file"
-        case "$action" in
-            deploy)
-                printf '%s\n' 'Deploy plan: check offline image inventory, start db and redis and verify health, run the one-shot migration, then start app, native worker and proxy. Verify migration jobs and schema drift, then check an HTTPS route and a built frontend asset before opening traffic.'
-                ;;
-            migrate)
-                printf '%s\n' 'Migration plan: record the verified backup and compatibility window, appoint one operator, then use the ops profile migrate service. Check the migration record and app readiness before opening traffic.'
-                ;;
-            rollback)
-                printf '%s\n' 'Rollback plan: stop accepting new work and drain consumers. Verify the prior app digest and equivalent authorization, maintenance and purge protections before switching. Preserve the schema and files. If verification fails, isolate protected routes, downloads and consumers until recovery.'
-                ;;
-        esac
-        printf '%s\n' 'Plan only. No containers, data or traffic were changed.'
+    deploy)
+        [[ $# == 0 ]] || usage
+        check_config
+        echo 'Deploy: healthy PostgreSQL/Redis → one-shot migration → app/workers → proxy. Host secrets, storage and TLS must be pre-provisioned.'
+        if [[ "$run" == true ]]; then
+            require_release
+            "${compose[@]}" up -d --wait db redis
+            "${compose[@]}" run --rm --no-deps migrate
+            check_drift --release
+            "${compose[@]}" up -d --no-deps --wait app worker dispatcher worker-interactive worker-batch worker-delivery worker-maintenance proxy
+        else echo 'Plan only; no containers or data changed.'; fi
         ;;
-    *)
-        echo "Unknown action: $action" >&2
-        exit 2
+    migrate)
+        [[ $# == 0 ]] || usage
+        check_config
+        if [[ "$run" == true ]]; then
+            require_run
+            "${compose[@]}" run --rm migrate
+            check_drift
+        else
+            echo 'Plan: run the one-shot migration service against the isolated Compose database.'
+            echo 'Plan only; no containers or data changed.'
+        fi
         ;;
+    backup)
+        [[ $# == 1 ]] || usage
+        output=$1
+        [[ "$output" == /* && ! -e "$output" ]] || { echo 'Backup destination must be an absolute, non-existing path.' >&2; exit 2; }
+        echo "Plan: create mode-700 $output and write a custom-format PostgreSQL dump; never overwrite a backup."
+        if [[ "$run" == true ]]; then
+            require_run
+            mkdir -m 700 -- "$output"
+            trap 'rm -f -- "$output/database.dump.tmp"' EXIT
+            "${compose[@]}" exec -T db sh -ec 'PGPASSWORD="$(cat /run/secrets/db_app_password)" pg_dump -h 127.0.0.1 -U labelstudio -d labelstudio -Fc' > "$output/database.dump.tmp"
+            test -s "$output/database.dump.tmp"
+            mv -- "$output/database.dump.tmp" "$output/database.dump"
+            chmod 600 "$output/database.dump"
+            trap - EXIT
+            echo "Database backup written: $output/database.dump"
+            echo 'Storage snapshots are a separate host operation and must share a consistency point with this dump.'
+        else echo 'Plan only; no data changed.'; fi
+        ;;
+    restore)
+        [[ $# == 2 ]] || usage
+        archive=$1 target_db=$2
+        [[ -r "$archive" && "$target_db" =~ ^[a-zA-Z][a-zA-Z0-9_]{0,62}$ ]] || { echo 'Readable archive and simple new target database name required.' >&2; exit 2; }
+        echo "Plan: verify $archive then restore to new isolated DB $target_db; existing DBs are never overwritten."
+        if [[ "$run" == true ]]; then
+            require_run
+            verify_archive
+            # CREATE DATABASE is the atomic no-overwrite guard, including concurrent restores.
+            "${compose[@]}" exec -T db sh -ec 'PGPASSWORD="$(cat /run/secrets/db_bootstrap_password)" createdb -h 127.0.0.1 -U mzs_bootstrap --owner=labelstudio --template=template0 "$1"' sh "$target_db" || {
+                echo 'Refusing restore: existing database or creation failed.' >&2
+                exit 1
+            }
+            "${compose[@]}" exec -T db sh -ec 'PGPASSWORD="$(cat /run/secrets/db_app_password)" pg_restore -h 127.0.0.1 -U labelstudio --exit-on-error --single-transaction --no-owner -d "$1"' sh "$target_db" < "$archive"
+            echo "Restored to isolated database: $target_db"
+        else echo 'Plan only; no data changed.'; fi
+        ;;
+    upgrade)
+        [[ $# == 1 && -r $1 ]] || usage
+        archive=$1
+        check_config
+        echo 'Upgrade: verify backup, forward-migrate once, then recreate stateless services. Reviewed image digests must already be in the env file.'
+        if [[ "$run" == true ]]; then
+            require_release
+            verify_archive
+            "${compose[@]}" run --rm --no-deps migrate
+            check_drift --release
+            "${compose[@]}" up -d --no-deps --force-recreate app worker dispatcher worker-interactive worker-batch worker-delivery worker-maintenance proxy
+        else echo 'Plan only; no containers or data changed.'; fi
+        ;;
+    rollback)
+        [[ $# == 1 && -r $1 ]] || usage
+        previous_env=$1
+        previous_compose=(docker compose --env-file "$previous_env" -f "$root/deploy/mzs/compose.yml" --profile ops --profile mzs-jobs)
+        check_config
+        current=$("${compose[@]}" config --format json)
+        previous=$("${previous_compose[@]}" config --format json)
+        old_image=$(printf '[%s,%s]\n' "$current" "$previous" | python3 "$root/scripts/mzs/check-config.py" --files --rollback)
+        echo 'Rollback preserves schema and files. The previous image must have equivalent authorization, maintenance and purge protections; otherwise isolate all protected routes, downloads and workers.'
+        if [[ "$run" == true ]]; then
+            require_release
+            [[ ${MZS_ROLLBACK_AUTHZ_VERIFIED:-} == YES ]] || { echo 'Refusing rollback: set MZS_ROLLBACK_AUTHZ_VERIFIED=YES only after verifying equivalent protections.' >&2; exit 2; }
+            check_drift --release
+            "${compose[@]}" stop worker dispatcher worker-interactive worker-batch worker-delivery worker-maintenance
+            MZS_APP_IMAGE="$old_image" "${compose[@]}" up -d --no-deps --force-recreate app proxy
+        else echo 'Plan only; no containers or data changed.'; fi
+        ;;
+    inspect)
+        [[ $# == 0 || $# == 1 && $1 == --json ]] || usage
+        if [[ ${1:-} == --json ]]; then
+            python3 "$root/scripts/mzs/inspect_services.py" "${compose[@]}"
+        else
+            "${compose[@]}" ps
+            "${compose[@]}" exec -T db sh -ec 'PGPASSWORD="$(cat /run/secrets/db_app_password)" pg_isready -h 127.0.0.1 -U labelstudio -d labelstudio'
+            "${compose[@]}" exec -T redis sh -ec 'REDISCLI_AUTH="$(cat /run/secrets/redis_password)" redis-cli --raw ping | grep -qx PONG'
+        fi
+        ;;
+    *) usage ;;
 esac

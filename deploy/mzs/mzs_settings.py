@@ -4,6 +4,10 @@ from pathlib import Path
 
 from core.settings.label_studio import *  # noqa: F403
 from core.settings.label_studio import RQ_QUEUES as NATIVE_QUEUES
+from core.settings.label_studio import MZS_ACCESS_ENFORCED
+
+if MZS_ACCESS_ENFORCED is not True:
+    raise RuntimeError('Production requires MZS_ACCESS_ENFORCED=true')
 
 DEBUG = False
 SESSION_COOKIE_SECURE = True

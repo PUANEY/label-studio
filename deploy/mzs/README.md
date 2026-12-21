@@ -11,13 +11,26 @@
 
 独立推理接入时先使用 ONNX Runtime CPU，GPU 与国产化适配按客户提供的硬件清单实测。端到端验收沿用 W0 的可配置批量和保留期口径，见 [W0 契约](../../docs/maizhishu/contracts/README.md)。
 
-## 演练顺序
+## 生产发布门槛
 
-`ops deploy`、`ops migrate` 和 `ops rollback` 仅渲染配置、预检并打印操作计划。运维在隔离环境使用同一 Compose 文件分阶段执行，先起 `db redis` 等健康，然后使用 `--profile ops run --rm migrate` 运行单次锁定迁移，再启动 `app worker proxy`。旧库先验证备份恢复和兼容迁移窗口。Web 和 worker 入口不执行迁移。先完成原生迁移队列中的 DDL，再运行 `python3 /label-studio/label_studio/manage.py check_schema_drift`。`/health/` 只检查进程可达。首次空库在隔离入口使用 `label-studio init` 交互创建组织所有者，密码从终端提示输入。配置默认要求邀请链接。开放流量前验证登录、静态资产、原生导入导出、受保护上传和队列执行。替换 app 容器后同时重建或重载 Nginx，更新 upstream IP。
+以下 `ops` 指仓库根目录的 `scripts/mzs/ops`。`deploy/migrate/upgrade/rollback/backup/restore` 默认只展示计划，变更须 `--run` 并在调用进程设置 `MZS_CONFIRM_MUTATION=YES`。确认变量仅当次传入，不要写入常驻环境或示例。镜像、环境文件、项目名和宿主目录在操作期间保持不变，先核对 shell 覆盖值。禁用直接 `compose up` 发布。
 
-原生 worker 消费 `critical/high/default/low`。启用 `--profile mzs-jobs` 会运行 dispatcher 和四个独立的 MZS worker。Redis 有认证且仅接内部网络，使用 AOF 和独立数据卷。Redis 重启、落盘窗口或卷故障仍可能影响原生 RQ，现场应验证原生任务的恢复方式。目标环境待评估数据盘容量、多机共享、TLS 以及 Redis/原生队列可靠性。当前 app 与 worker 仅接内部网络，外部云存储、Webhook 和推理需要另配受控出站。回滚以已验证兼容、具备等价授权能力的应用镜像为前提，保留数据库 schema 与文件。无法满足该前提时，隔离受保护的读写、下载及后台消费者。## B3 Job 调度
+1. **始终强制授权**：`MZS_ACCESS_ENFORCED=true`。`config/preflight` 检查渲染后的 app、迁移、dispatcher 和全部 worker；容器入口与 Django 设置再次校验。不得通过旧镜像或开关退回只校验登录。TLS 由宿主代理终止，预检不验证证书、到期或热更新。
+2. **先隔离再授权**：关外部入口、直连、私有下载及消费者。初装或存量扩表用 `ops migrate <env> --run`，只走一次锁定迁移，不发布应用。对正确组织执行 `manage.py mzs_role_mapping --dry-run [--organization-id ID]`，严格保管含邮箱清单。它只报告建议，没有 apply，种子角色不等于成员授权。通过已批准的管理流程真正分派、复核有效角色及拒绝清单；无可用管理员、无首位管理员引导流程、未完成映射时保持隔离并升级处理，不自动提权。
+3. **核实后发布**：在隔离环境做双账号管理员登录、允许/拒绝和审计验证，保留证据。`deploy <env>`、`upgrade <env> <dump>`、`rollback <当前env> <旧镜像env>` 执行时另需 `MZS_ROLE_MAPPING_VERIFIED=YES`、`MZS_ADMINS_VERIFIED=YES`。脚本检查实际组织、每组织至少一名具备完整管理员权限的有效管理员，以及启用成员的有效授权。没有组织、启用却无权限的成员均阻断，后者含有意无角色者，须业务审查；不要为过检查随意授权。人工确认不替代数据库检查，数据库检查也不证明双账号实登。
+4. **迁移后复核**：`ops drift <env>` 在数据库运行且应用镜像可用时启动临时迁移容器，执行原生 `check_schema_drift` 并记录原始错误与退出码；脚本只读，不补状态。`migrate/deploy/upgrade` 迁移后自动执行，回滚切换前用当前构建执行。只分类[演练记录](../../docs/maizhishu/operations/o1-local-drill.md)列出的完整迁移名；按项目缺状态还须当次 `MZS_FRESH_DB_VERIFIED=YES` 且实际零项目。非新库、已有项目、异步未完、索引或回填不符均停止，先查明再复核，不要补假状态。迁移可能已提交，失败不等于自动回退。
 
-迁移成功后使用 `docker compose --env-file <环境文件> -f deploy/mzs/compose.yml --profile mzs-jobs up -d` 启用调度服务。Dispatcher 每秒检查 PostgreSQL，恢复未认领消息及过期租约，Redis 恢复后自动补投。`manage.py mzs_dispatch_jobs --once` 执行一次检查和派发。检查 dispatcher 的 Redis 重试日志和 PostgreSQL 的 `mzs_job`、`mzs_job_outbox` 记录。RQ 面板只反映消息传递。
+## 备份、升级与回滚
+
+停写并排空后台任务后，`ops backup <env> <不存在的绝对目录> --run` 只生成 PG `database.dump`。保持停写，另存 uploads、私有目录、外部对象版本、安全配置和哈希清单。`ops restore <env> <dump> <新库名> --run` 先读目录，再由 bootstrap 创建 `labelstudio` 所有的新库，以该非超管单事务恢复；重名拒绝，失败可能留下空库，不自动删。另恢复文件到新卷/新路径，核对清单、属主和 UID 1001 读写，验证 Outbox、媒体和下载。目录可读不证明数据完整。不得将生产凭据或真实下载路径接入演练。
+
+`upgrade` 只适用于**维护窗口**，不是滚动或金丝雀。人工隔离流量、停旧写入与消费者，确认任务兼容和同截点恢复后再执行。脚本验 dump 目录、正迁移、检查后强制重建无状态服务；不编排排空、切流或自动回退。检查失败保持隔离。`rollback` 另需 `MZS_ROLLBACK_AUTHZ_VERIFIED=YES`，必须已验证旧构建兼容扩展 schema、等价授权、维护门闩和两条清空路径均返回 `409 PURGE_CONFIRMATION_REQUIRED`。旧文件从当前环境生成，只改 `MZS_APP_IMAGE` 的固定摘要；项目、epoch、开关、数据服务等配置须完全一致。只停消费者并以当前配置切换 app/proxy，不逆迁移；验证后另行恢复兼容消费者。没有等价镜像时封闭所有受保护读写、媒体、直连和消费者。
+
+`ops inspect <env> --json` 校验所有常驻服务及副本运行状态和已配置探针，失败输出 JSON 非零。回滚停消费者时应报告不完整。另核对队列延迟、磁盘、备份、推理、TLS、权限冒烟后才能开放流量。
+
+## B3 Job 调度
+
+`ops deploy` 包含原生 worker（`critical/high/default/low`）、dispatcher 和四个 MZS worker。Redis 有认证、AOF 和独立卷，仍应验证原生 RQ 恢复。app 与 worker 仅接内部网络，外部云存储、Webhook 和推理需另配受控出站。Dispatcher 每秒检查 PostgreSQL，恢复未认领消息及过期租约，Redis 恢复后自动补投。`manage.py mzs_dispatch_jobs --once` 执行一次检查和派发。检查 dispatcher 的 Redis 重试日志和 PostgreSQL 的 `mzs_job`、`mzs_job_outbox` 记录。RQ 面板只反映消息传递。
 
 应用、dispatcher 和 worker 使用同一个 `MZS_JOB_DEPLOYMENT_EPOCH`，默认为 `1`。需要隔离旧执行代码时，停止旧 dispatcher 和 MZS worker，调高此值后再启动这些进程和应用。保留 PostgreSQL 中的 Job 与 Outbox，dispatcher 会用新 epoch 重派可恢复工作。回滚镜像时也保持 epoch 单调递增。
 
