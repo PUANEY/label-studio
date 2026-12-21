@@ -98,6 +98,47 @@ class AccessTests(TestCase):
         response = self.client.patch(path, {'theme': 'dark'}, format='json')
         self.assertEqual(response.json(), {'theme': 'dark', 'locale': 'zh-CN'})
 
+    def test_created_at_fields_role_member_and_member_role_delete_guard(self):
+        self.grant()
+        roles = self.get('system/roles').json()['results']
+        assert all('created_at' in role for role in roles)
+        response = self.client.post(
+            '/api/mzs/v1/system/roles', {'key': 'reviewer', 'name': 'Reviewer'}, format='json',
+            HTTP_IDEMPOTENCY_KEY='create-reviewer',
+        )
+        self.assertEqual(response.status_code, 201)
+        role = response.json()
+        self.assertTrue(role['created_at'])
+        other = get_user_model().objects.create_user('reviewer@example.test', 'pw')
+        member = OrganizationMember.objects.create(organization=self.org, user=other)
+        from mzs.access.models import MemberAccess, Role
+
+        access, _ = MemberAccess.objects.get_or_create(member=member)
+        access.roles.add(Role.objects.get(pk=role['id']))
+        member_data = self.get(f'system/users/{member.pk}').json()
+        self.assertTrue(member_data['created_at'])
+        deleted = self.client.delete(
+            f'/api/mzs/v1/system/roles/{role["id"]}', HTTP_IDEMPOTENCY_KEY='delete-reviewer',
+            HTTP_IF_MATCH=f'"{role["version"]}"',
+        )
+        self.assertEqual(deleted.status_code, 409)
+        self.assertEqual(deleted.json()['error']['code'], 'ROLE_HAS_MEMBERS')
+
+    def test_new_member_gets_native_password_reset_email(self):
+        from django.core import mail
+
+        self.grant()
+        response = self.client.post(
+            '/api/mzs/v1/system/users', {'email': 'invited@example.test'}, format='json',
+            HTTP_IDEMPOTENCY_KEY='invite-new',
+        )
+        self.assertEqual(response.status_code, 201)
+        invited = get_user_model().objects.get(email='invited@example.test')
+        self.assertFalse(invited.has_usable_password())
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn('invited@example.test', mail.outbox[0].to)
+        self.assertTrue(mail.outbox[0].body)
+
     def test_token_auth_checks_membership_and_roles(self):
         self.grant()
         self.org.jwt.legacy_api_tokens_enabled = True

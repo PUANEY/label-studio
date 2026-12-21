@@ -336,7 +336,31 @@ def test_ambiguous_labels_are_flagged_and_never_proposed(actor, routes):
     assert 'red' not in result['proposed_label_map']
     assert any(issue['code'] == 'AMBIGUOUS_LABEL' for issue in result['issues'])
 
-    # An explicit human mapping is accepted; an invalid one is not.
+
+def test_bilingual_aliases_map_in_both_directions_and_reject_ambiguous_unknown(settings):
+    from mzs.model_registry.compatibility import describe_config, evaluate, propose_label_map
+
+    settings.MZS_MODEL_LABEL_ALIASES = {'汽车': 'car', '行人': 'person'}
+    assert propose_label_map(['car', 'person'], ['汽车', '行人']) == ({'car': '汽车', 'person': '行人'}, [], [])
+    assert propose_label_map(['汽车', '行人'], ['car', 'person']) == ({'汽车': 'car', '行人': 'person'}, [], [])
+    settings.MZS_MODEL_LABEL_ALIASES = {'车辆': 'car', '汽车': 'car'}
+    assert propose_label_map(['car'], ['车辆', '汽车']) == ({}, ['car'], [])
+    assert propose_label_map(['unknown'], ['汽车']) == ({}, [], ['unknown'])
+    settings.MZS_MODEL_LABEL_ALIASES = {'车辆': 'car', '汽车': 'car'}
+    described = describe_config(IMAGE_CONFIG.replace('<Label value="red"/>', '<Label value="汽车"/><Label value="车辆"/>'))
+    checked = evaluate(
+        capabilities={'modalities': ['image'], 'control_types': ['RectangleLabels'], 'modes': ['batch']},
+        model_classes=['car', 'alien'],
+        described=described,
+    )
+    assert checked['compatible'] is False
+    assert {issue['code'] for issue in checked['issues']} >= {'AMBIGUOUS_LABEL', 'UNMAPPED_LABEL'}
+
+
+def test_explicit_mapping_is_accepted_and_invalid_mapping_is_rejected(actor, routes):
+    org, user, client = actor
+    model_id = create_model(client).json()['id']
+    project = make_project(org, user, label_config=IMAGE_CONFIG.replace('<Label value="red"/>', '<Label value="Red"/>'))
     assert bind(client, project, model_id, {'red': 'Red'}, 1).status_code == 200
     assert bind(client, project, model_id, {'red': 'missing'}, 1).status_code == 422
     assert bind(client, project, model_id, {'unknown-class': 'red'}, 1).status_code == 422
@@ -453,6 +477,20 @@ def test_bound_models_cannot_be_deleted_and_drift_requires_revalidation(actor, r
     )
     assert removed.status_code == 204
     assert not ModelEndpoint.objects.filter(pk=model_id).exists()
+
+
+def test_failed_periodic_check_marks_existing_binding_stale(actor, routes):
+    from django.core.management import call_command
+
+    org, user, client = actor
+    model_id = create_model(client).json()['id']
+    project = make_project(org, user)
+    assert bind(client, project, model_id, {'red': 'red'}, 1).status_code == 200
+    routes['routes'] = {'/health/ready': FakeResponse(503, b'{"status":"down"}')}
+    call_command('mzs_check_models', verbosity=0)
+    binding = client.get(f'{BASE}/projects/{project.pk}/model-binding').json()
+    assert binding['requires_revalidation'] is True
+    assert client.get(f'{BASE}/models/{model_id}').json()['health'] == 'unhealthy'
 
 
 def test_policy_requires_a_compatible_binding(actor, routes):

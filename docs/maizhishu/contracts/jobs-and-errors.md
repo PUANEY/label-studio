@@ -48,6 +48,7 @@ JSON 错误使用 `{ "error": { "code": "INVALID_PARAMETER", "message": "…", "
 | 409 | `SOURCE_CHANGED` | 核查素材源后新建交付 |
 | 409 | `LAST_ADMIN_REQUIRED` | 保留至少一个有效组织管理员 |
 | 409 | `SYSTEM_ROLE_PROTECTED` | 内置管理员角色不可删除或停用 |
+| 409 | `ROLE_HAS_MEMBERS` | 先移除角色下的成员，再删除角色 |
 | 409 | `SYSTEM_MENU_PROTECTED` | 内置菜单节点不可删除或停用，前端禁用对应操作 |
 | 409 | `MENU_NOT_EMPTY` | 先移动或移除子节点 |
 | 422 | `INCOMPATIBLE_CONFIG` | 修正 XML、能力和标签映射 |

@@ -82,16 +82,30 @@ class Users(AccessView):
             email = user_model.objects.normalize_email(data['email'])
             user = user_model.objects.filter(email__iexact=email).first()
             if user is None:
-                # Native Django account creation with a random initial password.
-                # Account onboarding is through the host's password reset flow.
-                from django.utils.crypto import get_random_string
-
-                user = user_model.objects.create_user(email, get_random_string(48), active_organization_id=self.org_id)
+                user = user_model.objects.create_user(email, None, active_organization_id=self.org_id)
             if OrganizationMember.objects.filter(organization_id=self.org_id, user=user).exists():
                 raise serializers.ValidationError({'email': 'This account already has a membership record.'})
             member = self.member.organization.add_user(user)
             if member is None:
                 raise PermissionDenied()
+            if user.has_usable_password() is False:
+                # Use Label Studio's configured Django password-reset mail flow; the account
+                # remains unusable until the recipient follows the native reset link.
+                from django.contrib.auth.forms import PasswordResetForm
+
+                class InvitePasswordResetForm(PasswordResetForm):
+                    # Invited accounts deliberately start without a usable password; the native
+                    # form skips those users, so include them while keeping the standard token flow.
+                    def get_users(self, email):
+                        user_model = get_user_model()
+                        field = user_model.get_email_field_name()
+                        return user_model._default_manager.filter(
+                            **{f'{field}__iexact': email, 'is_active': True}
+                        )
+
+                form = InvitePasswordResetForm({'email': email})
+                if form.is_valid():
+                    form.save(request=request, use_https=request.is_secure())
             after = self.save_access(member, data, roles)
             self.audit('member.create', member.pk, None, after)
             return Response(after, status=201)

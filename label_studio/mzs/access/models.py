@@ -16,6 +16,7 @@ class Role(models.Model):
     system = models.BooleanField(default=False)
     permission_codes = models.JSONField(default=list)
     version = models.PositiveBigIntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         app_label = 'mzs'

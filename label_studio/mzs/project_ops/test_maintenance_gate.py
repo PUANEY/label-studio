@@ -387,7 +387,10 @@ def test_overview_scope_and_start_validation(actor):
     assert overview['active_project_count'] == 0
     assert overview['task_count'] == 0
     assert overview['completion_rate'] is None
-    assert overview['storage'] == {'bytes': None, 'file_count': None, 'as_of': None, 'coverage': 'unavailable'}
+    assert overview['storage']['bytes'] == 0
+    assert overview['storage']['file_count'] == 0
+    assert overview['storage']['as_of'] is not None
+    assert overview['storage']['coverage'] == 'managed_only'
     assert overview['timezone'] == 'UTC'
     start = f'{BASE}/projects/{project.pk}/workbench/start'
     foreign_task = Task.objects.create(project=other, data={})
@@ -396,6 +399,21 @@ def test_overview_scope_and_start_validation(actor):
     assert client.post(start, {'unknown': 1}, format='json').status_code == 400
     assert client.post(start, {}, format='json').status_code == 200
     assert client.get(f'{BASE}/overview').json()['active_project_count'] == 1
+
+
+def test_recent_projects_sort_by_latest_activity_not_creation(actor):
+    from data_import.models import FileUpload
+    from django.utils import timezone
+    from tasks.models import Task
+
+    org, user, client = actor
+    first = Project.objects.create(title='Older project', organization=org, created_by=user)
+    second = Project.objects.create(title='Newer project', organization=org, created_by=user)
+    task = Task.objects.create(project=first, data={})
+    Task.objects.filter(pk=task.pk).update(created_at=timezone.now() - timedelta(days=2))
+    FileUpload.objects.create(project=first, user=user, file='upload-not-imported.json')
+    recent = client.get(f'{BASE}/overview').json()['recent_projects']
+    assert [item['id'] for item in recent[:2]] == [first.pk, second.pk]
 
 
 def test_clear_latch_command_releases_only_terminal_jobs(actor):

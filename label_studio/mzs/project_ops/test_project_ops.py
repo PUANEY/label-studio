@@ -255,7 +255,9 @@ def test_stats_and_start_are_scoped(actor):
     org, user, client, access = actor
     empty = client.get(f'{BASE}/overview').json()
     assert empty['completion_rate'] is None
-    assert empty['storage']['bytes'] is None
+    assert empty['storage']['bytes'] == 0
+    assert empty['storage']['file_count'] == 0
+    assert empty['storage']['coverage'] == 'managed_only'
     assert len(empty['trend']) == 14
     assert all(not bucket['task_count'] for bucket in empty['trend'])
     own = Project.objects.create(title='Own project', organization=org, created_by=user)
