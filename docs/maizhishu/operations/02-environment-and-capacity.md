@@ -20,7 +20,7 @@
 | 应用镜像、调度器 / worker 镜像、Nginx 镜像 | 固定 tag 或 digest，不使用 `latest` |
 | 推理服务镜像（CPU / CUDA / 信创各一） | 含依赖锁定 |
 | 模型权重 | 固定版本，附许可说明 |
-| 部署脚本与配置模板 | `deploy/mzs/`、`scripts/mzs/`（拟议） |
+| 部署脚本与配置模板 | `deploy/mzs/`（compose.yml、compose.env.example 等）与 `scripts/mzs/`（ops、check-config.py），已提供；bootstrap / scale / https 入口待补 |
 | 依赖与镜像校验清单 | SHA-256，安装前校验 |
 
 安装过程中不从公网下载任何代码、镜像或权重。
