@@ -239,7 +239,10 @@ def _async_reimport_background_streaming(reimport, project, organization_id, use
         all_created_task_ids = []
 
         # Recheck the actor immediately before removing existing tasks.
-        with transaction.atomic(), worker_project_write(user.pk, organization_id, project.pk, 'tasks.create', 'tasks.change'):
+        with (
+            transaction.atomic(),
+            worker_project_write(user.pk, organization_id, project.pk, 'tasks.create', 'tasks.change'),
+        ):
             project.remove_tasks_by_file_uploads(reimport.file_upload_ids)
 
         # Process tasks in batches
@@ -335,8 +338,8 @@ def _async_reimport_background_streaming(reimport, project, organization_id, use
             )
             logger.info('Tasks bulk_update finished (async streaming reimport)')
 
-            require_worker_access(user.pk, organization_id, project.pk, 'tasks.create', 'tasks.change')
-            TaskSerializerBulk.post_process_custom_callback(project.id, user)
+            with worker_project_write(user.pk, organization_id, project.pk, 'tasks.create', 'tasks.change'):
+                TaskSerializerBulk.post_process_custom_callback(project.id, user)
 
         # Update reimport with final statistics in the same terminal UPDATE.
         mark_import_job_finished(
@@ -517,8 +520,8 @@ def _async_import_background_streaming(project_import, user, actor_organization_
             )
             logger.info('Tasks bulk_update finished (async streaming import)')
 
-            require_worker_access(user.pk, actor_organization_id, project.pk, 'tasks.create')
-            TaskSerializerBulk.post_process_custom_callback(project.id, user)
+            with worker_project_write(user.pk, actor_organization_id, project.pk, 'tasks.create'):
+                TaskSerializerBulk.post_process_custom_callback(project.id, user)
 
         duration = time.time() - start
 

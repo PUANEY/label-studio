@@ -27,7 +27,7 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from io_storages.utils import DOCUMENT_SANDBOX_CSP, is_sandboxed_document_type
 from label_studio_sdk.label_interface import LabelInterface
-from mzs.access.legacy_storage import LegacyProjectAccessMixin, enforced, require_access
+from mzs.access.legacy_storage import LegacyProjectAccessMixin, enforced, require_access, worker_project_write
 from mzs.prelabel.hooks import tasks_created as prelabel_tasks_created
 from projects.import_health import mark_import_job_finished
 from projects.models import Project, ProjectImport, ProjectReimport
@@ -282,6 +282,32 @@ class ImportAPI(LegacyProjectAccessMixin, GetParentObjectMixin, generics.CreateA
             project = None
         return {'project': project, 'user': self.request.user}
 
+    @staticmethod
+    def _validate_sync_predictions(project, parsed_data):
+        # Skip prediction validation for the default project label configuration.
+        if not project.label_config_is_not_default:
+            return
+        validation_errors = []
+        li = LabelInterface(project.label_config)
+        for i, task in enumerate(parsed_data):
+            for j, prediction in enumerate(task.get('predictions', [])):
+                try:
+                    errors = li.validate_prediction(prediction, return_errors=True)
+                    for error in errors or []:
+                        validation_errors.append(f'Task {i}, prediction {j}: {error}')
+                except Exception as e:
+                    validation_errors.append(f'Task {i}, prediction {j}: Error validating prediction - {extract_message(e)}')
+
+        if validation_errors:
+            error_message = f'Prediction validation failed ({len(validation_errors)} errors):\n'
+            for error in validation_errors:
+                error_message += f'- {error}\n'
+            if flag_set('fflag_feat_utc_210_prediction_validation_15082025', user='auto'):
+                raise ValidationError({'predictions': [error_message]})
+            logger.error(
+                f'Prediction validation failed, not raising error - ({len(validation_errors)} errors):\n{error_message}'
+            )
+
     def post(self, *args, **kwargs):
         return super(ImportAPI, self).post(*args, **kwargs)
 
@@ -292,16 +318,24 @@ class ImportAPI(LegacyProjectAccessMixin, GetParentObjectMixin, generics.CreateA
         with transaction.atomic():
             task_instances = serializer.save(project_id=self.kwargs['pk'])
             prelabel_tasks_created(project, [task.id for task in task_instances], user=self.request.user)
+        return task_instances, serializer
+
+    def _notify_tasks_created(self, project, task_instances):
         emit_webhooks_for_instance(
             self.request.user.active_organization, project, WebhookAction.TASKS_CREATED, task_instances
         )
-        return task_instances, serializer
 
     def sync_import(self, request, project, preannotated_from_fields, commit_to_project, return_task_ids):
         start = time.time()
         tasks = None
         staging = stage_file_uploads() if enforced() else nullcontext()
-        with staging as staged_uploads:
+        write = (
+            worker_project_write(request.user.pk, project.organization_id, project.pk, 'tasks.create')
+            if commit_to_project
+            else nullcontext()
+        )
+        # Lock before uploading: an inserted FileUpload already holds a project foreign-key lock.
+        with write, staging as staged_uploads:
             parsed_data, file_upload_ids, could_be_tasks_list, found_formats, data_columns = load_tasks(
                 request, project, staged_uploads=staged_uploads
             )
@@ -313,39 +347,15 @@ class ImportAPI(LegacyProjectAccessMixin, GetParentObjectMixin, generics.CreateA
                 parsed_data = reformat_predictions(parsed_data, preannotated_from_fields, project, raise_errors)
 
             validate_import_batch(parsed_data, project, request.user.pk, project.organization_id, 'tasks.create')
+            if commit_to_project:
+                self._validate_sync_predictions(project, parsed_data)
+                tasks, serializer = self._save(parsed_data)
 
-        # Conditionally validate predictions: skip when label config is default during project creation
-        if project.label_config_is_not_default:
-            validation_errors = []
-            li = LabelInterface(project.label_config)
-
-            for i, task in enumerate(parsed_data):
-                if 'predictions' in task:
-                    for j, prediction in enumerate(task['predictions']):
-                        try:
-                            validation_errors_list = li.validate_prediction(prediction, return_errors=True)
-                            if validation_errors_list:
-                                for error in validation_errors_list:
-                                    validation_errors.append(f'Task {i}, prediction {j}: {error}')
-                        except Exception as e:
-                            error_msg = f'Task {i}, prediction {j}: Error validating prediction - {extract_message(e)}'
-                            validation_errors.append(error_msg)
-
-            if validation_errors:
-                error_message = f'Prediction validation failed ({len(validation_errors)} errors):\n'
-                for error in validation_errors:
-                    error_message += f'- {error}\n'
-
-                if flag_set('fflag_feat_utc_210_prediction_validation_15082025', user='auto'):
-                    raise ValidationError({'predictions': [error_message]})
-                else:
-                    logger.error(
-                        f'Prediction validation failed, not raising error - ({len(validation_errors)} errors):\n{error_message}'
-                    )
+        if not commit_to_project:
+            self._validate_sync_predictions(project, parsed_data)
 
         if commit_to_project:
-            # Immediately create project tasks and update project states and counters
-            tasks, serializer = self._save(parsed_data)
+            self._notify_tasks_created(project, tasks)
             task_count = len(tasks)
             annotation_count = len(serializer.db_annotations)
             prediction_count = len(serializer.db_predictions)
@@ -736,12 +746,15 @@ class ReImportAPI(ImportAPI):
             project, file_upload_ids, files_as_tasks_list=files_as_tasks_list
         )
 
-        with transaction.atomic():
+        with transaction.atomic(), worker_project_write(
+            self.request.user.pk, project.organization_id, project.pk, 'tasks.create', 'tasks.change'
+        ):
             validate_import_batch(
                 tasks, project, self.request.user.pk, project.organization_id, 'tasks.create', 'tasks.change'
             )
             project.remove_tasks_by_file_uploads(file_upload_ids)
             tasks, serializer = self._save(tasks)
+        self._notify_tasks_created(project, tasks)
         duration = time.time() - start
 
         task_count = len(tasks)

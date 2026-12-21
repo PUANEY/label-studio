@@ -875,16 +875,15 @@ class ImportStorage(Storage):
 
         # Create initial FSM states for all tasks created during storage sync
         report_progress()
-        bulk_state_task_ids = backfill_fsm_states_for_tasks(
-            self.id, tasks_created, link_class, project=self.project, on_progress=report_progress
-        )
-        if bulk_state_task_ids:
-            # Bulk-created states skip the per-task post-transition hooks, so run the bulk-import task
-            # post-processing once, as a serializer import does (e.g. LSE review limit recalculation).
-            # Pass only ids from add_tasks_bulk (which bypassed Task.save / post_save) so tasks saved
-            # individually via add_task (e.g. tasks carrying predictions) do not emit TASKS_CREATED twice.
-            load_func(settings.TASK_SERIALIZER_BULK).post_process_tasks(self.project.id, bulk_created_task_ids)
-            load_func(settings.TASK_SERIALIZER_BULK).post_process_storage_sync(self.project.id)
+        with self._sync_project_write():
+            bulk_state_task_ids = backfill_fsm_states_for_tasks(
+                self.id, tasks_created, link_class, project=self.project, on_progress=report_progress
+            )
+            if bulk_state_task_ids:
+                # Bulk states skip per-task post-transition hooks. Run the import hook once for
+                # bulk-created tasks so individually saved tasks don't emit TASKS_CREATED twice.
+                load_func(settings.TASK_SERIALIZER_BULK).post_process_tasks(self.project.id, bulk_created_task_ids)
+                load_func(settings.TASK_SERIALIZER_BULK).post_process_storage_sync(self.project.id)
 
         self.project.update_tasks_states(
             maximum_annotations_changed=False, overlap_cohort_percentage_changed=False, tasks_number_changed=True
