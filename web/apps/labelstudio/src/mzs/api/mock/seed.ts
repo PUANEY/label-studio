@@ -86,17 +86,108 @@ export const MOCK_PROJECTS: ProjectSummary[] = [
   },
 ];
 
-/** 其余 8 个项目不在最近列表里，只为让计数自洽。 */
-const HIDDEN_PROJECTS: Pick<ProjectSummary, "total" | "finished" | "status">[] = [
-  { total: 20, finished: 20, status: "completed" },
-  { total: 12, finished: 12, status: "completed" },
-  { total: 10, finished: 6, status: "in_progress" },
-  { total: 9, finished: 3, status: "in_progress" },
-  { total: 8, finished: 8, status: "completed" },
-  { total: 6, finished: 2, status: "in_progress" },
-  { total: 4, finished: 4, status: "completed" },
-  { total: 11, finished: 0, status: "pending" },
+/** 其余 8 个项目不在首页最近列表里，只为让计数与项目列表自洽。 */
+const HIDDEN_PROJECTS: (Pick<ProjectSummary, "total" | "finished" | "status"> & {
+  id: number;
+  title: string;
+  description: string;
+})[] = [
+  {
+    id: 39,
+    title: "中文大模型回复排序与评估（RLHF）",
+    description: "基于人类反馈强化学习的数据标注与评估",
+    total: 20,
+    finished: 20,
+    status: "completed",
+  },
+  {
+    id: 38,
+    title: "中文电商评论情感与意图分类",
+    description: "全量已标注完成的电商评论数据",
+    total: 12,
+    finished: 12,
+    status: "completed",
+  },
+  {
+    id: 37,
+    title: "中文新闻命名实体识别（NER）",
+    description: "面向科技、财经与民生新闻的实体标注",
+    total: 10,
+    finished: 6,
+    status: "in_progress",
+  },
+  {
+    id: 36,
+    title: "中文票据与街景 OCR 识别",
+    description: "结合真实中文街景招牌与票据样本",
+    total: 9,
+    finished: 3,
+    status: "in_progress",
+  },
+  {
+    id: 35,
+    title: "医疗影像病灶分割",
+    description: "多模态影像的分割标注样例",
+    total: 8,
+    finished: 8,
+    status: "completed",
+  },
+  {
+    id: 34,
+    title: "客服对话意图与槽位标注",
+    description: "面向多轮对话的意图与槽位",
+    total: 6,
+    finished: 2,
+    status: "in_progress",
+  },
+  { id: 33, title: "法律法规条款分类", description: "已完成的历史项目", total: 4, finished: 4, status: "completed" },
+  {
+    id: 32,
+    title: "导入功能自动化测试（历史）",
+    description: "用于验证导入弹框各种分支",
+    total: 11,
+    finished: 0,
+    status: "pending",
+  },
 ];
+
+/** 项目列表用的全量项目（最近 6 个 + 其余 8 个）。 */
+export const MOCK_ALL_PROJECTS: ProjectSummary[] = [
+  ...MOCK_PROJECTS,
+  ...HIDDEN_PROJECTS.map((project, index) => ({
+    id: project.id,
+    title: project.title,
+    description: project.description,
+    color: null,
+    creator: { id: 3, display_name: "王十九", email: "admin@mzs.local" },
+    created_at: `2026-11-${String(28 - index).padStart(2, "0")}T09:00:00+08:00`,
+    total: project.total,
+    finished: project.finished,
+    status: project.status,
+    version: 1,
+  })),
+];
+
+/** 项目详情的原生字段（前端 mock 扩展；真实模式来自原生项目接口）。 */
+export const MOCK_PROJECT_NATIVE: Record<number, { label_config: string; sampling: string }> = {
+  45: {
+    label_config:
+      '<View>\n  <Image name="image" value="$image"/>\n  <RectangleLabels name="label" toName="image">\n    <Label value="车辆" background="#1d6fe8"/>\n    <Label value="行人" background="#22a06b"/>\n  </RectangleLabels>\n</View>',
+    sampling: "Sequential sampling",
+  },
+};
+
+export const DEFAULT_LABEL_CONFIG =
+  '<View>\n  <Image name="image" value="$image"/>\n  <Choices name="choice" toName="image">\n    <Choice value="是"/>\n    <Choice value="否"/>\n  </Choices>\n</View>';
+
+export const defaultPolicy = () => ({
+  enabled: false,
+  trigger: "manual" as const,
+  display_threshold: 0.35,
+  auto_accept: false,
+  accept_threshold: 0.9,
+  version: 1,
+});
 
 const TREND_VALUES = [12, 3, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0];
 
@@ -110,7 +201,7 @@ export const buildTrend = (today = MOCK_TODAY): TrendPoint[] =>
   TREND_VALUES.map((task_count, index) => ({ date: shiftDate(today, index - (TREND_VALUES.length - 1)), task_count }));
 
 export const MOCK_OVERVIEW: Overview = (() => {
-  const all = [...MOCK_PROJECTS, ...HIDDEN_PROJECTS];
+  const all = MOCK_ALL_PROJECTS;
   const task_count = all.reduce((sum, p) => sum + p.total, 0);
   const finished_task_count = all.reduce((sum, p) => sum + p.finished, 0);
 

@@ -107,6 +107,9 @@ export interface ProjectNativeFields {
   label_config?: string;
   sampling?: string;
   started_at?: string | null;
+  show_instruction?: boolean;
+  expert_instruction?: string;
+  show_collab_predictions?: boolean;
 }
 
 export type PrelabelTrigger = "import_sync" | "manual" | "on_open";
@@ -141,7 +144,11 @@ export interface CreateProjectInput {
   description?: string;
   color?: string | null;
   label_config: string;
-  prelabel?: Partial<PrelabelPolicyWrite> & { model_id?: number; label_map?: Record<string, string>; expected_endpoint_revision?: number };
+  prelabel?: Partial<PrelabelPolicyWrite> & {
+    model_id?: number;
+    label_map?: Record<string, string>;
+    expected_endpoint_revision?: number;
+  };
 }
 
 export interface ProjectListParams extends ListParams {
@@ -157,7 +164,16 @@ export interface PurgePreview {
 }
 
 export type JobKind = "prelabel" | "delivery" | "maintenance";
-export type JobState = "queued" | "running" | "pausing" | "paused" | "canceling" | "canceled" | "succeeded" | "partial_failed" | "failed";
+export type JobState =
+  | "queued"
+  | "running"
+  | "pausing"
+  | "paused"
+  | "canceling"
+  | "canceled"
+  | "succeeded"
+  | "partial_failed"
+  | "failed";
 export type JobActionCode = "pause" | "resume" | "cancel" | "retry" | "dismiss";
 
 export interface Job {

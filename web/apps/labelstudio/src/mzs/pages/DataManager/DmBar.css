@@ -1,0 +1,45 @@
+/* 数据管理上方的定开工具条；高度通过 --mzs-dm-bar-height 参与 DM 根节点的高度计算。 */
+
+.mzs-dm-wrapper {
+  --mzs-dm-bar-height: 0px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.mzs-dm-wrapper_with-bar {
+  --mzs-dm-bar-height: 48px;
+}
+
+.mzs-dm-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-tight);
+  height: 48px;
+  padding: 0 var(--spacing-wide);
+  background: var(--mzs-topbar-bg);
+  border-bottom: 1px solid var(--mzs-divider);
+  flex-shrink: 0;
+}
+
+.mzs-dm-bar__chips {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-tightest);
+}
+
+.mzs-dm-bar__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-tight);
+  margin-left: var(--spacing-tight);
+}
+
+.mzs-dm-bar__stats {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--color-neutral-content-subtler);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

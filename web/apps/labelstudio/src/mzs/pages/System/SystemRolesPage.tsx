@@ -201,7 +201,9 @@ export const SystemRolesPage = () => {
         header: t("system.roles.column.createdAt"),
         size: 180,
         cell: ({ row }) => (
-          <span className="text-neutral-content-subtle">{formatDateTime(row.original.created_at)}</span>
+          <span className="text-neutral-content-subtle">
+            {row.original.created_at ? formatDateTime(row.original.created_at) : "—"}
+          </span>
         ),
       },
       {

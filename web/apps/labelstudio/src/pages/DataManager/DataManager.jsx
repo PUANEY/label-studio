@@ -13,6 +13,7 @@ import { ImportModal } from "../CreateProject/Import/ImportModal";
 import { ExportPage } from "../ExportPage/ExportPage";
 import { clearProjectHotkeysRuntime } from "@humansignal/app-common/pages/AccountSettings/hooks/useHotkeys";
 import { initializeDataManager } from "./initializeDataManager";
+import { MzsDmBar } from "../../mzs/pages/DataManager/MzsDmBar";
 import { useReloadDataManagerOnProjectChange } from "./useReloadDataManagerOnProjectChange";
 import { sanitizeHtml } from "../../../../../libs/editor/src/utils/sanitizeHtml";
 
@@ -36,6 +37,8 @@ export const DataManagerPage = ({ ...props }) => {
   const { project } = useProject();
   const setContextProps = useContextProps();
   const [crashed, _setCrashed] = useState(false);
+  const [dmInstance, setDmInstance] = useState(null);
+  const [dmMode, setDmMode] = useState("explorer");
   const [loading, setLoading] = useState(!window.DataManager || !window.LabelStudio);
   const dataManagerRef = useRef();
   /** Bumped in destroyDM so in-flight init after unmount cannot construct a detached DM. */
@@ -79,6 +82,8 @@ export const DataManagerPage = ({ ...props }) => {
 
     dataManagerRef.current = created;
     const dataManager = created;
+    setDmInstance(created);
+    dataManager.on("modeChanged", setDmMode);
 
     Object.assign(window, { dataManager });
 
@@ -188,6 +193,8 @@ export const DataManagerPage = ({ ...props }) => {
       dataManagerRef.current.destroy();
       dataManagerRef.current = null;
     }
+    setDmInstance(null);
+    setDmMode("explorer");
     // Allow re-init if the same root node is reused across projects.
     if (root.current?.dataset?.dmInitialized) {
       delete root.current.dataset.dmInitialized;
@@ -225,8 +232,11 @@ export const DataManagerPage = ({ ...props }) => {
           <Spinner size="large" fill />
         </div>
       )}
-      {/* Allow this to exist before the DataManager is initialized as the async app.fetchData call eventually calls startLabeling, and that requires the root element to exist */}
-      <div ref={root} className={cn("datamanager").toClassName()} />
+      <div className={`mzs-dm-wrapper${dmInstance && dmMode === "explorer" ? " mzs-dm-wrapper_with-bar" : ""}`}>
+        {dmInstance && <MzsDmBar dm={dmInstance} projectId={projectId} projectTitle={project?.title ?? ""} />}
+        {/* Allow this to exist before the DataManager is initialized as the async app.fetchData call eventually calls startLabeling, and that requires the root element to exist */}
+        <div ref={root} className={cn("datamanager").toClassName()} />
+      </div>
     </>
   );
 };

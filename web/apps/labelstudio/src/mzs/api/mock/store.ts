@@ -12,7 +12,17 @@
 import { isPermissionCode, isRouteKey } from "../../access/catalog";
 import type {
   AccessInfo,
+  CreateProjectInput,
+  Job,
   MenuNode,
+  ModelBinding,
+  ModelSummary,
+  PrelabelPolicy,
+  ProjectListParams,
+  ProjectNativeFields,
+  ProjectSummary,
+  PurgeKind,
+  PurgePreview,
   MenuNodeType,
   MzsErrorCode,
   Overview,
@@ -28,7 +38,18 @@ import type {
   UserPreferences,
 } from "../../types";
 import { MzsApiError, type MzsRequestOptions, type QueryParams } from "../client";
-import { MOCK_MENUS, MOCK_ORG_ID, MOCK_OVERVIEW, MOCK_ROLES, MOCK_TODAY, MOCK_USERS } from "./seed";
+import {
+  DEFAULT_LABEL_CONFIG,
+  defaultPolicy,
+  MOCK_ALL_PROJECTS,
+  MOCK_MENUS,
+  MOCK_ORG_ID,
+  MOCK_OVERVIEW,
+  MOCK_PROJECT_NATIVE,
+  MOCK_ROLES,
+  MOCK_TODAY,
+  MOCK_USERS,
+} from "./seed";
 
 export const MOCK_SCENARIOS = [
   "default",
@@ -38,6 +59,7 @@ export const MOCK_SCENARIOS = [
   "forbidden",
   "noaccess",
   "annotator",
+  "prelabel_enabled",
 ] as const;
 
 export type MockScenario = (typeof MOCK_SCENARIOS)[number];
@@ -45,15 +67,33 @@ export type MockScenario = (typeof MOCK_SCENARIOS)[number];
 const SCENARIO_STORAGE_KEY = "mzs.mock.scenario";
 const CURRENT_MEMBER_ID = 13;
 
+type MockProject = ProjectSummary & ProjectNativeFields;
+
+interface PurgeTicket {
+  projectId: number;
+  kind: PurgeKind;
+  version: number;
+  expiresAt: number;
+}
+
 interface MockState {
   users: SystemUser[];
   roles: SystemRole[];
   menus: MenuNode[];
+  projects: MockProject[];
+  policies: Record<number, PrelabelPolicy>;
+  bindings: Record<number, ModelBinding | null>;
+  jobs: Job[];
+  purgeTickets: Map<string, PurgeTicket>;
+  /** 已删除的项目 id：命中时仍返回 404，避免占位项目死灰复燃。 */
+  deletedProjects: Set<number>;
   preferences: UserPreferences;
   accessVersion: number;
   menuSeq: number;
   roleSeq: number;
   memberSeq: number;
+  projectSeq: number;
+  jobSeq: number;
 }
 
 interface StoredResponse {
@@ -122,15 +162,33 @@ class MockServer {
   }
 
   private initialState(): MockState {
+    const projects: MockProject[] = MOCK_ALL_PROJECTS.map((project) => ({
+      ...clone(project),
+      label_config: MOCK_PROJECT_NATIVE[project.id]?.label_config ?? DEFAULT_LABEL_CONFIG,
+      sampling: MOCK_PROJECT_NATIVE[project.id]?.sampling ?? "Sequential sampling",
+      started_at: project.status === "pending" ? null : project.created_at,
+    }));
+
+    const policies: Record<number, PrelabelPolicy> = {};
+    for (const project of projects) policies[project.id] = defaultPolicy();
+
     return {
       users: clone(MOCK_USERS),
       roles: clone(MOCK_ROLES),
       menus: clone(MOCK_MENUS),
+      projects,
+      policies,
+      bindings: {},
+      jobs: [],
+      purgeTickets: new Map(),
+      deletedProjects: new Set(),
       preferences: { theme: "light", locale: "zh-CN" },
       accessVersion: 1,
       menuSeq: 1000,
       roleSeq: 100,
       memberSeq: 100,
+      projectSeq: 46,
+      jobSeq: 1,
     };
   }
 
@@ -179,6 +237,11 @@ class MockServer {
       .flatMap((role) => role.permission_codes);
 
     return [...new Set(codes)];
+  }
+
+  /** M1 默认关闭；prelabel_enabled 场景模拟 B4 就绪后的项目。 */
+  private prelabelEnabled(policy: PrelabelPolicy) {
+    return policy.enabled || this.scenario === "prelabel_enabled";
   }
 
   private requirePermission(code: string) {
@@ -326,11 +389,402 @@ class MockServer {
       return { status: 200, data: this.overview(), version: null };
     }
 
+    // /projects 没有二级集合段：id 直接跟在 projects 后面。
+    if (first === "projects") return this.projects(method, segments.slice(1), body, params, options);
+    if (first === "models" && method === "GET") {
+      this.requirePermission("models.view");
+      // M1 未接入模型仓库：列表为空。
+      return { status: 200, data: paginate([] as ModelSummary[], params), version: null };
+    }
+    if (first === "jobs" && method === "GET" && second) return this.job(second);
+
     if (first === "system" && second === "users") return this.users(method, rest, body, params, options);
     if (first === "system" && second === "roles") return this.roles(method, rest, body, params, options);
     if (first === "system" && second === "menus") return this.menus(method, rest, body, params, options);
 
     fail(404, "NOT_FOUND", `no mock route for ${method} ${segments.join("/")}`);
+  }
+
+  /* ---------------------------------------------------------------- 项目 */
+
+  private project(id: string | undefined): MockProject {
+    const projectId = Number(id);
+    const existing = this.state.projects.find((item) => item.id === projectId);
+    if (existing) return existing;
+    if (this.state.deletedProjects.has(projectId)) fail(404, "NOT_FOUND", "project not found");
+
+    // 真实环境的项目 id 不一定在演示数据里：按需补一个占位项目，保证设置与预标注路径可走。
+    const placeholder: MockProject = {
+      id: projectId,
+      title: `项目 #${projectId}`,
+      description: "",
+      color: null,
+      creator: { id: 3, display_name: "王十九", email: "admin@mzs.local" },
+      created_at: now(),
+      total: 0,
+      finished: 0,
+      status: "pending",
+      version: 1,
+      label_config: DEFAULT_LABEL_CONFIG,
+      sampling: "Sequential sampling",
+      started_at: null,
+      show_instruction: false,
+      expert_instruction: "",
+      show_collab_predictions: false,
+    };
+    this.state.projects.push(placeholder);
+    this.state.policies[projectId] = defaultPolicy();
+    return placeholder;
+  }
+
+  private detail(project: MockProject) {
+    return {
+      project: clone(project),
+      model_binding: this.state.bindings[project.id] ?? null,
+      prelabel_policy: clone(this.state.policies[project.id] ?? defaultPolicy()),
+    };
+  }
+
+  private projects(
+    method: string,
+    rest: string[],
+    body: Record<string, unknown>,
+    params: QueryParams | undefined,
+    options: MzsRequestOptions,
+  ): MockResult {
+    const [id, sub, action] = rest;
+
+    if (!id) {
+      if (method === "GET") {
+        this.requirePermission("projects.view");
+        if (this.scenario === "empty")
+          return { status: 200, data: paginate([] as ProjectSummary[], params), version: null };
+        const query = params as ProjectListParams | undefined;
+        const filtered = this.state.projects.filter((project) => {
+          if (query?.status && project.status !== query.status) return false;
+          return matches([project.title, project.description], query?.q);
+        });
+        return { status: 200, data: paginate(filtered.map(clone), params), version: null };
+      }
+
+      if (method === "POST") {
+        this.requirePermission("projects.create");
+        const input = body as unknown as CreateProjectInput;
+        const fields: Record<string, string[]> = {};
+        const title = String(input.title ?? "").trim();
+        const labelConfig = String(input.label_config ?? "").trim();
+        if (!title) fields.title = ["项目名称必填"];
+        if (!labelConfig) fields.label_config = ["标注配置必填"];
+
+        const prelabel = input.prelabel;
+        if (prelabel?.enabled) {
+          // M1 未接真实模型：开启一律拒绝，不写伪绑定。
+          fail(409, "PRELABEL_UNAVAILABLE", "prelabeling cannot be enabled before the model registry is available");
+        }
+        if (prelabel && prelabel.model_id !== undefined) {
+          fields["prelabel.model_id"] = ["关闭预标注时不得携带绑定模型"];
+        }
+        if (Object.keys(fields).length) fail(400, "INVALID_PARAMETER", "invalid project", fields);
+
+        const projectId = this.state.projectSeq++;
+        const created: MockProject = {
+          id: projectId,
+          title,
+          description: String(input.description ?? ""),
+          color: input.color ?? null,
+          creator: { id: 3, display_name: "王十九", email: "admin@mzs.local" },
+          created_at: now(),
+          total: 0,
+          finished: 0,
+          status: "pending",
+          version: 1,
+          label_config: labelConfig,
+          sampling: "Sequential sampling",
+          started_at: null,
+        };
+        this.state.projects.unshift(created);
+        this.state.policies[projectId] = {
+          ...defaultPolicy(),
+          ...(prelabel
+            ? {
+                trigger: prelabel.trigger ?? "manual",
+                display_threshold: prelabel.display_threshold ?? 0.35,
+                auto_accept: false,
+                accept_threshold: prelabel.accept_threshold ?? 0.9,
+              }
+            : {}),
+        };
+        return { status: 201, data: this.detail(created), version: created.version };
+      }
+
+      fail(400, "INVALID_PARAMETER", `method ${method} not allowed`);
+    }
+
+    // --- 子资源
+    if (sub === "workbench" && action === "start" && method === "POST") {
+      this.requirePermission("tasks.view");
+      const project = this.project(id);
+      if (!project.started_at) project.started_at = now();
+      if (project.status === "pending") project.status = "in_progress";
+      return { status: 200, data: { project_id: project.id, started_at: project.started_at }, version: null };
+    }
+
+    if (sub === "purge-preview" && method === "POST") {
+      this.requirePermission("projects.purge");
+      const project = this.project(id);
+      const kind = body.kind as PurgeKind;
+      if (!["tasks", "annotations", "predictions"].includes(kind)) {
+        fail(400, "INVALID_PARAMETER", "invalid purge kind", { kind: ["必须是 tasks / annotations / predictions"] });
+      }
+
+      const counts: PurgePreview["counts"] =
+        kind === "tasks"
+          ? { tasks: project.total }
+          : kind === "annotations"
+            ? { annotations: project.finished }
+            : { predictions: 0 };
+
+      const token = `purge-${project.id}-${kind}-${project.version}-${this.state.jobSeq++}`;
+      this.state.purgeTickets.set(token, {
+        projectId: project.id,
+        kind,
+        version: project.version,
+        expiresAt: Date.now() + 5 * 60 * 1000,
+      });
+
+      const preview: PurgePreview = {
+        counts,
+        confirm_token: token,
+        expires_at: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+      };
+      return { status: 200, data: preview, version: null };
+    }
+
+    if (sub === "purges" && method === "POST") {
+      this.requirePermission("projects.purge");
+      const project = this.project(id);
+      const expected = parseIfMatch(options.ifMatch);
+      if (expected !== null && expected !== project.version) fail(409, "VERSION_CONFLICT", "stale version");
+
+      const token = String(body.confirm_token ?? "");
+      const ticket = this.state.purgeTickets.get(token);
+      if (!ticket || ticket.projectId !== project.id) {
+        fail(409, "PURGE_CONFIRMATION_INVALID", "confirmation token is invalid");
+      }
+      if (ticket.expiresAt < Date.now()) fail(409, "PURGE_CONFIRMATION_INVALID", "confirmation token expired");
+      if (ticket.version !== project.version) fail(409, "VERSION_CONFLICT", "project changed since preview");
+      if (String(body.project_name ?? "") !== project.title) {
+        fail(409, "PURGE_CONFIRMATION_INVALID", "project name does not match", { project_name: ["项目名称不一致"] });
+      }
+      this.state.purgeTickets.delete(token);
+
+      const job: Job = {
+        id: `00000000-0000-4000-8000-${String(this.state.jobSeq++).padStart(12, "0")}`,
+        number: `MT-${String(this.state.jobSeq).padStart(3, "0")}`,
+        kind: "maintenance",
+        project_id: project.id,
+        title: `${project.title} · ${ticket.kind}`,
+        state: "queued",
+        progress: {
+          total: ticket.kind === "tasks" ? project.total : ticket.kind === "annotations" ? project.finished : 0,
+          processed: 0,
+          succeeded: 0,
+          failed: 0,
+          skipped: 0,
+          phase: "purge",
+        },
+        created_at: now(),
+        updated_at: now(),
+        version: 1,
+        allowed_actions: [],
+      };
+      this.state.jobs.unshift(job);
+
+      // 受理即在 mock 中落账：清理只动数据，不动模板与存储配置。
+      if (ticket.kind === "tasks") {
+        project.total = 0;
+        project.finished = 0;
+        project.status = "pending";
+        project.started_at = null;
+      } else if (ticket.kind === "annotations") {
+        project.finished = 0;
+        if (project.total > 0) project.status = "in_progress";
+      }
+      project.version = nextVersion(project.version);
+
+      return { status: 202, data: clone(job), version: job.version };
+    }
+
+    if (sub === "prelabel-policy") {
+      const project = this.project(id);
+      if (method === "GET") {
+        this.requirePermission("projects.view");
+        const current = this.state.policies[project.id] ?? defaultPolicy();
+        return {
+          status: 200,
+          data: clone({ ...current, enabled: this.prelabelEnabled(current) }),
+          version: null,
+        };
+      }
+      if (method === "PUT") {
+        this.requirePermission("projects.change");
+        this.requirePermission("prelabel.manage");
+        const current = this.state.policies[project.id] ?? defaultPolicy();
+        const expected = parseIfMatch(options.ifMatch);
+        if (expected !== null && expected !== current.version) fail(409, "VERSION_CONFLICT", "stale version");
+
+        const next = {
+          enabled: Boolean(body.enabled),
+          trigger: (body.trigger ?? current.trigger) as PrelabelPolicy["trigger"],
+          display_threshold: Number(body.display_threshold ?? current.display_threshold),
+          auto_accept: Boolean(body.auto_accept),
+          accept_threshold: Number(body.accept_threshold ?? current.accept_threshold),
+        };
+        const fields: Record<string, string[]> = {};
+        if (!["import_sync", "manual", "on_open"].includes(next.trigger)) fields.trigger = ["触发时机不合法"];
+        if (!(next.display_threshold >= 0 && next.display_threshold <= 1)) fields.display_threshold = ["需在 0–1 之间"];
+        if (!(next.accept_threshold >= 0 && next.accept_threshold <= 1)) fields.accept_threshold = ["需在 0–1 之间"];
+        if (next.display_threshold > next.accept_threshold) fields.accept_threshold = ["接受阈值需不小于显示阈值"];
+        if (Object.keys(fields).length) fail(400, "INVALID_PARAMETER", "invalid policy", fields);
+        if (next.enabled)
+          fail(409, "PRELABEL_UNAVAILABLE", "prelabeling cannot be enabled before the model registry is available");
+        if (next.auto_accept) this.requirePermission("prelabel.auto_accept");
+
+        const policy: PrelabelPolicy = { ...next, version: nextVersion(current.version) };
+        this.state.policies[project.id] = policy;
+        return { status: 200, data: clone(policy), version: policy.version };
+      }
+    }
+
+    if (sub === "prelabels" && (action === "preview" || !action) && method === "POST") {
+      this.requirePermission("prelabel.run");
+      const project = this.project(id);
+      const policy = this.state.policies[project.id] ?? defaultPolicy();
+      const scope = String(body.scope ?? "unlabeled_without_prediction");
+      const scopes = ["unlabeled_without_prediction", "selected", "unlabeled", "all"];
+      const taskIds = Array.isArray(body.task_ids) ? (body.task_ids as unknown[]) : undefined;
+
+      if (!scopes.includes(scope)) fail(400, "INVALID_PARAMETER", "invalid scope", { scope: ["范围不合法"] });
+      if (scope === "selected" && (!taskIds || taskIds.length === 0)) {
+        fail(400, "INVALID_PARAMETER", "selected scope requires task_ids", { task_ids: ["必须提交明确的任务 ID"] });
+      }
+      if (scope !== "selected" && taskIds !== undefined) {
+        fail(400, "INVALID_PARAMETER", "task_ids only allowed for selected scope", {
+          task_ids: ["非选中范围不得携带任务 ID"],
+        });
+      }
+
+      const total = project.total;
+      const unlabeled = Math.max(0, total - project.finished);
+      const selected = taskIds?.length ?? 0;
+      const counts = {
+        total,
+        unlabeled,
+        unlabeled_without_prediction: unlabeled,
+        selected,
+        eligible: scope === "all" ? total : scope === "selected" ? selected : unlabeled,
+      };
+      const modelVersion = "yolo11n-demo";
+
+      if (action === "preview") {
+        return {
+          status: 200,
+          data: { ...counts, policy_version: policy.version, model_version: modelVersion },
+          version: null,
+        };
+      }
+
+      if (!this.prelabelEnabled(policy)) fail(409, "PRELABEL_DISABLED", "prelabeling is disabled for this project");
+      if (body.policy_version !== undefined && Number(body.policy_version) !== policy.version) {
+        fail(409, "POLICY_VERSION_CHANGED", "policy changed since preview");
+      }
+
+      const job: Job = {
+        id: `00000000-0000-4000-8000-${String(this.state.jobSeq++).padStart(12, "0")}`,
+        number: `PL-${String(this.state.jobSeq).padStart(3, "0")}`,
+        kind: "prelabel",
+        project_id: project.id,
+        title: `${project.title} · ${scope}`,
+        state: "queued",
+        progress: { total: counts.eligible, processed: 0, succeeded: 0, failed: 0, skipped: 0, phase: "predict" },
+        created_at: now(),
+        updated_at: now(),
+        version: 1,
+        allowed_actions: ["pause", "cancel"],
+      };
+      this.state.jobs.unshift(job);
+      return { status: 202, data: clone(job), version: job.version };
+    }
+
+    if (sub === "model-binding" && method === "GET") {
+      this.requirePermission("projects.view");
+      const project = this.project(id);
+      return { status: 200, data: this.state.bindings[project.id] ?? null, version: null };
+    }
+
+    // --- 单项目
+    const project = this.project(id);
+
+    if (method === "GET") {
+      this.requirePermission("projects.view");
+      return { status: 200, data: this.detail(project), version: project.version };
+    }
+
+    if (method === "PATCH") {
+      // 前端 mock 扩展：契约里常规/标注配置/标注界面仍走原生项目 PATCH。
+      this.requirePermission("projects.change");
+      const expected = parseIfMatch(options.ifMatch);
+      if (expected !== null && expected !== project.version) fail(409, "VERSION_CONFLICT", "stale version");
+
+      const fields: Record<string, string[]> = {};
+      if (body.title !== undefined && !String(body.title).trim()) fields.title = ["项目名称必填"];
+      if (body.label_config !== undefined && !String(body.label_config).trim()) fields.label_config = ["标注配置必填"];
+      if (Object.keys(fields).length) fail(400, "INVALID_PARAMETER", "invalid project", fields);
+
+      if (body.title !== undefined) project.title = String(body.title).trim();
+      if (body.description !== undefined) project.description = String(body.description);
+      if (body.color !== undefined) project.color = (body.color as string | null) ?? null;
+      if (body.label_config !== undefined) project.label_config = String(body.label_config);
+      if (body.sampling !== undefined) project.sampling = String(body.sampling);
+      if (body.show_instruction !== undefined) project.show_instruction = Boolean(body.show_instruction);
+      if (body.expert_instruction !== undefined) project.expert_instruction = String(body.expert_instruction);
+      if (body.show_collab_predictions !== undefined)
+        project.show_collab_predictions = Boolean(body.show_collab_predictions);
+      project.version = nextVersion(project.version);
+      return { status: 200, data: this.detail(project), version: project.version };
+    }
+
+    if (method === "DELETE") {
+      // 前端 mock 扩展：契约里删除项目仍走原生接口。
+      this.requirePermission("projects.delete");
+      this.state.deletedProjects.add(project.id);
+      this.state.projects = this.state.projects.filter((item) => item.id !== project.id);
+      delete this.state.policies[project.id];
+      delete this.state.bindings[project.id];
+      return { status: 204, data: null, version: null };
+    }
+
+    fail(400, "INVALID_PARAMETER", `method ${method} not allowed`);
+  }
+
+  private job(id: string): MockResult {
+    this.requirePermission("jobs.view");
+    const job = this.state.jobs.find((item) => item.id === id);
+    if (!job) fail(404, "NOT_FOUND", "job not found");
+
+    // mock 里按读取推进状态：queued → running → succeeded，便于界面看到进度。
+    if (job.state === "queued") {
+      job.state = "running";
+      job.progress.processed = Math.ceil(job.progress.total / 2);
+      job.progress.succeeded = job.progress.processed;
+    } else if (job.state === "running") {
+      job.state = "succeeded";
+      job.progress.processed = job.progress.total;
+      job.progress.succeeded = job.progress.total;
+    }
+    job.updated_at = now();
+
+    return { status: 200, data: clone(job), version: job.version };
   }
 
   /* ---------------------------------------------------------------- 用户 */
@@ -585,6 +1039,9 @@ class MockServer {
       const fields: Record<string, string[]> = {};
       const types: MenuNodeType[] = ["directory", "page", "button"];
 
+      // system 是只读字段：写入时携带即拒绝。
+      if ("system" in input) fields.system = ["内置标记为只读字段，不可提交"];
+
       if (!types.includes(input.type)) fields.type = ["类型必须是 directory / page / button"];
       if (!String(input.key ?? "").trim()) fields.key = ["标识必填"];
       if (!String(input.title_zh ?? "").trim()) fields.title_zh = ["中文名称必填"];
@@ -648,6 +1105,7 @@ class MockServer {
           order: Number(input.order ?? 0),
           enabled: input.enabled ?? true,
           version: 1,
+          system: false,
         };
         this.state.menus.push(created);
         this.bumpAccess();

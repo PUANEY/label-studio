@@ -232,7 +232,13 @@ export const ROUTE_KEYS = Object.keys(ROUTES);
 
 export const isRouteKey = (value: unknown): value is string => typeof value === "string" && value in ROUTES;
 
-const node = (input: Omit<MenuNode, "enabled" | "version">): MenuNode => ({ ...input, enabled: true, version: 1 });
+const node = (input: Omit<MenuNode, "enabled" | "version" | "system">): MenuNode => ({
+  ...input,
+  enabled: true,
+  version: 1,
+  // 内置菜单：不可删除、不可停用（三金拍板，契约补充字段）。
+  system: true,
+});
 
 /**
  * 默认菜单树：后端未接通时由 mock 下发，也用作「菜单管理」页的初始数据。

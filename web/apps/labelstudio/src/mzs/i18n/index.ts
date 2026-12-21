@@ -27,7 +27,10 @@ const writeCookie = (name: string, value: string) => {
   document.cookie = `${name}=${encodeURIComponent(value)}; path=/; max-age=31536000; SameSite=Lax`;
 };
 
-/** 首屏快照：cookie > localStorage > 浏览器语言 > zh-CN。 */
+/**
+ * 首屏快照：cookie > localStorage > zh-CN。
+ * 面向迈智数客户，首次访问默认中文；账户偏好加载完成后对齐。浏览器语言不参与首屏判断。
+ */
 export const readLocaleSnapshot = (): Locale => {
   try {
     const fromCookie = readCookie(COOKIE_KEY);
@@ -37,8 +40,7 @@ export const readLocaleSnapshot = (): Locale => {
   } catch {
     /* ignore */
   }
-  const language = typeof navigator === "undefined" ? "" : (navigator.language ?? "");
-  return language.toLowerCase().startsWith("zh") ? "zh-CN" : "en-US";
+  return "zh-CN";
 };
 
 let locale: Locale = typeof document === "undefined" ? "zh-CN" : readLocaleSnapshot();

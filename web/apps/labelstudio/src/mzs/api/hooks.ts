@@ -8,6 +8,16 @@ import { useMutation, useQuery, useQueryClient, type UseQueryOptions } from "@ta
 import { getResolvedMode, mzsRequest, resolveMode, subscribeMode } from "./index";
 import type {
   AccessInfo,
+  CreateProjectInput,
+  Job,
+  ModelSummary,
+  PrelabelPolicy,
+  PrelabelPolicyWrite,
+  ProjectDetail,
+  ProjectListParams,
+  ProjectSummary,
+  PurgeKind,
+  PurgePreview,
   Overview,
   Paginated,
   SystemMenuInput,
@@ -27,6 +37,11 @@ export const mzsKeys = {
   access: ["mzs", "access"] as const,
   preferences: ["mzs", "preferences"] as const,
   overview: ["mzs", "overview"] as const,
+  projects: (params: ProjectListParams) => ["mzs", "projects", params] as const,
+  project: (id: number) => ["mzs", "project", id] as const,
+  policy: (id: number) => ["mzs", "project", id, "prelabel-policy"] as const,
+  models: (params: { q?: string; page?: number; page_size?: number }) => ["mzs", "models", params] as const,
+  job: (id: string) => ["mzs", "job", id] as const,
   users: (params: SystemUserListParams) => ["mzs", "system", "users", params] as const,
   roles: (params: SystemRoleListParams) => ["mzs", "system", "roles", params] as const,
   menus: (params: SystemMenuListParams) => ["mzs", "system", "menus", params] as const,
@@ -267,3 +282,202 @@ export const useDeleteSystemMenu = () => {
     },
   });
 };
+
+/* ------------------------------------------------------------------ 项目 */
+
+const invalidateProject = (queryClient: ReturnType<typeof useQueryClient>, id?: number) => {
+  queryClient.invalidateQueries({ queryKey: ["mzs", "projects"] });
+  queryClient.invalidateQueries({ queryKey: mzsKeys.overview });
+  if (id !== undefined) queryClient.invalidateQueries({ queryKey: mzsKeys.project(id) });
+};
+
+export const useProjects = (params: ProjectListParams, options: { enabled?: boolean } = {}) =>
+  useQuery({
+    queryKey: mzsKeys.projects(params),
+    queryFn: () => request<Paginated<ProjectSummary>>("GET", "/projects", { params: { ...params } }),
+    enabled: options.enabled ?? true,
+    retry: false,
+  });
+
+export const useProject = (id: number | undefined, options: { enabled?: boolean } = {}) =>
+  useQuery({
+    queryKey: mzsKeys.project(id ?? 0),
+    queryFn: () => request<ProjectDetail>("GET", `/projects/${id}`),
+    enabled: (options.enabled ?? true) && id !== undefined,
+    retry: false,
+  });
+
+export const useCreateProject = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: CreateProjectInput) =>
+      request<ProjectDetail>("POST", "/projects", { body: input, idempotencyKey: crypto.randomUUID() }),
+    onSuccess: () => invalidateProject(queryClient),
+  });
+};
+
+/**
+ * 常规 / 标注配置 / 标注界面的保存。
+ * 契约里这些仍走原生项目 PATCH；mock 模式下没有原生后端，改走定开 mock 的同名扩展端点。
+ */
+export const useUpdateProject = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      id,
+      version,
+      patch,
+    }: {
+      id: number;
+      version: number;
+      patch: Partial<{
+        title: string;
+        description: string;
+        color: string | null;
+        label_config: string;
+        sampling: string;
+      }>;
+    }) => request<ProjectDetail>("PATCH", `/projects/${id}`, { body: patch, ifMatch: version }),
+    onSuccess: (data) => invalidateProject(queryClient, data.project.id),
+  });
+};
+
+export const useStartWorkbench = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, taskId }: { id: number; taskId?: number }) =>
+      request<{ project_id: number; started_at: string }>("POST", `/projects/${id}/workbench/start`, {
+        body: taskId === undefined ? {} : { task_id: taskId },
+      }),
+    onSuccess: (data) => invalidateProject(queryClient, data.project_id),
+  });
+};
+
+export const usePurgePreview = () =>
+  useMutation({
+    mutationFn: ({ id, kind }: { id: number; kind: PurgeKind }) =>
+      request<PurgePreview>("POST", `/projects/${id}/purge-preview`, { body: { kind } }),
+  });
+
+export const useSubmitPurge = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      id,
+      version,
+      confirmToken,
+      projectName,
+    }: {
+      id: number;
+      version: number;
+      confirmToken: string;
+      projectName: string;
+    }) =>
+      request<Job>("POST", `/projects/${id}/purges`, {
+        body: { confirm_token: confirmToken, project_name: projectName },
+        idempotencyKey: crypto.randomUUID(),
+        ifMatch: version,
+      }),
+    onSuccess: (job) => invalidateProject(queryClient, job.project_id ?? undefined),
+  });
+};
+
+export const usePrelabelPolicy = (id: number | undefined, options: { enabled?: boolean } = {}) =>
+  useQuery({
+    queryKey: mzsKeys.policy(id ?? 0),
+    queryFn: () => request<PrelabelPolicy>("GET", `/projects/${id}/prelabel-policy`),
+    enabled: (options.enabled ?? true) && id !== undefined,
+    retry: false,
+  });
+
+export const useUpdatePrelabelPolicy = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, version, policy }: { id: number; version: number; policy: PrelabelPolicyWrite }) =>
+      request<PrelabelPolicy>("PUT", `/projects/${id}/prelabel-policy`, { body: policy, ifMatch: version }),
+    onSuccess: (_policy, variables) => {
+      queryClient.invalidateQueries({ queryKey: mzsKeys.policy(variables.id) });
+      queryClient.invalidateQueries({ queryKey: mzsKeys.project(variables.id) });
+    },
+  });
+};
+
+export type PrelabelScope = "unlabeled_without_prediction" | "selected" | "unlabeled" | "all";
+
+export interface PrelabelPreviewResult {
+  total: number;
+  unlabeled: number;
+  unlabeled_without_prediction: number;
+  selected: number;
+  eligible: number;
+  policy_version: number;
+  model_version: string;
+}
+
+export const usePrelabelPreview = () =>
+  useMutation({
+    mutationFn: ({
+      id,
+      scope,
+      taskIds,
+      overwrite,
+    }: {
+      id: number;
+      scope: PrelabelScope;
+      taskIds?: number[];
+      overwrite: boolean;
+    }) =>
+      request<PrelabelPreviewResult>("POST", `/projects/${id}/prelabels/preview`, {
+        body: taskIds === undefined ? { scope, overwrite } : { scope, task_ids: taskIds, overwrite },
+      }),
+  });
+
+export const useSubmitPrelabel = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      id,
+      scope,
+      taskIds,
+      overwrite,
+      policyVersion,
+    }: {
+      id: number;
+      scope: PrelabelScope;
+      taskIds?: number[];
+      overwrite: boolean;
+      policyVersion: number;
+    }) =>
+      request<Job>("POST", `/projects/${id}/prelabels`, {
+        body:
+          taskIds === undefined
+            ? { scope, overwrite, policy_version: policyVersion }
+            : { scope, task_ids: taskIds, overwrite, policy_version: policyVersion },
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    onSuccess: (job) => invalidateProject(queryClient, job.project_id ?? undefined),
+  });
+};
+
+export const useModels = (
+  params: { q?: string; page?: number; page_size?: number } = {},
+  options: { enabled?: boolean } = {},
+) =>
+  useQuery({
+    queryKey: mzsKeys.models(params),
+    queryFn: () => request<Paginated<ModelSummary>>("GET", "/models", { params: { ...params } }),
+    enabled: options.enabled ?? true,
+    retry: false,
+  });
+
+/** 维护任务进度：仅在页面可见且任务未终态时轮询。 */
+export const useJob = (id: string | undefined, options: { enabled?: boolean } = {}) =>
+  useQuery({
+    queryKey: mzsKeys.job(id ?? ""),
+    queryFn: () => request<Job>("GET", `/jobs/${id}`),
+    enabled: (options.enabled ?? true) && !!id,
+    retry: false,
+    // react-query v4：回调第一个参数是当前数据。
+    refetchInterval: (job?: Job) =>
+      job && ["queued", "running", "pausing", "canceling"].includes(job.state) ? 3000 : false,
+  });

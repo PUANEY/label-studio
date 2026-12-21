@@ -163,7 +163,8 @@ export const SystemUsersPage = () => {
         cell: ({ row }) => (
           <div className="flex flex-col">
             <span className="font-medium truncate">{row.original.display_name || row.original.email}</span>
-            {currentUser?.id === row.original.user_id && (
+            {(currentUser?.email === row.original.email ||
+              (row.original.user_id !== undefined && currentUser?.id === row.original.user_id)) && (
               <span className="text-xs text-neutral-content-subtler">{t("system.users.self")}</span>
             )}
           </div>
@@ -210,7 +211,9 @@ export const SystemUsersPage = () => {
         header: t("system.users.column.createdAt"),
         size: 180,
         cell: ({ row }) => (
-          <span className="text-neutral-content-subtle">{formatDateTime(row.original.created_at)}</span>
+          <span className="text-neutral-content-subtle">
+            {row.original.created_at ? formatDateTime(row.original.created_at) : "—"}
+          </span>
         ),
       },
       {

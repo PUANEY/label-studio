@@ -74,11 +74,13 @@ const buildRows = (nodes: MenuNode[], collapsed: ReadonlySet<number>): MenuRow[]
 interface MenuFormState extends SystemMenuInput {
   id: number | null;
   version: number;
+  system: boolean;
 }
 
 const emptyForm = (parentId: number | null): MenuFormState => ({
   id: null,
   version: 1,
+  system: false,
   type: "page",
   key: "",
   parent_id: parentId,
@@ -139,6 +141,7 @@ export const SystemMenusPage = () => {
     setForm({
       id: node.id,
       version: node.version ?? 1,
+      system: node.system === true,
       type: node.type,
       key: node.key,
       parent_id: node.parent_id,
@@ -289,8 +292,8 @@ export const SystemMenusPage = () => {
             </RowAction>
             <RowAction
               danger
-              // 有子项的节点服务端会以 MENU_NOT_EMPTY 拒绝，这里先行禁用。
-              disabled={row.original.hasChildren}
+              // 内置节点受保护（409 SYSTEM_MENU_PROTECTED）；有子项的节点服务端会以 MENU_NOT_EMPTY 拒绝。
+              disabled={row.original.system === true || row.original.hasChildren}
               onClick={() => setDeleting(row.original)}
               testId={`mzs-menu-delete-${row.original.key}`}
             >
@@ -505,9 +508,11 @@ export const SystemMenusPage = () => {
 
             <Toggle
               checked={form.enabled !== false}
+              disabled={form.system}
               onChange={(event) => setForm({ ...form, enabled: event.target.checked })}
               label={t("system.menus.field.enabled")}
             />
+            {form.system && <span className="text-xs text-neutral-content-subtler">{t("system.menus.builtin")}</span>}
 
             {formError && (
               <p className="text-sm text-negative-content" role="alert" data-testid="mzs-menu-form-error">

@@ -1,0 +1,183 @@
+/**
+ * 数据管理上方的定开工具条（对照截图 14）：状态快捷筛选、开始标注、智能标注入口与任务统计。
+ *
+ * 只在应用层追加，不改 DM/编辑器装载链路：
+ * - 快捷筛选通过当前视图的过滤器 API 表达「未标注 / 已标注」（completed_at 不存在 / 存在），
+ *   口径与后端 is_labeled 一致（completed_at 在任务完成全部必需标注时写入）。
+ * - 开始标注复用 DM 既有的 startLabelStream；智能标注打开预标注触发弹窗。
+ */
+
+import { useEffect, useRef, useState } from "react";
+import { observer } from "mobx-react";
+import { Button, useToast, ToastType } from "@humansignal/ui";
+import { PlayIcon, SparkleIcon } from "@phosphor-icons/react";
+import { useI18n } from "../../i18n";
+import { PrelabelTriggerModal } from "./PrelabelTriggerModal";
+import "./DmBar.css";
+
+/**
+ * 快捷筛选使用的列：任务完成时间（写入即已标注，口径与后端 is_labeled 一致）。
+ * DM 前端的「为空」操作符是 empty + 布尔值：true = 未标注，false = 已标注。
+ */
+const QUICK_FILTER_ID = "filter:tasks:completed_at";
+
+type QuickFilter = "all" | "unlabeled" | "labeled";
+
+interface DmView {
+  id: string | number;
+  filters: Array<{
+    filter?: { id?: string };
+    setFilter: (type: unknown, save?: boolean) => void;
+    setOperator: (operator: string) => void;
+    setValue: (value: unknown) => void;
+    delete: () => void;
+  }>;
+  availableFilters: Array<{ id: string }>;
+  createFilter: () => void;
+  save: (options?: { reload?: boolean; interaction?: string }) => unknown;
+  isLockedByManager?: boolean;
+  selected?: { snapshot?: { all?: boolean; included?: number[] } };
+}
+
+interface DmStore {
+  mode?: string;
+  currentView?: DmView;
+  taskStore?: { total?: number };
+  startLabelStream?: (options?: { pushState?: boolean }) => void;
+}
+
+export interface DmInstance {
+  store?: DmStore;
+}
+
+interface MzsDmBarProps {
+  dm: DmInstance;
+  projectId: number;
+  projectTitle: string;
+}
+
+export const MzsDmBar = observer(({ dm, projectId, projectTitle }: MzsDmBarProps) => {
+  const { t } = useI18n();
+  const toast = useToast();
+  const [quick, setQuick] = useState<QuickFilter>("all");
+  const [prelabelOpen, setPrelabelOpen] = useState(false);
+  /** 进行中的筛选操作：只用于忽略连点，不阻塞界面。 */
+  const inFlight = useRef(false);
+
+  const store = dm.store;
+  const view = store?.currentView;
+  const mode = store?.mode ?? "explorer";
+  const total = store?.taskStore?.total ?? 0;
+
+  // 视图切换（标签页）后回到「全部」。
+  useEffect(() => {
+    setQuick("all");
+  }, [view?.id]);
+
+  /**
+   * 快捷筛选通过当前视图的过滤器表达（completed_at 为空 = 未标注），并走 DM 自己的保存路径：
+   * 按列 id 查找已有行（不依赖引用），缺失时新建；改完操作符与取值后保存视图，由 saveView 重载数据。
+   */
+  const applyQuickFilter = (next: QuickFilter) => {
+    const currentView = dm.store?.currentView;
+    if (!currentView || inFlight.current) return;
+
+    inFlight.current = true;
+    setQuick(next);
+
+    try {
+      const matching = currentView.filters.filter((item) => item.filter?.id === QUICK_FILTER_ID);
+      // 只保留一行，避免历史残留叠加成 AND。
+      matching.slice(1).forEach((item) => item.delete());
+      let filter = matching[0];
+
+      if (next === "all") {
+        filter?.delete();
+        return;
+      }
+
+      if (!filter) {
+        const filterType = currentView.availableFilters.find((type) => type.id === QUICK_FILTER_ID);
+        if (!filterType) {
+          toast?.show({ message: t("dm.filterFailed"), type: ToastType.error });
+          return;
+        }
+        currentView.createFilter();
+        filter = currentView.filters[currentView.filters.length - 1];
+        filter.setFilter(filterType, false);
+      }
+
+      filter.setOperator("empty");
+      filter.setValue(next === "unlabeled");
+      currentView.save({ interaction: "filter" });
+    } catch {
+      toast?.show({
+        message: currentView.isLockedByManager ? t("dm.filterLocked") : t("dm.filterFailed"),
+        type: ToastType.error,
+      });
+    } finally {
+      window.setTimeout(() => {
+        inFlight.current = false;
+      }, 1200);
+    }
+  };
+
+  if (mode !== "explorer") return null;
+
+  const selectedIds = view?.selected?.snapshot?.all ? undefined : view?.selected?.snapshot?.included;
+
+  return (
+    <>
+      <div className="mzs-dm-bar" role="toolbar" aria-label={t("dm.bar")} data-testid="mzs-dm-bar">
+        <div className="mzs-dm-bar__chips" role="group" aria-label={t("home.table.status")}>
+          {(["all", "unlabeled", "labeled"] as const).map((key) => (
+            <Button
+              key={key}
+              size="small"
+              look={quick === key ? "filled" : "outlined"}
+              variant={quick === key ? "primary" : "neutral"}
+              onClick={() => applyQuickFilter(key)}
+              aria-pressed={quick === key}
+              data-testid={`mzs-dm-filter-${key}`}
+            >
+              {t(`dm.filter.${key}`)}
+            </Button>
+          ))}
+        </div>
+
+        <div className="mzs-dm-bar__actions">
+          <Button
+            size="small"
+            onClick={() => store?.startLabelStream?.()}
+            leading={<PlayIcon />}
+            data-testid="mzs-dm-start"
+          >
+            {t("dm.startLabeling")}
+          </Button>
+          <Button
+            size="small"
+            look="outlined"
+            variant="neutral"
+            onClick={() => setPrelabelOpen(true)}
+            leading={<SparkleIcon />}
+            data-testid="mzs-dm-prelabel"
+          >
+            {t("dm.prelabel")}
+          </Button>
+        </div>
+
+        <span className="mzs-dm-bar__stats" data-testid="mzs-dm-stats">
+          {t("dm.stats", { total, annotations: 0, predictions: 0 })}
+        </span>
+      </div>
+
+      <PrelabelTriggerModal
+        projectId={projectId}
+        projectTitle={projectTitle}
+        open={prelabelOpen}
+        onOpenChange={setPrelabelOpen}
+        selectedTaskIds={selectedIds}
+      />
+    </>
+  );
+});
