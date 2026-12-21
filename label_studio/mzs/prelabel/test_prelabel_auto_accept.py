@@ -15,6 +15,7 @@ from mzs.jobs.models import Job
 from mzs.jobs.worker import execute
 from mzs.prelabel import handler
 from mzs.prelabel.models import PrelabelOutput
+
 # Shared fixtures and helpers of the B4 prelabel suite (pytest discovers the imported fixtures).
 from mzs.prelabel.test_prelabel import (  # noqa: F401
     BASE,
@@ -54,7 +55,11 @@ def annotator(org, email='annotator@example.test'):
 
 def retry(client, job, key):
     response = client.post(
-        f'{BASE}/jobs/{job.pk}/actions', {'action': 'retry'}, format='json', HTTP_IF_MATCH=f'"{job.version}"', HTTP_IDEMPOTENCY_KEY=key
+        f'{BASE}/jobs/{job.pk}/actions',
+        {'action': 'retry'},
+        format='json',
+        HTTP_IF_MATCH=f'"{job.version}"',
+        HTTP_IDEMPOTENCY_KEY=key,
     )
     assert response.status_code == 202, response.content
 
@@ -156,7 +161,9 @@ def test_auto_accept_requires_the_actor_to_hold_the_explicit_capability(actor, i
     other_user = get_user_model().objects.create_user(email='other@example.test', active_organization=other)
     other_member = OrganizationMember.objects.create(organization=other, user=other_user)
     seed_organization(other.pk)
-    MemberAccess.objects.get_or_create(member=other_member)[0].roles.add(Role.objects.get(organization=other, key='admin'))
+    MemberAccess.objects.get_or_create(member=other_member)[0].roles.add(
+        Role.objects.get(organization=other, key='admin')
+    )
     other_project = accepting(other, other_user, title='Other detection')
     other_task = image_task(other_project, other_user)
     other_client = APIClient()
@@ -164,7 +171,9 @@ def test_auto_accept_requires_the_actor_to_hold_the_explicit_capability(actor, i
     other_job = run(Job.objects.get(pk=submit(other_client, other_project).json()['id']))
     assert other_job.state == 'succeeded', other_job.error_code
     other_service = Annotation.objects.get(task=other_task).completed_by
-    assert other_service.email == f'ai-prelabel+{other.pk}@mzs.invalid' and other_service.pk != accepted.completed_by_id
+    assert (
+        other_service.email == f'ai-prelabel+{other.pk}@mzs.invalid' and other_service.pk != accepted.completed_by_id
+    )
 
 
 def test_on_open_never_accepts_and_humans_keep_working_after_an_acceptance(actor, inference):
@@ -195,9 +204,9 @@ def test_on_open_never_accepts_and_humans_keep_working_after_an_acceptance(actor
     assert submitted.status_code == 201, submitted.content
     assert Annotation.objects.filter(task=opened, completed_by=human).count() == 1
     accepted.refresh_from_db()
-    assert accepted.completed_by.email.startswith('ai-prelabel+') and accepted.result[0]['value']['rectanglelabels'] == [
-        'red'
-    ]
+    assert accepted.completed_by.email.startswith('ai-prelabel+') and accepted.result[0]['value'][
+        'rectanglelabels'
+    ] == ['red']
 
     # an expired lock and a removed draft are no human presence
     stale = image_task(project, user, name='stale.png')
@@ -205,9 +214,7 @@ def test_on_open_never_accepts_and_humans_keep_working_after_an_acceptance(actor
     removed = image_task(project, user, name='removed.png')
     AnnotationDraft.objects.create(task=removed, user=human, result=[]).delete()
     job = run(
-        Job.objects.get(
-            pk=submit(client, project, {'scope': 'all', 'policy_version': 1}, key='stale').json()['id']
-        )
+        Job.objects.get(pk=submit(client, project, {'scope': 'all', 'policy_version': 1}, key='stale').json()['id'])
     )
     assert job.state == 'succeeded', job.error_code
     assert Annotation.objects.filter(task_id__in=[stale.pk, removed.pk]).count() == 2
@@ -230,7 +237,9 @@ def test_redelivery_and_overwrite_never_duplicate_or_rewrite_annotations(actor, 
     # a redelivery of the finished job finds nothing pending and writes nothing
     execute(str(job.pk), job.generation, job.deployment_epoch)
     annotation.refresh_from_db()
-    assert Annotation.objects.count() == 1 and PrelabelOutput.objects.get(task=task).prediction_id == first.prediction_id
+    assert (
+        Annotation.objects.count() == 1 and PrelabelOutput.objects.get(task=task).prediction_id == first.prediction_id
+    )
 
     # a later run replaces the prediction pointer only: the accepted annotation is history now
     inference.label = 'green'
@@ -247,7 +256,10 @@ def test_redelivery_and_overwrite_never_duplicate_or_rewrite_annotations(actor, 
     assert output.prediction.result[0]['value']['rectanglelabels'] == ['green']
     assert Annotation.objects.count() == 1
     annotation.refresh_from_db()
-    assert annotation.result[0]['value']['rectanglelabels'] == ['red'] and annotation.parent_prediction_id == first.prediction_id
+    assert (
+        annotation.result[0]['value']['rectanglelabels'] == ['red']
+        and annotation.parent_prediction_id == first.prediction_id
+    )
     assert Prediction.objects.filter(task=task).count() == 2, 'a prediction an annotation was created from is kept'
 
     # a prediction purge detaches parent_prediction but never the machine origin

@@ -316,6 +316,7 @@ def test_maintenance_latch_after_a_publication_keeps_it_and_converges(actor, inf
     join_maintenance()
 
     job.refresh_from_db()
+    assert Annotation.objects.filter(task=first).count() == 1, 'the first publication always wins its lock'
     accepted = Annotation.objects.filter(project=project).count()
     assert accepted in (1, 2), 'the second item is published completely or not at all'
     assert job.state == ('succeeded' if accepted == 2 else 'failed')
