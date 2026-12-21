@@ -109,6 +109,13 @@ urlpatterns = [
     path('docs/api/schema/redoc/', SpectacularRedocView.as_view(url_name='schema'), name='redoc'),
     path('docs/api/schema/json/', SpectacularJSONAPIView.as_view(), name='schema-json'),
     path('docs/api/schema/yaml/', SpectacularYAMLAPIView.as_view(), name='schema-yaml'),
+    # History-mode SPA routes must resolve to the shell on direct navigation. Keep this allowlist
+    # explicit so unknown APIs and non-frontend URLs continue through Django's 404 handling.
+    re_path(
+        r'^(?:projects(?:/create)?|projects/[^/]+/data/[^/]+|models|deliveries|system(?:/(?:users|roles|menus))?|tasks|password-reset|user/account(?:/.*)?)/?$',
+        views.main,
+        name='spa-route-fallback',
+    ),
 ]
 
 if settings.DEBUG:
