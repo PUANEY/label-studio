@@ -410,6 +410,17 @@ export const AppStore = types
 
       if (self.dataStore.loadingItem) return;
 
+      if (self.SDK.focus && item?.id) {
+        const params = options.pushState === false ? History.getParams() : {};
+        return self.SDK.focus.request({
+          id: Number(item.task_id ?? item.id),
+          annotation: item.task_id ? item.id : params.annotation,
+          region: params.region,
+          viewAll: options.interface === "annotations:view-all",
+          replace: options.pushState === false || self.isLabeling,
+        });
+      }
+
       const nextAction = () => {
         self.SDK.setMode("labeling");
 
@@ -488,6 +499,15 @@ export const AppStore = types
     closeLabeling: flow(function* closeLabeling(options) {
       const { SDK } = self;
 
+      if (SDK.focus) {
+        if (!options?.focusApproved) return yield SDK.focus.leave();
+        yield SDK.destroyLSF({ skipDraft: true });
+        self.unsetTask({ pushState: false });
+        History.navigate({ task: null, annotation: null, region: null, labeling: null, interaction: null }, true);
+        SDK.setMode("explorer");
+        return;
+      }
+
       // Flush draft and tear down LSF before unsetTask/setMode unmount <Labeling />.
       yield SDK.destroyLSF();
 
@@ -513,6 +533,18 @@ export const AppStore = types
 
     handlePopState: (({ state }) => {
       const { tab, task, annotation, labeling, region } = state ?? {};
+
+      if (self.SDK.focus && self.isLabeling) {
+        const focus = self.SDK.focus;
+        const current = self.taskStore.selected?.id;
+        focus.updateUrl(current, self.LSF?.currentAnnotation?.pk);
+        if (task && Number(task) !== current) {
+          focus.request({ id: Number(task), annotation, replace: true });
+        } else if (!task && !labeling) {
+          focus.leave();
+        }
+        return;
+      }
 
       if (tab) {
         const tabId = Number.parseInt(tab);

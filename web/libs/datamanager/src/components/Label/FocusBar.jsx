@@ -1,0 +1,60 @@
+import { Button, ModalWindow } from "@humansignal/ui";
+import { ArrowLeftIcon, CaretLeftIcon, CaretRightIcon } from "@phosphor-icons/react";
+import { observer } from "mobx-react-lite";
+import { useI18n } from "../../i18n";
+
+export const FocusBar = observer(({ store }) => {
+  const { t } = useI18n();
+  const { focus } = store.SDK;
+  const current = store.taskStore.selected?.id;
+  return (
+    <div
+      className="flex flex-wrap items-center gap-tight border-b border-neutral-border px-base py-tight"
+      data-testid="mzs-focus"
+    >
+      <Button size="small" look="ghost" variant="neutral" leading={<ArrowLeftIcon />} onClick={() => focus.leave()}>
+        {t("dm.focus.back")}
+      </Button>
+      <span className="flex-1 text-sm font-medium tabular-nums" aria-live="polite">
+        {current && t("dm.focus.task", { id: current })}
+      </span>
+      {[-1, 1].map((delta) => (
+        <Button
+          key={delta}
+          size="small"
+          look="outlined"
+          variant="neutral"
+          disabled={!focus.neighbor(delta)}
+          onClick={() => focus.move(delta)}
+          leading={delta < 0 ? <CaretLeftIcon /> : <CaretRightIcon />}
+        >
+          {t(delta < 0 ? "dm.focus.previous" : "dm.focus.next")}
+        </Button>
+      ))}
+      <ModalWindow
+        open={!!focus.prompt}
+        onOpenChange={(open) => {
+          if (!open) focus.choose("keep");
+        }}
+        title={t("dm.focus.unsaved")}
+        description={t("dm.focus.saveHint")}
+        size="small"
+        placement="center"
+        dataTestId="mzs-focus-prompt"
+        footer={
+          <div className="flex flex-wrap justify-end gap-tight">
+            <Button variant="neutral" look="outlined" onClick={() => focus.choose("keep")}>
+              {t("settings.unsavedKeep")}
+            </Button>
+            <Button variant="negative" look="outlined" onClick={() => focus.choose("discard")}>
+              {t("settings.unsavedDiscard")}
+            </Button>
+            <Button onClick={() => focus.choose("save")}>{t("settings.unsavedSave")}</Button>
+          </div>
+        }
+      >
+        <span className="sr-only">{t("dm.focus.unsaved")}</span>
+      </ModalWindow>
+    </div>
+  );
+});

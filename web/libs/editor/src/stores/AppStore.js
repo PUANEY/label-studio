@@ -739,16 +739,9 @@ export default types
     }
     /* eslint-enable no-unused-vars */
 
-    function submitDraft(c, params = {}) {
-      return new Promise((resolve) => {
-        const events = getEnv(self).events;
-
-        if (!events.hasEvent("submitDraft")) return resolve();
-        const res = events.invokeFirst("submitDraft", self, c, params);
-
-        if (res && res.then) res.then(resolve);
-        else resolve(res);
-      });
+    async function submitDraft(c, params = {}) {
+      const events = getEnv(self).events;
+      if (events.hasEvent("submitDraft")) return events.invokeFirst("submitDraft", self, c, params);
     }
 
     function waitForDraftSubmission() {
@@ -815,7 +808,8 @@ export default types
         if (allowedToSave && allowedToSave.some((x) => x === false)) return;
 
         entity.sendUserGenerate();
-        await getEnv(self).events.invoke(event, self, entity);
+        const results = await getEnv(self).events.invoke(event, self, entity);
+        if (results?.includes(false)) return;
         self.incrementQueuePosition();
         entity.dropDraft();
       });
@@ -835,7 +829,8 @@ export default types
           event: "updateAnnotation",
         });
         if (allowedToSave && allowedToSave.some((x) => x === false)) return;
-        await getEnv(self).events.invoke("updateAnnotation", self, entity, extraData);
+        const results = await getEnv(self).events.invoke("updateAnnotation", self, entity, extraData);
+        if (results?.includes(false)) return;
         entity.setAcceptedState?.(null);
         self.incrementQueuePosition();
         entity.dropDraft();
@@ -858,8 +853,9 @@ export default types
         console.warn("Task cannot be skipped: allow_skip is false and user lacks manager role");
         return;
       }
-      handleSubmittingFlag(() => {
-        getEnv(self).events.invoke("skipTask", self, extraData);
+      handleSubmittingFlag(async () => {
+        const request = getEnv(self).events.invoke("skipTask", self, extraData);
+        if (self.hasInterface("mzs:focus") && (await request)?.includes(false)) return;
         self.incrementQueuePosition();
       }, "Error during skip, try again");
     }
@@ -1187,8 +1183,10 @@ export default types
 
       // save draft before postponing; this can be a new draft
       // or annotation created from prediction
-      await annotation.saveDraft({ was_postponed: true });
-      await getEnv(self).events.invoke("nextTask");
+      const saved = await annotation.saveDraft({ was_postponed: true });
+      if (self.hasInterface("mzs:focus") && (!saved || saved.error)) return;
+      const results = await getEnv(self).events.invoke("nextTask");
+      if (results?.includes(false)) return;
       self.incrementQueuePosition();
     }
 
@@ -1197,7 +1195,8 @@ export default types
         const { taskId, annotationId } =
           self.taskHistory[self.taskHistory.findIndex((x) => x.taskId === self.task.id) + 1];
 
-        getEnv(self).events.invoke("nextTask", taskId, annotationId);
+        const request = getEnv(self).events.invoke("nextTask", taskId, annotationId);
+        if (self.hasInterface("mzs:focus")) return request;
         self.incrementQueuePosition();
       }
     }
@@ -1210,7 +1209,8 @@ export default types
       if (self.canGoPrevTask || shouldGoBack) {
         const { taskId, annotationId } = self.taskHistory[length];
 
-        getEnv(self).events.invoke("prevTask", taskId, annotationId);
+        const request = getEnv(self).events.invoke("prevTask", taskId, annotationId);
+        if (self.hasInterface("mzs:focus")) return request;
         self.incrementQueuePosition(-1);
       }
     }

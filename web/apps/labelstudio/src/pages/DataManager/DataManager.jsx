@@ -76,6 +76,7 @@ export const DataManagerPage = ({ ...props }) => {
         interfaces: {
           ...(props?.interfaces ?? {}),
           mzsRowActions: true,
+          mzsFocus: true,
           mzsRowLabel: has("annotations.create"),
           mzsRowDelete: has("tasks.delete"),
         },
@@ -176,16 +177,9 @@ export const DataManagerPage = ({ ...props }) => {
         });
 
         // we'll check that we are processing the same task
-        const wrappedRequest = new Promise(async (resolve, reject) => {
-          const response = await suggestionsRequest;
-
-          // right now task might be an old task,
-          // so in order to get a current one we need to get it from lsf
-          if (task.id === dataManager.lsf.task.id) {
-            resolve(response);
-          } else {
-            reject();
-          }
+        const wrappedRequest = suggestionsRequest.then((response) => {
+          if (annotation !== dataManager.lsf?.currentAnnotation) throw new Error("Annotation changed");
+          return response;
         });
 
         lsf.loadSuggestions(wrappedRequest, (response) => {

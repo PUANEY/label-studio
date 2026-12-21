@@ -419,14 +419,17 @@ const _Annotation = types
      */
     needsDraftSave() {
       const history = self.history;
+      // Undo/redo moves the cursor without advancing lastAdditionTime.
+      const saved = self.savedDraftRevision;
+      const changed = saved && (saved.index !== history.undoIdx || saved.snapshot !== history.history[history.undoIdx]);
 
       return shouldPersistBeforeLeave({
         submissionStarted: Boolean(self.submissionStarted),
         editable: self.editable,
         hasPersistedDraftVersion: Boolean(self.versions?.draft),
         viewMode: draftViewModeFromClassic(Boolean(self.versions?.draft), self.draftSelected),
-        hasUnsavedEdits: Boolean(history?.hasChanges),
-        draftSavedAt: self.draftSaved,
+        hasUnsavedEdits: Boolean(history?.hasChanges && (!saved || changed)),
+        draftSavedAt: changed ? undefined : self.draftSaved,
         lastEditAt: history?.lastAdditionTime,
       });
     },
@@ -437,6 +440,7 @@ const _Annotation = types
     draftSelected: false,
     autosaveDelay: 5000,
     isDraftSaving: false,
+    savedDraftRevision: null,
     // This flag indicates that we are accepting suggestions right now (an accepting is started and not finished yet)
     isSuggestionsAccepting: false,
     submissionStarted: 0,
@@ -918,6 +922,7 @@ const _Annotation = types
 
       self.syncPendingControlsForDraft();
       const result = self.serializeAnnotation({ fast: true });
+      const savedRevision = self.history.history[self.history.undoIdx];
 
       await getEnv(self).events.invoke("beforeSaveDraft", self.store, self, result);
 
@@ -950,7 +955,7 @@ const _Annotation = types
 
         if (!isAlive(self)) return res;
 
-        self.onDraftSaved(res);
+        self.onDraftSaved(res, savedRevision);
 
         return res;
       } catch (err) {
@@ -961,6 +966,11 @@ const _Annotation = types
 
     submissionInProgress() {
       self.submissionStarted = Date.now();
+    },
+
+    submissionFailed() {
+      self.submissionStarted = 0;
+      if (!self.pk) self.sentUserGenerate = false;
     },
 
     saveDraftImmediately() {
@@ -1010,9 +1020,14 @@ const _Annotation = types
       self.draftSelected = selected;
     },
 
-    onDraftSaved() {
-      self.setDraftSaved(Utils.UDate.currentISODate());
+    onDraftSaved(result, savedRevision) {
       self.setDraftSaving(false);
+      const status = result?.$meta?.status ?? result?.status;
+      if (!result || result.error || result.isCanceled || (status != null && !(status >= 200 && status < 300))) return;
+      // A slow autosave must not acknowledge changes made after serialization.
+      if (savedRevision !== self.history.history[self.history.undoIdx]) return;
+      self.setDraftSaved(Utils.UDate.currentISODate());
+      self.savedDraftRevision = { index: self.history.undoIdx, snapshot: savedRevision };
     },
 
     dropDraft() {
@@ -1021,6 +1036,7 @@ const _Annotation = types
       self.draftId = 0;
       self.draftSelected = false;
       self.draftSaved = undefined;
+      self.savedDraftRevision = null;
       self.versions.draft = undefined;
     },
 
@@ -1030,6 +1046,7 @@ const _Annotation = types
 
     setDraftSaved(date) {
       self.draftSaved = date;
+      self.savedDraftRevision = null;
     },
 
     afterAttach() {

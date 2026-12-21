@@ -9,6 +9,17 @@
 import type { StringEntry } from "@humansignal/core/lib/i18n";
 
 export const dmStrings: Record<string, StringEntry> = {
+  "dm.focus.back": { "zh-CN": "返回列表", "en-US": "Back to list" },
+  "dm.focus.task": { "zh-CN": "任务 #{id}", "en-US": "Task #{id}" },
+  "dm.focus.previous": { "zh-CN": "上一条", "en-US": "Previous" },
+  "dm.focus.next": { "zh-CN": "下一条", "en-US": "Next" },
+  "dm.focus.unsaved": { "zh-CN": "标注有未保存的修改", "en-US": "Unsaved annotation changes" },
+  "dm.focus.saveHint": {
+    "zh-CN": "离开前要保存为草稿吗？放弃修改会保留上次保存的草稿。",
+    "en-US": "Save a draft before leaving? Discarding changes keeps your last saved draft.",
+  },
+  "dm.focus.comments": { "zh-CN": "离开将丢失未提交的评论", "en-US": "Leaving will discard unsaved comments" },
+  "dm.focus.loadFailed": { "zh-CN": "任务加载失败，请重试", "en-US": "Could not load the task. Try again." },
   "dm.toolbar.actions": { "zh-CN": "操作", "en-US": "Actions" },
   "dm.toolbar.selected_tasks": { "zh-CN": "{count} 条任务", "en-US": "{count} Tasks" },
   "dm.toolbar.tasks_actions_aria": { "zh-CN": "任务操作", "en-US": "Tasks Actions" },

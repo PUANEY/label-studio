@@ -357,6 +357,26 @@ describe("Annotation model", () => {
       expect(annotation.draftSaved).toBe("2020-01-01");
     });
 
+    it("a failed draft response clears saving without acknowledging the edit", () => {
+      const { annotation } = createStoreWithAnnotation();
+      annotation.setDraftSaving(true);
+      annotation.onDraftSaved({ error: true, $meta: { status: 500 } });
+      expect(annotation.isDraftSaving).toBe(false);
+      expect(annotation.draftSaved).toBeFalsy();
+    });
+
+    it("undo after a confirmed save is dirty until redo restores that revision", () => {
+      const { annotation } = createStoreWithAnnotation();
+      const history = annotation.history;
+      history.recordNow();
+      annotation.onDraftSaved({ id: 8 }, history.history[history.undoIdx]);
+      expect(annotation.needsDraftSave()).toBe(false);
+      history.undo();
+      expect(annotation.needsDraftSave()).toBe(true);
+      history.redo();
+      expect(annotation.needsDraftSave()).toBe(false);
+    });
+
     it("dropDraft clears draft state when autosave exists", () => {
       const { annotation } = createStoreWithAnnotation();
       annotation.autosave = { cancel: mock() };
