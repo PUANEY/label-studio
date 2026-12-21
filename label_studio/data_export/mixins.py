@@ -411,6 +411,7 @@ class ExportMixin:
                 task_filter_options,
                 annotation_filter_options,
                 serialization_options,
+                actor_organization_id=self.project.organization_id,
                 queue_name='default',
                 on_failure=set_export_background_failure,
                 job_timeout='3h',  # 3 hours
@@ -527,8 +528,13 @@ def export_background(
     export_id, task_filter_options, annotation_filter_options, serialization_options, *args, **kwargs
 ):
     from data_export.models import Export
+    from mzs.access.legacy_storage import require_worker_access
 
-    Export.objects.get(id=export_id).export_to_file(
+    snapshot = Export.objects.get(id=export_id)
+    require_worker_access(
+        snapshot.created_by_id, kwargs.get('actor_organization_id'), snapshot.project_id, 'deliveries.create'
+    )
+    snapshot.export_to_file(
         task_filter_options,
         annotation_filter_options,
         serialization_options,

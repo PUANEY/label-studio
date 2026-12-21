@@ -7,9 +7,11 @@ from core.permissions import AllPermissions
 from core.redis import start_job_async_or_sync
 from core.utils.iterators import iterate_queryset
 from data_manager.actions import DataManagerAction
+from data_manager.actions._worker_access import authorize_worker
 from django.db.models import F, QuerySet
 from django.db.models.functions import Greatest, Now
 from label_studio_sdk.label_interface import LabelInterface
+from mzs.access.legacy import enforced, require
 from tasks.models import Annotation, Prediction, Task
 
 logger = logging.getLogger(__name__)
@@ -26,6 +28,13 @@ def cache_labels_job(project, task_ids, **kwargs):
     source = request_data.get('source', 'annotations').lower()
     assert source in ['annotations', 'predictions'], 'Source must be annotations or predictions'
     source_class = Annotation if source == 'annotations' else Prediction
+    tasks_in_scope = Task.objects.all()
+    if enforced():
+        codes = ['annotations.view', 'tasks.change']
+        if source == 'predictions':
+            codes.append('predictions.view')
+        project = authorize_worker(project.pk, kwargs.get('organization_id'), kwargs.get('actor_id'), *codes)
+        tasks_in_scope = project.tasks.all()
     control_tag = request_data.get('custom_control_tag') or request_data.get('control_tag')
     with_counters = request_data.get('with_counters', 'Yes').lower() == 'yes'
     label_interface = LabelInterface(project.label_config)
@@ -49,11 +58,12 @@ def cache_labels_job(project, task_ids, **kwargs):
     task_ids = sorted(task_ids)
     logger.info(f'Cache labels for {len(task_ids)} tasks and control tag {control_tag}')
 
+    summary_task = None
     for start in range(0, len(task_ids), CACHE_LABELS_BATCH_SIZE):
         batch_ids = task_ids[start : start + CACHE_LABELS_BATCH_SIZE]
-        tasks = list(Task.objects.filter(id__in=batch_ids).only('id', 'data'))
+        tasks = list(tasks_in_scope.filter(id__in=batch_ids).only('id', 'data'))
         labels_by_task = defaultdict(list)
-        sources = source_class.objects.filter(task_id__in=batch_ids).only('task_id', 'result')
+        sources = source_class.objects.filter(task_id__in=[task.pk for task in tasks]).only('task_id', 'result')
         for source_obj in iterate_queryset(sources, chunk_size=CACHE_LABELS_SOURCE_CHUNK_SIZE):
             labels_by_task[source_obj.task_id].extend(extract_labels(source_obj, control_tag, label_interface_tags))
 
@@ -74,8 +84,11 @@ def cache_labels_job(project, task_ids, **kwargs):
 
         Task.objects.bulk_update(tasks, fields=['data', 'updated_at'], batch_size=CACHE_LABELS_BATCH_SIZE)
 
-    if task_ids:
-        project.summary.update_data_columns([Task.objects.get(id=task_ids[0])])
+        if summary_task is None and tasks:
+            summary_task = min(tasks, key=lambda task: task.pk)
+
+    if summary_task is not None:
+        project.summary.update_data_columns([summary_task])
     return {'response_code': 200, 'detail': f'Updated {len(task_ids)} tasks'}
 
 
@@ -116,6 +129,8 @@ def extract_labels(annotation, control_tag, label_interface_tags=None):
 
 def cache_labels(project, queryset, request, **kwargs):
     """Cache labels from annotations to a new column in tasks"""
+    if enforced() and request.data.get('source', 'annotations').lower() == 'predictions':
+        require(request, 'predictions.view', project_id=project.pk)
     # Pass ids, not the queryset: pickling a QuerySet evaluates it in the request
     task_ids = list(queryset.values_list('id', flat=True))
     start_job_async_or_sync(
@@ -125,6 +140,7 @@ def cache_labels(project, queryset, request, **kwargs):
         organization_id=project.organization_id,
         request_data=request.data,
         job_timeout=60 * 60 * 5,  # max allowed duration is 5 hours
+        **({'actor_id': request.user.pk} if enforced() else {}),
     )
     return {'response_code': 200}
 

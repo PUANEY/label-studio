@@ -1,0 +1,36 @@
+from django.urls import re_path
+
+from .access.me_api import MeAccess, MePreferences
+from .access.menus_api import MenuDetail, Menus
+from .access.roles_api import RolePermissionView, Roles
+from .access.users_api import Users
+
+app_name = 'mzs'
+
+urlpatterns = [
+    re_path(r'^me/access/?$', MeAccess.as_view(), name='me-access'),
+    re_path(r'^me/preferences/?$', MePreferences.as_view(), name='me-preferences'),
+    re_path(
+        r'^system/users/?$', Users.as_view(http_method_names=['get', 'head', 'post', 'options']), name='system-users'
+    ),
+    re_path(
+        r'^system/users/(?P<pk>[0-9]{1,19})/?$',
+        Users.as_view(http_method_names=['get', 'head', 'patch', 'delete', 'options']),
+        name='system-user',
+    ),
+    re_path(
+        r'^system/roles/?$', Roles.as_view(http_method_names=['get', 'head', 'post', 'options']), name='system-roles'
+    ),
+    re_path(
+        r'^system/roles/(?P<pk>[0-9]{1,19})/?$',
+        Roles.as_view(http_method_names=['get', 'head', 'patch', 'delete', 'options']),
+        name='system-role',
+    ),
+    re_path(
+        r'^system/roles/(?P<pk>[0-9]{1,19})/permissions/?$',
+        RolePermissionView.as_view(),
+        name='system-role-permissions',
+    ),
+    re_path(r'^system/menus/?$', Menus.as_view(), name='system-menus'),
+    re_path(r'^system/menus/(?P<pk>[0-9]{1,19})/?$', MenuDetail.as_view(), name='system-menu'),
+]

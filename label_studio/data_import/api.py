@@ -5,6 +5,7 @@ import logging
 import mimetypes
 import time
 import traceback
+from contextlib import nullcontext
 from urllib.parse import unquote, urlparse
 
 from core.decorators import override_report_only_csp
@@ -26,11 +27,12 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from io_storages.utils import DOCUMENT_SANDBOX_CSP, is_sandboxed_document_type
 from label_studio_sdk.label_interface import LabelInterface
+from mzs.access.legacy_storage import LegacyProjectAccessMixin, enforced, require_access
 from projects.import_health import mark_import_job_finished
 from projects.models import Project, ProjectImport, ProjectReimport
 from ranged_fileresponse import RangedFileResponse
 from rest_framework import generics, status
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -52,10 +54,11 @@ from .functions import (
     reformat_predictions,
     set_import_background_failure,
     set_reimport_background_failure,
+    validate_import_batch,
 )
 from .models import FileUpload, get_readable_file_upload
 from .serializers import FileUploadSerializer, ImportApiSerializer, PredictionSerializer
-from .uploader import create_file_uploads, load_tasks
+from .uploader import create_file_uploads, load_tasks, stage_file_uploads
 
 logger = logging.getLogger(__name__)
 
@@ -258,7 +261,8 @@ task_create_response_scheme = {
     ),
 )
 # Import
-class ImportAPI(GetParentObjectMixin, generics.CreateAPIView):
+class ImportAPI(LegacyProjectAccessMixin, GetParentObjectMixin, generics.CreateAPIView):
+    legacy_project_permissions = {'POST': ('tasks.create',)}
     permission_required = all_permissions.projects_change
     permission_classes = api_settings.DEFAULT_PERMISSION_CLASSES + [ProjectImportPermission]
     parser_classes = (JSONParser, MultiPartParser, FormParser)
@@ -281,10 +285,10 @@ class ImportAPI(GetParentObjectMixin, generics.CreateAPIView):
         return super(ImportAPI, self).post(*args, **kwargs)
 
     def _save(self, tasks):
+        project = self.parent_object
         serializer = self.get_serializer(data=tasks, many=True)
         serializer.is_valid(raise_exception=True)
         task_instances = serializer.save(project_id=self.kwargs['pk'])
-        project = self.parent_object
         emit_webhooks_for_instance(
             self.request.user.active_organization, project, WebhookAction.TASKS_CREATED, task_instances
         )
@@ -293,15 +297,19 @@ class ImportAPI(GetParentObjectMixin, generics.CreateAPIView):
     def sync_import(self, request, project, preannotated_from_fields, commit_to_project, return_task_ids):
         start = time.time()
         tasks = None
-        # upload files from request, and parse all tasks
-        # TODO: Stop passing request to load_tasks function, make all validation before
-        parsed_data, file_upload_ids, could_be_tasks_list, found_formats, data_columns = load_tasks(request, project)
+        staging = stage_file_uploads() if enforced() else nullcontext()
+        with staging as staged_uploads:
+            parsed_data, file_upload_ids, could_be_tasks_list, found_formats, data_columns = load_tasks(
+                request, project, staged_uploads=staged_uploads
+            )
 
-        if preannotated_from_fields:
-            # turn flat task JSONs {"column1": value, "column2": value} into {"data": {"column1"..}, "predictions": [{..."column2"}]
-            raise_errors = flag_set('fflag_feat_utc_210_prediction_validation_15082025', user='auto')
-            logger.info(f'Reformatting predictions with raise_errors: {raise_errors}')
-            parsed_data = reformat_predictions(parsed_data, preannotated_from_fields, project, raise_errors)
+            if preannotated_from_fields:
+                # Turn flat task fields into task data and predictions.
+                raise_errors = flag_set('fflag_feat_utc_210_prediction_validation_15082025', user='auto')
+                logger.info(f'Reformatting predictions with raise_errors: {raise_errors}')
+                parsed_data = reformat_predictions(parsed_data, preannotated_from_fields, project, raise_errors)
+
+            validate_import_batch(parsed_data, project, request.user.pk, project.organization_id, 'tasks.create')
 
         # Conditionally validate predictions: skip when label config is default during project creation
         if project.label_config_is_not_default:
@@ -426,6 +434,7 @@ class ImportAPI(GetParentObjectMixin, generics.CreateAPIView):
                 async_import_background,
                 project_import.id,
                 request.user.id,
+                actor_organization_id=project.organization_id,
                 queue_name='high',
                 job_timeout=settings.RQ_LONG_JOB_TIMEOUT,
                 on_failure=set_import_background_failure,
@@ -508,7 +517,8 @@ class ImportAPI(GetParentObjectMixin, generics.CreateAPIView):
         },
     ),
 )
-class ImportPredictionsAPI(generics.CreateAPIView):
+class ImportPredictionsAPI(LegacyProjectAccessMixin, generics.CreateAPIView):
+    legacy_project_permissions = {'POST': ('predictions.manage',)}
     """
     API for importing predictions to a project.
 
@@ -714,6 +724,7 @@ class TasksBulkCreateAPI(ImportAPI):
 
 
 class ReImportAPI(ImportAPI):
+    legacy_project_permissions = {'POST': ('tasks.create', 'tasks.change')}
     permission_required = all_permissions.projects_change
 
     def sync_reimport(self, project, file_upload_ids, files_as_tasks_list):
@@ -723,6 +734,9 @@ class ReImportAPI(ImportAPI):
         )
 
         with transaction.atomic():
+            validate_import_batch(
+                tasks, project, self.request.user.pk, project.organization_id, 'tasks.create', 'tasks.change'
+            )
             project.remove_tasks_by_file_uploads(file_upload_ids)
             tasks, serializer = self._save(tasks)
         duration = time.time() - start
@@ -819,6 +833,11 @@ class ReImportAPI(ImportAPI):
                 status=status.HTTP_200_OK,
             )
 
+        if enforced():
+            if not isinstance(file_upload_ids, list) or any(type(pk) is not int for pk in file_upload_ids):
+                raise ValidationError('file_upload_ids must be a list of integers')
+            if FileUpload.objects.filter(project=project, pk__in=file_upload_ids).count() != len(set(file_upload_ids)):
+                raise NotFound()
         if settings.VERSION_EDITION != 'Community':
             return self.async_reimport(
                 project, file_upload_ids, files_as_tasks_list, request.user.active_organization_id
@@ -882,8 +901,13 @@ class ReImportAPI(ImportAPI):
     ),
 )
 class FileUploadListAPI(
-    GetParentObjectMixin, generics.mixins.ListModelMixin, generics.mixins.DestroyModelMixin, generics.GenericAPIView
+    LegacyProjectAccessMixin,
+    GetParentObjectMixin,
+    generics.mixins.ListModelMixin,
+    generics.mixins.DestroyModelMixin,
+    generics.GenericAPIView,
 ):
+    legacy_project_permissions = {'GET': ('tasks.view',), 'DELETE': ('tasks.view', 'tasks.delete')}
     parser_classes = (JSONParser, MultiPartParser, FormParser)
     serializer_class = FileUploadSerializer
     permission_required = ViewClassPermission(
@@ -914,6 +938,11 @@ class FileUploadListAPI(
     def delete(self, request, *args, **kwargs):
         project = self.parent_object
         ids = self.request.data.get('file_upload_ids')
+        if enforced():
+            if not isinstance(ids, list) or not ids or any(type(pk) is not int for pk in ids):
+                raise ValidationError('file_upload_ids must be a nonempty list of integers')
+            if FileUpload.objects.filter(project=project, pk__in=ids).count() != len(set(ids)):
+                raise NotFound()
         if ids is None:
             deleted, _ = FileUpload.objects.filter(project=project).delete()
         elif isinstance(ids, list):
@@ -974,6 +1003,13 @@ class FileUploadAPI(generics.RetrieveUpdateDestroyAPIView):
     serializer_class = FileUploadSerializer
     queryset = FileUpload.objects.all()
 
+    def get_object(self):
+        if enforced():
+            upload = generics.get_object_or_404(self.get_queryset(), pk=self.kwargs['pk'])
+            additional = {'PATCH': ('tasks.change',), 'PUT': ('tasks.change',), 'DELETE': ('tasks.delete',)}
+            require_access(self.request, 'tasks.view', *additional.get(self.request.method, ()), project_id=upload.project_id)
+        return super().get_object()
+
     def get(self, *args, **kwargs):
         return super(FileUploadAPI, self).get(*args, **kwargs)
 
@@ -1017,7 +1053,7 @@ class UploadedFileResponse(generics.RetrieveAPIView):
         # XXX needed, on windows os.path.join generates '\' which breaks FileUpload
         file = settings.UPLOAD_DIR + ('/' if not settings.UPLOAD_DIR.endswith('/') else '') + filename
         logger.debug(f'Fetch uploaded file by user {request.user.id} => {file}')
-        file_upload = FileUpload.objects.filter(file=file).last()
+        file_upload = get_protected_media_upload(request, file) if enforced() else FileUpload.objects.filter(file=file).last()
         if file_upload is None:
             return Response(status=status.HTTP_404_NOT_FOUND)
 
@@ -1031,6 +1067,17 @@ class UploadedFileResponse(generics.RetrieveAPIView):
             return RangedFileResponse(request, file.open(mode='rb'), content_type=content_type)
 
         return Response(status=status.HTTP_404_NOT_FOUND)
+
+
+def get_protected_media_upload(request, path):
+    uploads = list(FileUpload.objects.filter(file=path)[:2])
+    if len(uploads) != 1:
+        raise NotFound()
+    upload = uploads[0]
+    require_access(request, 'tasks.view', project_id=upload.project_id, allow_embed=True)
+    if not Task.objects.filter(project_id=upload.project_id, file_upload_id=upload.pk).exists():
+        raise NotFound()
+    return upload
 
 
 @extend_schema(exclude=True)
@@ -1064,7 +1111,7 @@ class DownloadStorageData(APIView):
     - **Inline**: PDFs, audio, video files - because media files are directly displayed in the browser
     """
 
-    http_method_names = ['get']
+    http_method_names = ['get', 'head']
     permission_classes = (IsAuthenticated,)
 
     def get(self, request, *args, **kwargs):
@@ -1078,12 +1125,15 @@ class DownloadStorageData(APIView):
         file_obj = None
         if filepath.startswith(settings.UPLOAD_DIR):
             logger.debug(f'Fetch uploaded file by user {request.user.id} => {filepath}')
-            file_upload = get_readable_file_upload(request.user, filepath)
+            if enforced():
+                file_upload = get_protected_media_upload(request, filepath)
+            else:
+                file_upload = get_readable_file_upload(request.user, filepath)
             if file_upload is not None:
                 file_obj = file_upload.file
-        elif filepath.startswith(settings.AVATAR_PATH):
+        elif filepath.startswith(f'{settings.AVATAR_PATH}/'):
             user = User.objects.filter(avatar=filepath).first()
-            if user is not None and can_read_avatar(request.user, user):
+            if user is not None and can_read_avatar(request.user, user, request=request):
                 file_obj = user.avatar
 
         if file_obj is None:

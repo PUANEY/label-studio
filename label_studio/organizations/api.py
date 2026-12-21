@@ -11,6 +11,8 @@ from django.utils.decorators import method_decorator
 from django.utils.functional import cached_property
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
+from mzs.access.legacy import enforced, require
+from mzs.access.services import revoke_member
 from organizations.models import Organization, OrganizationMember
 from organizations.serializers import (
     OrganizationIdSerializer,
@@ -41,6 +43,19 @@ logger = logging.getLogger(__name__)
 HasObjectPermission = load_func(settings.MEMBER_PERM)
 
 
+def _require_current_organization(request, org_id=None, *, manage=False):
+    user = request.user
+    if not user.is_authenticated or not user.is_active or getattr(request, 'embed_project_id', None) is not None:
+        raise PermissionDenied()
+    current_id = user.active_organization_id
+    if current_id is None:
+        raise PermissionDenied()
+    if org_id is not None and str(org_id) != str(current_id):
+        raise NotFound()
+    require(request, 'system.users.manage' if manage else 'member')
+    return current_id
+
+
 @method_decorator(
     name='get',
     decorator=extend_schema(
@@ -69,6 +84,8 @@ class OrganizationListAPI(generics.ListCreateAPIView):
     serializer_class = OrganizationIdSerializer
 
     def filter_queryset(self, queryset):
+        if enforced():
+            return queryset.filter(pk=_require_current_organization(self.request))
         return queryset.filter(
             organizationmember__in=self.request.user.om_through.filter(deleted_at__isnull=True)
         ).distinct()
@@ -80,6 +97,12 @@ class OrganizationListAPI(generics.ListCreateAPIView):
     def post(self, request, *args, **kwargs):
         if not settings.ALLOW_ORGANIZATION_CREATION:
             raise PermissionDenied('Creating organizations over the API is disabled on this instance')
+        if enforced() and (
+            not request.user.is_authenticated
+            or not request.user.is_active
+            or getattr(request, 'embed_project_id', None) is not None
+        ):
+            raise PermissionDenied()
         return super(OrganizationListAPI, self).post(request, *args, **kwargs)
 
 
@@ -193,7 +216,10 @@ class OrganizationMemberListAPI(generics.ListAPIView):
         }
 
     def get_queryset(self):
-        org = generics.get_object_or_404(self.request.user.organizations, pk=self.kwargs[self.lookup_field])
+        org_id = self.kwargs[self.lookup_field]
+        if enforced():
+            _require_current_organization(self.request, org_id, manage=True)
+        org = generics.get_object_or_404(self.request.user.organizations, pk=org_id)
         if flag_set('fix_backend_dev_3134_exclude_deactivated_users', self.request.user):
             serializer = OrganizationMemberListParamsSerializer(data=self.request.GET)
             serializer.is_valid(raise_exception=True)
@@ -261,6 +287,7 @@ class OrganizationMemberListAPI(generics.ListAPIView):
             405: OpenApiResponse(description='User cannot soft delete self.'),
             404: OpenApiResponse(description='Member not found'),
             403: OpenApiResponse(description='You can delete members only for your current active organization'),
+            409: OpenApiResponse(description='Keep at least one effective administrator.'),
         },
         extensions={
             'x-fern-sdk-group-name': ['organizations', 'members'],
@@ -282,7 +309,7 @@ class OrganizationMemberDetailAPI(GetParentObjectMixin, generics.RetrieveDestroy
     @property
     def permission_classes(self):
         if self.request.method == 'DELETE':
-            return [IsAuthenticated, HasObjectPermission]
+            return [IsAuthenticated] if enforced() else [IsAuthenticated, HasObjectPermission]
         return api_settings.DEFAULT_PERMISSION_CLASSES
 
     def get_queryset(self):
@@ -296,6 +323,8 @@ class OrganizationMemberDetailAPI(GetParentObjectMixin, generics.RetrieveDestroy
         }
 
     def get(self, request, pk, user_pk):
+        if enforced():
+            _require_current_organization(request, pk, manage=True)
         queryset = self.get_queryset()
         member = get_object_or_404(queryset, user=user_pk)
         self.check_object_permissions(request, member)
@@ -303,6 +332,10 @@ class OrganizationMemberDetailAPI(GetParentObjectMixin, generics.RetrieveDestroy
         return Response(serializer.data)
 
     def delete(self, request, pk=None, user_pk=None):
+        if enforced():
+            org_id = _require_current_organization(request, pk, manage=True)
+            revoke_member(request, org_id, user_pk, by_user=True)
+            return Response(status=status.HTTP_204_NO_CONTENT)
         org = self.parent_object
         if org != request.user.active_organization:
             raise PermissionDenied('You can delete members only for your current active organization')
@@ -358,8 +391,19 @@ class OrganizationAPI(generics.RetrieveUpdateAPIView):
     redirect_route = 'organizations-dashboard'
     redirect_kwarg = 'pk'
 
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if enforced() and not getattr(self, 'swagger_fake_view', False):
+            org_id = _require_current_organization(self.request, manage=self.request.method not in ('GET', 'HEAD'))
+            return queryset.filter(pk=org_id)
+        return queryset
+
     def get(self, request, *args, **kwargs):
-        return super(OrganizationAPI, self).get(request, *args, **kwargs)
+        response = super(OrganizationAPI, self).get(request, *args, **kwargs)
+        if enforced() and isinstance(response.data, dict):
+            # Invitation credentials are available through the separately authorized invite API.
+            response.data.pop('token', None)
+        return response
 
     def patch(self, request, *args, **kwargs):
         return super(OrganizationAPI, self).patch(request, *args, **kwargs)
@@ -389,6 +433,8 @@ class OrganizationInviteAPI(generics.RetrieveAPIView):
     permission_required = all_permissions.organizations_invite
 
     def get(self, request, *args, **kwargs):
+        if enforced():
+            _require_current_organization(request, manage=True)
         org = request.user.active_organization
         invite_url = '{}?token={}'.format(reverse('user-signup'), org.token)
         if hasattr(settings, 'FORCE_SCRIPT_NAME') and settings.FORCE_SCRIPT_NAME:
@@ -424,9 +470,12 @@ class OrganizationResetTokenAPI(APIView):
     parser_classes = (JSONParser,)
 
     def post(self, request, *args, **kwargs):
+        if enforced():
+            _require_current_organization(request, manage=True)
         org = request.user.active_organization
         org.reset_token()
-        logger.debug(f'New token for organization {org.pk} is {org.token}')
+        if not enforced():
+            logger.debug(f'New token for organization {org.pk} is {org.token}')
         invite_url = '{}?token={}'.format(reverse('user-signup'), org.token)
         serializer = OrganizationInviteSerializer(
             {

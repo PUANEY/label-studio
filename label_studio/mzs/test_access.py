@@ -1,0 +1,177 @@
+from io import StringIO
+from unittest.mock import patch
+
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.core.management import call_command
+from django.test import TestCase
+from django.utils import timezone
+from organizations.models import Organization, OrganizationMember
+from rest_framework.authtoken.models import Token
+from rest_framework.test import APIClient
+from rest_framework_simplejwt.tokens import AccessToken
+
+
+class AccessTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.admin = get_user_model().objects.create_user('owner@example.test', 'password')
+        cls.org = Organization.objects.create(title='One', created_by=cls.admin)
+        cls.admin.active_organization = cls.org
+        cls.admin.save(update_fields=['active_organization'])
+        cls.member = OrganizationMember.objects.create(organization=cls.org, user=cls.admin)
+
+    def setUp(self):
+        self.client = APIClient(enforce_csrf_checks=True)
+        self.client.get('/user/login/')
+        csrf = self.client.cookies[settings.CSRF_COOKIE_NAME].value
+        response = self.client.post(
+            '/user/login/', {'email': self.admin.email, 'password': 'password'}, HTTP_X_CSRFTOKEN=csrf
+        )
+        self.assertEqual(response.status_code, 302)
+        self.client.credentials(HTTP_X_CSRFTOKEN=self.client.cookies[settings.CSRF_COOKIE_NAME].value)
+
+    def get(self, path):
+        return self.client.get('/api/mzs/v1/' + path)
+
+    def grant(self):
+        from mzs.access.models import MemberAccess, Role
+        from mzs.access.services import seed_organization
+
+        seed_organization(self.org.pk)
+        access, _ = MemberAccess.objects.get_or_create(member=self.member)
+        access.roles.add(Role.objects.get(organization=self.org, key='admin'))
+        return access
+
+    def test_unmapped_member_has_no_permissions_and_can_read_preferences(self):
+        response = self.get('me/access')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['permissions'], [])
+        self.assertEqual(response.json()['menu_tree'], [])
+        self.assertEqual(self.get('system/users').status_code, 403)
+        self.assertEqual(self.get('me/preferences').json(), {'theme': 'system', 'locale': 'zh-CN'})
+
+    def test_disabled_and_revoked_members_are_denied_on_next_request(self):
+        access = self.grant()
+        self.assertEqual(self.get('system/users').status_code, 200)
+        access.enabled = False
+        access.save(update_fields=['enabled'])
+        self.assertEqual(self.get('me/access').status_code, 403)
+        access.enabled = True
+        access.save(update_fields=['enabled'])
+        self.member.deleted_at = timezone.now()
+        self.member.save(update_fields=['deleted_at'])
+        self.assertEqual(self.get('me/access').status_code, 403)
+
+    def test_last_admin_is_protected_and_foreign_members_are_hidden(self):
+        access = self.grant()
+        foreign = Organization.objects.create(title='Two')
+        foreign_member = OrganizationMember.objects.create(organization=foreign, user=self.admin)
+        self.assertEqual(self.get(f'system/users/{foreign_member.pk}').status_code, 404)
+        for data in ({'enabled': False}, {'role_ids': []}):
+            response = self.client.patch(
+                f'/api/mzs/v1/system/users/{self.member.pk}', data, format='json', HTTP_IF_MATCH=f'"{access.version}"'
+            )
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json()['error']['code'], 'LAST_ADMIN_REQUIRED')
+
+    def test_menu_protection_versions_and_audit(self):
+        from mzs.access.models import AccessAudit
+
+        self.grant()
+        menu = self.get('system/menus').json()['results'][0]
+        path = f'/api/mzs/v1/system/menus/{menu["id"]}'
+        version = f'"{menu["version"]}"'
+        response = self.client.patch(path, {'enabled': False}, format='json', HTTP_IF_MATCH=version)
+        self.assertEqual(response.json()['error']['code'], 'SYSTEM_MENU_PROTECTED')
+        response = self.client.patch(path, {'title_en': 'Updated'}, format='json', HTTP_IF_MATCH=version)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(AccessAudit.objects.get().after['title_en'], 'Updated')
+        response = self.client.patch(path, {'title_en': 'Stale'}, format='json', HTTP_IF_MATCH=version)
+        self.assertEqual(response.json()['error']['code'], 'VERSION_CONFLICT')
+
+    def test_session_write_requires_csrf_and_preferences_patch_preserves_locale(self):
+        self.client.credentials()
+        path = '/api/mzs/v1/me/preferences'
+        self.assertEqual(self.client.patch(path, {'theme': 'dark'}, format='json').status_code, 403)
+        self.client.credentials(HTTP_X_CSRFTOKEN=self.client.cookies[settings.CSRF_COOKIE_NAME].value)
+        response = self.client.patch(path, {'theme': 'dark'}, format='json')
+        self.assertEqual(response.json(), {'theme': 'dark', 'locale': 'zh-CN'})
+
+    def test_token_auth_checks_membership_and_roles(self):
+        self.grant()
+        self.org.jwt.legacy_api_tokens_enabled = True
+        self.org.jwt.save(update_fields=['legacy_api_tokens_enabled'])
+        token, _ = Token.objects.get_or_create(user=self.admin)
+        client = APIClient(enforce_csrf_checks=True)
+        client.credentials(HTTP_AUTHORIZATION=f'Token {token.key}')
+        self.assertEqual(client.get('/api/mzs/v1/system/roles').status_code, 200)
+        response = client.patch('/api/mzs/v1/me/preferences', {'theme': 'light'}, format='json')
+        self.assertEqual(response.status_code, 200)
+
+    def test_jwt_policy_and_embed_scope(self):
+        self.grant()
+        self.org.jwt.api_tokens_enabled = True
+        self.org.jwt.save(update_fields=['api_tokens_enabled'])
+        token = AccessToken.for_user(self.admin)
+        client = APIClient(enforce_csrf_checks=True)
+        with patch('core.feature_flags.flag_set', return_value=True):
+            client.credentials(HTTP_AUTHORIZATION=f'Bearer {token}')
+            self.assertEqual(client.get('/api/mzs/v1/system/roles').status_code, 200)
+            self.assertEqual(
+                client.patch('/api/mzs/v1/me/preferences', {'theme': 'light'}, format='json').status_code, 200
+            )
+            token['embed_project_id'] = 123
+            client.credentials(HTTP_AUTHORIZATION=f'Bearer {token}')
+            self.assertEqual(client.get('/api/mzs/v1/system/roles').status_code, 403)
+            self.assertEqual(client.get('/api/mzs/v1/me/access').status_code, 403)
+
+    def test_role_create_replays_and_permissions_are_whitelisted(self):
+        self.grant()
+        path = '/api/mzs/v1/system/roles'
+        data = {'key': 'read_only', 'name': 'Read only'}
+        create = self.client.post(path, data, format='json', HTTP_IDEMPOTENCY_KEY='new-role')
+        self.assertEqual(create.status_code, 201)
+        replay = self.client.post(path, data, format='json', HTTP_IDEMPOTENCY_KEY='new-role')
+        self.assertEqual(replay.json(), create.json())
+        conflict = self.client.post(path, {**data, 'name': 'Changed'}, format='json', HTTP_IDEMPOTENCY_KEY='new-role')
+        self.assertEqual(conflict.json()['error']['code'], 'IDEMPOTENCY_CONFLICT')
+        update = self.client.put(
+            f'{path}/{create.json()["id"]}/permissions',
+            {'permission_codes': ['member']},
+            format='json',
+            HTTP_IF_MATCH='"1"',
+        )
+        self.assertEqual(update.status_code, 400)
+
+    def test_project_scope_and_seeded_roles(self):
+        from mzs.access.models import MemberAccess, Role
+        from mzs.access.policy import has_capability, visible_projects
+        from projects.tests.factories import ProjectFactory
+
+        project = ProjectFactory(organization=self.org, created_by=self.admin)
+        foreign_org = Organization.objects.create(title='Other')
+        foreign = ProjectFactory(organization=foreign_org, created_by=self.admin)
+        deleted = ProjectFactory(organization=self.org, created_by=self.admin, deleted_at=timezone.now())
+        self.assertFalse(visible_projects(self.admin).exists())
+        access = MemberAccess.objects.create(member=self.member)
+        roles = Role.objects.filter(organization=self.org)
+        access.roles.set([roles.get(key='annotator')])
+        self.assertEqual(list(visible_projects(self.admin).values_list('pk', flat=True)), [project.pk])
+        self.assertTrue(has_capability(self.admin, 'annotations.create', project.pk))
+        self.assertFalse(has_capability(self.admin, 'projects.change', project.pk))
+        self.assertFalse(has_capability(self.admin, 'projects.view', foreign.pk))
+        self.assertFalse(has_capability(self.admin, 'projects.view', deleted.pk))
+        access.roles.set([roles.get(key='manager')])
+        self.assertTrue(has_capability(self.admin, 'projects.change', project.pk))
+        self.assertFalse(has_capability(self.admin, 'system.users.manage'))
+        access.roles.set([roles.get(key='admin')])
+        self.assertTrue(has_capability(self.admin, 'system.users.manage'))
+
+    def test_mapping_is_read_only(self):
+        from mzs.access.models import MemberAccess
+
+        output = StringIO()
+        call_command('mzs_role_mapping', '--dry-run', stdout=output)
+        self.assertIn('organization_admin', output.getvalue())
+        self.assertFalse(MemberAccess.objects.exists())

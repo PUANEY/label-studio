@@ -14,6 +14,7 @@ from drf_spectacular.utils import extend_schema
 from projects.models import Project
 from ranged_fileresponse import RangedFileResponse
 from rest_framework import serializers, status
+from mzs.access.legacy_storage import enforced, require_access
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -122,6 +123,7 @@ class ReactCodeTokenView(APIView):
         if not project.has_permission(request.user):
             return Response(status=status.HTTP_403_FORBIDDEN)
 
+        require_access(request, 'tasks.view', project_id=project.pk, allow_embed=True)
         ttl = serializer.validated_data['ttl']
         token, expires_in = generate_react_code_token(request.user, project_id, ttl=ttl)
         return Response({'token': token, 'expires_in': expires_in})
@@ -185,6 +187,7 @@ class ReactCodeResolveView(ResolveStorageUriAPIMixin, APIView):
             return _add_cors_headers(Response(status=status.HTTP_404_NOT_FOUND))
 
         request.user = user
+        require_access(request, 'tasks.view', project_id=project.pk, allow_embed=True)
 
         # Authorize BEFORE serving anything. The token is minted for one (user, project)
         # pair, but permission can be revoked while the token is still valid, so the
@@ -284,6 +287,12 @@ class ReactCodeResolveView(ResolveStorageUriAPIMixin, APIView):
         except Exception as exc:
             logger.error(f'Error looking up FileUpload for {url_path}: {exc}')
             return _add_cors_headers(HttpResponse(status=500))
+
+        if enforced():
+            from tasks.models import Task
+
+            if not Task.objects.filter(project=project, file_upload=upload).exists():
+                return _add_cors_headers(HttpResponse(status=404))
 
         try:
             content_type, _ = mimetypes.guess_type(upload.file.name)

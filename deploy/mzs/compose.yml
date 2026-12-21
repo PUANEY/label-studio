@@ -17,6 +17,7 @@ x-label-studio: &label-studio
     SECURE_PROXY_SSL_HEADER: HTTP_X_FORWARDED_PROTO,https
     LABEL_STUDIO_LOCAL_FILES_SERVING_ENABLED: "false"
     LABEL_STUDIO_DISABLE_SIGNUP_WITHOUT_LINK: "true"
+    MZS_ACCESS_ENFORCED: ${MZS_ACCESS_ENFORCED:-false}
     SKIP_DB_MIGRATIONS: "true"
     MZS_PRIVATE_STORAGE_ROOT: /var/lib/mzs/private
   secrets: [db_app_password, redis_password, django_secret_key]

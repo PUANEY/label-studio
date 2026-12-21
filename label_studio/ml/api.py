@@ -16,13 +16,46 @@ from ml.serializers import (
     MLBackendTrainRequestSerializer,
     MLInteractiveAnnotatingRequest,
 )
+from mzs.access.legacy import enforced, require
 from projects.models import Project, Task
 from rest_framework import generics, status
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 logger = logging.getLogger(__name__)
+
+_BIND_CAPABILITIES = ('models.manage', 'projects.change', 'models.bind')
+_PREDICT_CAPABILITIES = ('prelabel.run', 'predictions.manage')
+
+
+def _current_organization_id(request):
+    user = request.user
+    if (
+        not user.is_authenticated
+        or not user.is_active
+        or not user.active_organization_id
+        or getattr(request, 'embed_project_id', None) is not None
+    ):
+        raise PermissionDenied()
+    return user.active_organization_id
+
+
+def _require_project_access(request, project_id, *codes):
+    if enforced():
+        from mzs.access.policy import has_capability
+
+        if not has_capability(request.user, 'projects.view', project_id=project_id):
+            raise NotFound()
+        require(request, *codes, project_id=project_id)
+
+
+def _get_backend(request, pk):
+    queryset = MLBackend.objects.all()
+    if enforced():
+        queryset = queryset.filter(project__organization_id=_current_organization_id(request))
+    return generics.get_object_or_404(queryset, pk=pk)
 
 
 @method_decorator(
@@ -81,8 +114,12 @@ class MLBackendListAPI(generics.ListCreateAPIView):
             return MLBackend.objects.none()
 
         project_pk = self.request.query_params.get('project')
-        project = generics.get_object_or_404(Project, pk=project_pk)
+        projects = Project.objects.all()
+        if enforced():
+            projects = projects.filter(organization_id=_current_organization_id(self.request))
+        project = generics.get_object_or_404(projects, pk=project_pk)
 
+        _require_project_access(self.request, project.pk, 'models.view')
         self.check_object_permissions(self.request, project)
 
         ml_backends = project.update_ml_backends_state()
@@ -92,10 +129,20 @@ class MLBackendListAPI(generics.ListCreateAPIView):
     def create(self, request, *args, **kwargs):
         # MLBackendSerializer.validate() calls setup() on the submitted URL, sending it the
         # project's labeling config, so authorize the target project before that runs.
+        projects = Project.objects.all()
+        if enforced():
+            projects = projects.filter(organization_id=_current_organization_id(request))
         try:
-            project = Project.objects.filter(pk=request.data.get('project')).first()
-        except (AttributeError, TypeError, ValueError):
-            project = None  # malformed payload: let the serializer reject it
+            project_id = request.data.get('project')
+            project = projects.filter(pk=project_id).first()
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            project_id, project = None, None
+        if enforced():
+            if project_id is None:
+                raise ValidationError({'project': 'A valid project ID is required.'})
+            if project is None:
+                raise NotFound('Project not found.')
+            _require_project_access(request, project.pk, *_BIND_CAPABILITIES)
         if project is not None:
             self.check_object_permissions(request, project)
         return super().create(request, *args, **kwargs)
@@ -178,8 +225,16 @@ class MLBackendDetailAPI(generics.RetrieveUpdateDestroyAPIView):
     permission_required = all_permissions.projects_change
     queryset = MLBackend.objects.all()
 
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if enforced() and not getattr(self, 'swagger_fake_view', False):
+            queryset = queryset.filter(project__organization_id=_current_organization_id(self.request))
+        return queryset
+
     def get_object(self):
         ml_backend = super(MLBackendDetailAPI, self).get_object()
+        codes = ('models.view',) if self.request.method in ('GET', 'HEAD') else _BIND_CAPABILITIES
+        _require_project_access(self.request, ml_backend.project_id, *codes)
         ml_backend.update_state()
         return ml_backend
 
@@ -230,7 +285,8 @@ class MLBackendTrainAPI(APIView):
     permission_required = all_permissions.projects_change
 
     def post(self, request, *args, **kwargs):
-        ml_backend = generics.get_object_or_404(MLBackend, pk=self.kwargs['pk'])
+        ml_backend = _get_backend(request, self.kwargs['pk'])
+        _require_project_access(request, ml_backend.project_id, 'models.manage', 'projects.change')
         self.check_object_permissions(self.request, ml_backend)
 
         ml_backend.train()
@@ -276,7 +332,8 @@ class MLBackendPredictTestAPI(APIView):
     permission_required = all_permissions.projects_change
 
     def post(self, request, *args, **kwargs):
-        ml_backend = generics.get_object_or_404(MLBackend, pk=self.kwargs['pk'])
+        ml_backend = _get_backend(request, self.kwargs['pk'])
+        _require_project_access(request, ml_backend.project_id, *_PREDICT_CAPABILITIES, 'models.manage')
         self.check_object_permissions(self.request, ml_backend)
 
         random = request.query_params.get('random', False)
@@ -364,12 +421,15 @@ class MLBackendInteractiveAnnotating(APIView):
         Send a request to the machine learning backend set up to be used for interactive preannotations to retrieve a
         predicted region based on annotator input.
         """
-        ml_backend = generics.get_object_or_404(MLBackend, pk=self.kwargs['pk'])
+        ml_backend = _get_backend(request, self.kwargs['pk'])
+        _require_project_access(request, ml_backend.project_id, *_PREDICT_CAPABILITIES, 'tasks.view')
         self.check_object_permissions(self.request, ml_backend)
         serializer = MLInteractiveAnnotatingRequest(data=request.data)
         serializer.is_valid(raise_exception=True)
 
         task = self._get_task(ml_backend, serializer.validated_data)
+        if enforced() and (task.project_id != ml_backend.project_id or not task.has_permission(request.user)):
+            raise NotFound()
         context = self._get_credentials(request, serializer.validated_data.get('context', {}), task.project)
 
         result = ml_backend.interactive_annotating(task, context, user=request.user)
@@ -417,7 +477,8 @@ class MLBackendVersionsAPI(generics.RetrieveAPIView):
     permission_required = all_permissions.projects_change
 
     def get(self, request, *args, **kwargs):
-        ml_backend = generics.get_object_or_404(MLBackend, pk=self.kwargs['pk'])
+        ml_backend = _get_backend(request, self.kwargs['pk'])
+        _require_project_access(request, ml_backend.project_id, 'models.view')
         self.check_object_permissions(self.request, ml_backend)
         versions_response = ml_backend.get_versions()
         if versions_response.status_code == 200:

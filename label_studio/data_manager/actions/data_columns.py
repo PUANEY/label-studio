@@ -9,6 +9,7 @@ from core.redis import start_job_async_or_sync
 from core.utils.common import batched_iterator
 from core.utils.iterators import iterate_queryset
 from data_manager.actions import DataManagerAction
+from data_manager.actions._worker_access import authorize_worker
 from data_manager.column_names import UNQUERYABLE_COLUMN_NAME_CHARACTERS, is_queryable_column_name
 from data_manager.prepare_params import PrepareParams
 from django.conf import settings
@@ -16,6 +17,7 @@ from django.db import transaction
 from django.db.models import Case, F, Func, JSONField, Value, When
 from django.db.models.functions import Cast, Coalesce
 from django.utils.timezone import now
+from mzs.access.legacy import enforced
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from tasks.models import Task
 
@@ -256,10 +258,17 @@ def _apply_column_mutation(project, queryset, size, mode, value_name, value, val
         _set_data_value(queryset, value_name, value)
 
 
-def _complete_column_mutation_job(project_id, mode, value_name, value, value_type, mutation_scope):
+def _complete_column_mutation_job(
+    project_id, mode, value_name, value, value_type, mutation_scope, actor_id=None, organization_id=None
+):
     from projects.models import Project
 
-    project = Project.objects.get(id=project_id)
+    if enforced():
+        project = authorize_worker(project_id, organization_id, actor_id, 'tasks.change', 'projects.change')
+        if not add_or_modify_columns_enabled(project):
+            raise PermissionDenied()
+    else:
+        project = Project.objects.get(id=project_id)
     selected_queryset = _reconstruct_mutation_queryset(project, mutation_scope)
     _apply_column_mutation(
         project,
@@ -278,7 +287,9 @@ def _can_stage_column_mutation(project, queryset, mode):
     return threshold > 0 and target_queryset.order_by().values('id')[threshold : threshold + 1].exists()
 
 
-def _stage_column_mutation(project, queryset, mutation_scope, request_data, mode, value_name, value, value_type):
+def _stage_column_mutation(
+    project, queryset, mutation_scope, request_data, mode, value_name, value, value_type, actor_id=None
+):
     # visibleTaskIds is an optional optimization: the Data Manager sends the current page so those
     # rows update synchronously before the background job runs. Direct API callers may omit it (or
     # send an unexpected shape), so coerce leniently — a missing/invalid page just stages nothing and
@@ -312,6 +323,8 @@ def _stage_column_mutation(project, queryset, mutation_scope, request_data, mode
         value,
         value_type,
         mutation_scope,
+        actor_id=actor_id,
+        **({'organization_id': project.organization_id, 'job_tenant': project.organization_id} if enforced() else {}),
         queue_name='low',
         job_timeout=60 * 60,
     )
@@ -329,7 +342,15 @@ def add_data_field(project, queryset, **kwargs):
     if _can_stage_column_mutation(project, queryset, mode):
         mutation_scope = _serialize_mutation_scope(kwargs.get('prepare_params'))
         is_async = _stage_column_mutation(
-            project, queryset, mutation_scope, request.data, mode, value_name, value, value_type
+            project,
+            queryset,
+            mutation_scope,
+            request.data,
+            mode,
+            value_name,
+            value,
+            value_type,
+            actor_id=request.user.pk if enforced() else None,
         )
         return {
             'response_code': 200,

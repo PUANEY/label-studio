@@ -1,11 +1,10 @@
 """This file and its contents are licensed under the Apache License 2.0. Please see the included NOTICE for copyright information and LICENSE for a copy of the license."""
 
-from os.path import join
+from re import escape
 
 from django.conf import settings
 from django.conf.urls import include
 from django.urls import path, re_path
-from django.views.static import serve
 from rest_framework import routers
 from users import api, views
 from users.product_tours import api as product_tours_api
@@ -30,16 +29,7 @@ urlpatterns = [
     # Product tours
     path('api/current-user/product-tour', product_tours_api.ProductTourAPI.as_view(), name='product-tour'),
     path('api/current-user/hotkeys/', api.UserHotkeysAPI.as_view(), name='current-user-hotkeys'),
+    re_path(
+        rf'^data/{escape(settings.AVATAR_PATH)}/(?P<path>.*)$', api.AvatarFileAPI.as_view(), name='user-avatar-file'
+    ),
 ]
-
-# When CLOUD_FILE_STORAGE_ENABLED is set, avatars are uploaded to cloud storage with a different URL pattern.
-# This local serving pattern is unnecessary for environments with cloud storage enabled.
-if not settings.CLOUD_FILE_STORAGE_ENABLED:
-    urlpatterns += [
-        # avatars
-        re_path(
-            r'^data/' + settings.AVATAR_PATH + '/(?P<path>.*)$',
-            serve,
-            kwargs={'document_root': join(settings.MEDIA_ROOT, settings.AVATAR_PATH)},
-        ),
-    ]

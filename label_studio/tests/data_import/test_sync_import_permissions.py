@@ -1,0 +1,78 @@
+import json
+from unittest.mock import patch
+
+import pytest
+from data_import.models import FileUpload
+from django.core.files.uploadedfile import SimpleUploadedFile
+from organizations.tests.factories import OrganizationFactory
+from projects.models import Project
+from projects.tests.factories import ProjectFactory
+from rest_framework.test import APIClient
+from tasks.models import Task
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('nested_field', ['annotations', 'predictions'])
+@pytest.mark.parametrize('commit', [True, False])
+def test_denied_sync_import_discards_only_request_uploads(settings, tmp_path, nested_field, commit):
+    settings.MZS_ACCESS_ENFORCED = True
+    settings.VERSION_EDITION = 'Community'
+    settings.MEDIA_ROOT = tmp_path
+    organization = OrganizationFactory()
+    project = ProjectFactory(organization=organization)
+    actor = organization.created_by
+    existing = FileUpload.objects.create(
+        project=project, user=actor, file=SimpleUploadedFile('existing.json', b'[]')
+    )
+    client = APIClient()
+    client.force_authenticate(actor)
+    content = json.dumps([{'data': {'text': 'sample'}, nested_field: [{'result': []}]}]).encode()
+
+    with patch.multiple(
+        'mzs.access.policy',
+        visible_projects=lambda user: Project.objects.filter(organization=organization),
+        has_capability=lambda user, code, project_id=None: code == 'tasks.create',
+    ):
+        response = client.post(
+            f'/api/projects/{project.pk}/import?commit_to_project={str(commit).lower()}',
+            {
+                'first': SimpleUploadedFile('ordinary.json', b'[{"data": {"text": "ordinary"}}]'),
+                'second': SimpleUploadedFile('nested.json', content),
+            },
+            format='multipart',
+        )
+
+    assert response.status_code == 403
+    assert list(FileUpload.objects.filter(project=project).values_list('pk', flat=True)) == [existing.pk]
+    assert {path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob('*') if path.is_file()} == {
+        existing.file.name
+    }
+    assert not Task.objects.filter(project=project).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('commit', [True, False])
+def test_underlying_task_permission_keeps_ordinary_upload(settings, tmp_path, commit):
+    settings.MZS_ACCESS_ENFORCED = True
+    settings.VERSION_EDITION = 'Community'
+    settings.MEDIA_ROOT = tmp_path
+    organization = OrganizationFactory()
+    project = ProjectFactory(organization=organization)
+    client = APIClient()
+    client.force_authenticate(organization.created_by)
+
+    with patch.multiple(
+        'mzs.access.policy',
+        visible_projects=lambda user: Project.objects.filter(organization=organization),
+        has_capability=lambda user, code, project_id=None: code == 'tasks.create',
+    ):
+        response = client.post(
+            f'/api/projects/{project.pk}/import?commit_to_project={str(commit).lower()}',
+            {'file': SimpleUploadedFile('ordinary.json', b'[{"data": {"text": "ordinary"}}]')},
+            format='multipart',
+        )
+
+    assert response.status_code == 201
+    upload = FileUpload.objects.get(project=project, pk=response.json()['file_upload_ids'][0])
+    assert upload.file.storage.exists(upload.file.name)
+    assert Task.objects.filter(project=project, file_upload=upload).count() == int(commit)

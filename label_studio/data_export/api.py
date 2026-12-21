@@ -18,19 +18,21 @@ from django.core.files import File
 from django.core.files.storage import FileSystemStorage
 from django.db import transaction
 from django.db.models import Prefetch
-from django.http import FileResponse, HttpResponse
+from django.http import FileResponse, Http404, HttpResponse
 from django.utils.decorators import method_decorator
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
+from mzs.access.legacy_storage import LegacyProjectAccessMixin, enforced, require_access, require_worker_access
 from projects.models import Project
 from ranged_fileresponse import RangedFileResponse
 from rest_framework import generics, status
-from rest_framework.exceptions import APIException, NotFound, ValidationError
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from tasks.models import Task
 
 from .functions import get_export_hostname
+from .legacy_files import legacy_export_name, legacy_export_project_id, legacy_exports_for_project
 from .models import ConvertedFormat, DataExport, Export, delete_file_from_storage
 from .serializers import (
     ExportConvertSerializer,
@@ -87,7 +89,8 @@ class ExportFileDeleteError(APIException):
         },
     ),
 )
-class ExportFormatsListAPI(generics.RetrieveAPIView):
+class ExportFormatsListAPI(LegacyProjectAccessMixin, generics.RetrieveAPIView):
+    legacy_project_permissions = {'GET': ('deliveries.view',)}
     permission_required = all_permissions.projects_view
 
     def get_queryset(self):
@@ -182,7 +185,8 @@ class ExportFormatsListAPI(generics.RetrieveAPIView):
         },
     ),
 )
-class ExportAPI(generics.RetrieveAPIView):
+class ExportAPI(LegacyProjectAccessMixin, generics.RetrieveAPIView):
+    legacy_project_permissions = {'GET': ('deliveries.create', 'deliveries.download')}
     permission_required = all_permissions.projects_change
 
     def get_queryset(self):
@@ -275,15 +279,17 @@ class ExportAPI(generics.RetrieveAPIView):
 #     ),
 # ) just in case we put it back in swagger API docs
 @extend_schema(exclude=True)
-class ProjectExportFiles(generics.RetrieveAPIView):
+class ProjectExportFiles(LegacyProjectAccessMixin, generics.RetrieveAPIView):
+    legacy_project_permissions = {'GET': ('deliveries.download',)}
     permission_required = all_permissions.projects_change
 
     def get_queryset(self):
         return Project.objects.filter(organization=self.request.user.active_organization)
 
     def get(self, request, *args, **kwargs):
-        # project permission check
-        self.get_object()
+        project = self.get_object()
+        if enforced():
+            return Response({'export_files': legacy_exports_for_project(project.pk)})
 
         paths = []
         for name in os.listdir(settings.EXPORT_DIR):
@@ -305,6 +311,17 @@ class ProjectExportFilesAuthCheck(APIView):
 
     def get(self, request, *args, **kwargs):
         """Get export files list"""
+        if enforced():
+            name = legacy_export_name(request.META.get('HTTP_X_ORIGINAL_URI', ''))
+            project_id = legacy_export_project_id(name) if name is not None else None
+            if project_id is None:
+                return Response(status=status.HTTP_403_FORBIDDEN)
+            try:
+                require_access(request, 'deliveries.download', project_id=project_id)
+            except (Http404, PermissionDenied):
+                # nginx auth_request expects a denial status, including for invisible projects.
+                return Response(status=status.HTTP_403_FORBIDDEN)
+            return Response({'detail': 'auth ok'}, status=status.HTTP_200_OK)
         original_url = request.META['HTTP_X_ORIGINAL_URI']
         filename = original_url.replace('/export/', '')
         project_id = filename.split('-')[0]
@@ -374,7 +391,8 @@ class ProjectExportFilesAuthCheck(APIView):
         },
     ),
 )
-class ExportListAPI(GetParentObjectMixin, generics.ListCreateAPIView):
+class ExportListAPI(LegacyProjectAccessMixin, GetParentObjectMixin, generics.ListCreateAPIView):
+    legacy_project_permissions = {'GET': ('deliveries.view',), 'POST': ('deliveries.create',)}
     queryset = Export.objects.all().order_by('-created_at')
     serializer_class = ExportSerializer
     permission_required = all_permissions.projects_change
@@ -474,7 +492,8 @@ class ExportListAPI(GetParentObjectMixin, generics.ListCreateAPIView):
         },
     ),
 )
-class ExportDetailAPI(generics.RetrieveDestroyAPIView):
+class ExportDetailAPI(LegacyProjectAccessMixin, generics.RetrieveDestroyAPIView):
+    legacy_project_permissions = {'GET': ('deliveries.view',), 'DELETE': ('deliveries.manage',)}
     queryset = Export.objects.all()
     project_model = Project
     serializer_class = ExportSerializer
@@ -563,7 +582,8 @@ class ExportDetailAPI(generics.RetrieveDestroyAPIView):
         },
     ),
 )
-class ExportDownloadAPI(generics.RetrieveAPIView):
+class ExportDownloadAPI(LegacyProjectAccessMixin, generics.RetrieveAPIView):
+    legacy_project_permissions = {'GET': ('deliveries.download',)}
     queryset = Export.objects.all()
     project_model = Project
     serializer_class = None
@@ -659,6 +679,11 @@ def async_convert(converted_format_id, export_type, project, hostname, download_
         if converted_format.status != ConvertedFormat.Status.CREATED:
             logger.error(f'Conversion for export id {converted_format.export.id} to {export_type} already started')
             return
+        require_worker_access(
+            converted_format.created_by_id, project.organization_id, converted_format.export.project_id, 'deliveries.create'
+        )
+        if enforced() and converted_format.export.project_id != project.pk:
+            raise NotFound()
         converted_format.status = ConvertedFormat.Status.IN_PROGRESS
         converted_format.save(update_fields=['status'])
 
@@ -737,10 +762,17 @@ def set_convert_background_failure(job, connection, type, value, traceback_obj):
         },
     ),
 )
-class ExportConvertAPI(generics.CreateAPIView):
+class ExportConvertAPI(LegacyProjectAccessMixin, generics.CreateAPIView):
+    legacy_project_permissions = {'POST': ('deliveries.create',)}
     queryset = Export.objects.all()
     lookup_url_kwarg = 'export_pk'
     permission_required = all_permissions.projects_change
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if enforced():
+            return queryset.filter(project_id=self.kwargs['pk'])
+        return queryset
 
     def post(self, request, *args, **kwargs):
         snapshot = self.get_object()

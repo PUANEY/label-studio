@@ -49,14 +49,16 @@ class TestOrganizationMember(TestCase):
 
         membership = OrganizationMember.objects.get(user=user, organization=organization)
         with mock.patch.object(user.avatar.storage, 'delete') as storage_delete:
-            membership.soft_delete()
+            with self.captureOnCommitCallbacks(execute=True):
+                membership.soft_delete()
+                storage_delete.assert_not_called()
+            storage_delete.assert_called_once_with('avatars/test.png')
 
         user.refresh_from_db()
         membership.refresh_from_db()
         assert membership.deleted_at is not None
         assert user.active_organization is None
         assert not user.avatar
-        storage_delete.assert_called_once_with('avatars/test.png')
         assert not TaskLock.objects.filter(pk=task_lock.pk).exists()
 
     def test_soft_delete_keeps_active_organization_when_removed_from_another(self):

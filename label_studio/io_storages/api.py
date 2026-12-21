@@ -11,6 +11,7 @@ from core.utils.io import read_yaml
 from django.conf import settings
 from drf_spectacular.utils import extend_schema
 from io_storages.serializers import ExportStorageSerializer, ImportStorageSerializer
+from mzs.access.legacy_storage import enforced, require_access
 from projects.models import Project
 from rest_framework import generics, status
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
@@ -20,8 +21,30 @@ from rest_framework.response import Response
 logger = logging.getLogger(__name__)
 
 
-class StorageCreateMixin:
+class StorageAccessMixin:
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        require_access(request, 'storages.manage')
+
+    def update(self, request, *args, **kwargs):
+        if enforced():
+            from io_storages.functions import check_storage_request_scope
+
+            check_storage_request_scope(request, self.serializer_class, instance=self.get_object())
+        return super().update(request, *args, **kwargs)
+
+    def check_object_permissions(self, request, obj):
+        if enforced():
+            project_id = obj.pk if isinstance(obj, Project) else obj.project_id
+            require_access(request, 'storages.manage', project_id=project_id)
+        super().check_object_permissions(request, obj)
+
+
+class StorageCreateMixin(StorageAccessMixin):
     def create(self, request, *args, **kwargs):
+        from io_storages.functions import check_storage_request_scope
+
+        check_storage_request_scope(request, self.serializer_class)
         # serializer validation copies credentials from the storage passed in `id`
         storage_id = request.data.get('id')
         if storage_id:
@@ -65,7 +88,7 @@ class ImportStorageListAPI(StorageCreateMixin, generics.ListCreateAPIView):
         super().perform_create(serializer)
 
 
-class ImportStorageDetailAPI(generics.RetrieveUpdateDestroyAPIView):
+class ImportStorageDetailAPI(StorageAccessMixin, generics.RetrieveUpdateDestroyAPIView):
     """RUD storage by pk specified in URL"""
 
     permission_required = ViewClassPermission(
@@ -118,11 +141,11 @@ class ExportStorageListAPI(StorageCreateMixin, generics.ListCreateAPIView):
             raise ValidationError(exc)
 
         storage = serializer.save()
-        if settings.SYNC_ON_TARGET_STORAGE_CREATION:
+        if settings.SYNC_ON_TARGET_STORAGE_CREATION and not enforced():
             storage.sync()
 
 
-class ExportStorageDetailAPI(generics.RetrieveUpdateDestroyAPIView):
+class ExportStorageDetailAPI(StorageAccessMixin, generics.RetrieveUpdateDestroyAPIView):
     """RUD storage by pk specified in URL"""
 
     permission_required = ViewClassPermission(
@@ -139,7 +162,7 @@ class ExportStorageDetailAPI(generics.RetrieveUpdateDestroyAPIView):
         return super(ExportStorageDetailAPI, self).put(request, *args, **kwargs)
 
 
-class ImportStorageSyncAPI(generics.GenericAPIView):
+class ImportStorageSyncAPI(StorageAccessMixin, generics.GenericAPIView):
     permission_required = ViewClassPermission(
         POST=all_permissions.storages_sync,
     )
@@ -152,6 +175,7 @@ class ImportStorageSyncAPI(generics.GenericAPIView):
 
     def post(self, request, *args, **kwargs):
         storage = self.get_object()
+        require_access(request, 'tasks.create', project_id=storage.project_id)
         # check connectivity & access, raise an exception if not satisfied
         if not storage.synchronizable:
             response_data = {'message': f'Storage {str(storage.id)} is not synchronizable'}
@@ -162,12 +186,15 @@ class ImportStorageSyncAPI(generics.GenericAPIView):
             if error:
                 return Response(status=status.HTTP_409_CONFLICT, data={'message': error})
         storage.validate_connection()
-        storage.sync()
+        if enforced():
+            storage.sync(actor_id=request.user.pk)
+        else:
+            storage.sync()
         storage.refresh_from_db()
         return Response(self.serializer_class(storage).data)
 
 
-class ExportStorageSyncAPI(generics.GenericAPIView):
+class ExportStorageSyncAPI(StorageAccessMixin, generics.GenericAPIView):
     permission_required = ViewClassPermission(
         POST=all_permissions.storages_sync,
     )
@@ -180,17 +207,21 @@ class ExportStorageSyncAPI(generics.GenericAPIView):
 
     def post(self, request, *args, **kwargs):
         storage = self.get_object()
+        require_access(request, 'deliveries.create', project_id=storage.project_id)
         # check connectivity & access, raise an exception if not satisfied
         if not storage.synchronizable:
             response_data = {'message': f'Storage {str(storage.id)} is not synchronizable'}
             return Response(status=status.HTTP_400_BAD_REQUEST, data=response_data)
         storage.validate_connection()
-        storage.sync()
+        if enforced():
+            storage.sync(actor_id=request.user.pk)
+        else:
+            storage.sync()
         storage.refresh_from_db()
         return Response(self.serializer_class(storage).data)
 
 
-class StorageValidateAPI(generics.CreateAPIView):
+class StorageValidateAPI(StorageAccessMixin, generics.CreateAPIView):
     permission_required = all_permissions.storages_change
     parser_classes = (JSONParser, FormParser, MultiPartParser)
 
@@ -202,7 +233,7 @@ class StorageValidateAPI(generics.CreateAPIView):
 
 
 @extend_schema(exclude=True)
-class ImportStorageListFilesAPI(generics.CreateAPIView):
+class ImportStorageListFilesAPI(StorageAccessMixin, generics.CreateAPIView):
     permission_required = all_permissions.storages_change
     parser_classes = (JSONParser, FormParser, MultiPartParser)
     serializer_class = None  # Default serializer
@@ -243,7 +274,7 @@ class ImportStorageListFilesAPI(generics.CreateAPIView):
 
 
 @extend_schema(exclude=True)
-class StorageFormLayoutAPI(generics.RetrieveAPIView):
+class StorageFormLayoutAPI(StorageAccessMixin, generics.RetrieveAPIView):
     permission_required = all_permissions.storages_change
     parser_classes = (JSONParser, FormParser, MultiPartParser)
     storage_type = None

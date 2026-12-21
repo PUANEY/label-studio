@@ -37,6 +37,7 @@ from label_studio_sdk.label_interface.control_tags import (
     VideoRectangleTag,
 )
 from organizations.models import Organization
+from mzs.access.legacy import capable, enforced
 from projects.models import Project, ProjectImport, ProjectOnboarding, ProjectReimport, ProjectSummary
 from rest_flex_fields import FlexFieldsModelSerializer
 from rest_framework import serializers
@@ -265,6 +266,19 @@ class ProjectSerializer(FlexFieldsModelSerializer):
             data['expert_instruction'] = sanitize_expert_instruction(
                 instruction, self._allows_unsafe_instruction_tags(getattr(instance, 'organization_id', None))
             )
+        request = self.context.get('request')
+        if enforced() and request is not None:
+            for code, fields in (
+                ('tasks.view', ('task_number',)),
+                ('annotations.view', (
+                    'finished_task_number', 'total_annotations_number', 'num_tasks_with_annotations',
+                    'useful_annotation_number', 'ground_truth_number', 'skipped_annotations_number',
+                )),
+                ('predictions.view', ('total_predictions_number',)),
+            ):
+                if not capable(request, code, instance.pk):
+                    for field in fields:
+                        data.pop(field, None)
         return data
 
     def _allows_unsafe_instruction_tags(self, organization_id):
@@ -439,6 +453,19 @@ class ProjectLabelConfigSerializer(serializers.Serializer):
 
 
 class ProjectSummarySerializer(serializers.ModelSerializer):
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get('request')
+        if enforced() and request is not None:
+            for code, fields in (
+                ('tasks.view', ('all_data_columns', 'common_data_columns')),
+                ('annotations.view', ('created_annotations', 'created_labels', 'created_labels_drafts', 'dimension_value_counts')),
+            ):
+                if not capable(request, code, instance.project_id):
+                    for field in fields:
+                        data.pop(field, None)
+        return data
+
     class Meta:
         model = ProjectSummary
         fields = '__all__'

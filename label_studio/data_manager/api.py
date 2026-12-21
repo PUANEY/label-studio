@@ -1,6 +1,8 @@
 """This file and its contents are licensed under the Apache License 2.0. Please see the included NOTICE for copyright information and LICENSE for a copy of the license."""
 
+import json
 import logging
+from urllib.parse import unquote
 
 from core.current_request import CurrentContext
 from core.permissions import ViewClassPermission, all_permissions
@@ -24,6 +26,7 @@ from data_manager.serializers import (
     ViewSerializer,
 )
 from django.conf import settings
+from django.db import transaction
 from django.db.models import Count, Max, Prefetch, Sum
 from django.db.models.functions import Coalesce
 from django.utils.decorators import method_decorator
@@ -32,11 +35,12 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiExample, OpenApiParameter, OpenApiResponse, extend_schema
 from fsm.serializer_fields import fsm_state_fields_enabled
 from io_storages.functions import get_import_storage_link_prefetches
+from mzs.access.legacy import LegacyAccessMixin, capable, enforced, purge_confirmation, require, require_project, scoped_projects
 from projects.models import Project
 from projects.serializers import ProjectSerializer
 from rest_framework import generics, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
@@ -56,8 +60,11 @@ logger = logging.getLogger(__name__)
 
 
 @extend_schema(exclude=True)
-class ProjectUsersOptionsAPI(UserListMixin, generics.ListAPIView):
+class ProjectUsersOptionsAPI(LegacyAccessMixin, UserListMixin, generics.ListAPIView):
     """Lightweight project-scoped users transport for Data Manager filter options."""
+
+    legacy_methods = {'GET': ('projects.view', 'tasks.view')}
+    legacy_object = (Project, 'pk', 'pk')
 
     action = 'list'
     pagination_class = UsersListPagination
@@ -199,7 +206,8 @@ class ProjectUsersOptionsAPI(UserListMixin, generics.ListAPIView):
         },
     ),
 )
-class ViewAPI(viewsets.ModelViewSet):
+class ViewAPI(LegacyAccessMixin, viewsets.ModelViewSet):
+    legacy_methods = {'GET': ('tasks.view',), **dict.fromkeys(('POST', 'PATCH', 'PUT', 'DELETE'), ('tasks.view', 'projects.change'))}
     queryset = View.objects.none()
     serializer_class = ViewSerializer
     filter_backends = [DjangoFilterBackend]
@@ -219,6 +227,8 @@ class ViewAPI(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         project = serializer.validated_data.get('project')
+        if enforced():
+            require_project(self.request, project.pk, 'tasks.view', 'projects.change')
         self.check_object_permissions(self.request, project)
         max_order = View.objects.filter(project=project).aggregate(Max('order'))['order__max']
         order = (max_order if max_order is not None else -1) + 1
@@ -255,6 +265,7 @@ class ViewAPI(viewsets.ModelViewSet):
         project = generics.get_object_or_404(
             accessible_projects(request.user), pk=serializer.validated_data['project']
         )
+        require_project(request, serializer.validated_data['project'], 'tasks.view', 'projects.change')
         self.check_object_permissions(request, project)
         queryset = self.filter_queryset(self.get_queryset()).filter(project=project)
         queryset.all().delete()
@@ -280,11 +291,14 @@ class ViewAPI(viewsets.ModelViewSet):
         project_id = serializer.validated_data['project']
         view_ids = serializer.validated_data['ids']
 
+        require_project(request, project_id, 'tasks.view', 'projects.change')
         project = generics.get_object_or_404(accessible_projects(request.user), pk=project_id)
         self.check_object_permissions(request, project)
 
         queryset = self.filter_queryset(self.get_queryset()).filter(project=project)
         views = list(queryset.filter(id__in=view_ids))
+        if enforced() and {view.pk for view in views} != set(view_ids):
+            raise NotFound()
 
         # Update the order field for each view
         view_dict = {view.id: view for view in views}
@@ -297,9 +311,18 @@ class ViewAPI(viewsets.ModelViewSet):
 
         return Response(status=204)
 
+    def perform_update(self, serializer):
+        if enforced() and serializer.validated_data.get('project', serializer.instance.project) != serializer.instance.project:
+            raise ValidationError({'project': 'The project cannot be changed.'})
+        super().perform_update(serializer)
+
     def get_queryset(self):
-        accessible_ids = accessible_projects(self.request.user).values('id')
-        return View.objects.filter(project_id__in=accessible_ids).order_by('order', 'id')
+        projects = scoped_projects(self.request) if enforced() else accessible_projects(self.request.user)
+        queryset = View.objects.filter(project_id__in=projects.values('pk')).order_by('order', 'id')
+        if enforced() and 'pk' in self.kwargs:
+            view = generics.get_object_or_404(queryset, pk=self.kwargs['pk'])
+            require_project(self.request, view.project_id, *self.legacy_methods[self.request.method.replace('HEAD', 'GET')])
+        return queryset
 
 
 def _paginator_with_known_count(paginator_class, count):
@@ -430,14 +453,15 @@ class TaskPagination(PageNumberPagination):
     def get_paginated_response(self, data):
         response = {}
         if self.include_annotation_totals:
-            response['total_annotations'] = self.total_annotations
-            response['total_predictions'] = self.total_predictions
+            for field in getattr(self, 'mzs_visible_totals', ('total_annotations', 'total_predictions')):
+                response[field] = getattr(self, field)
         response['total'] = self.page.paginator.count
         response['tasks'] = data
         return Response(response)
 
 
-class TaskListAPI(generics.ListCreateAPIView):
+class TaskListAPI(LegacyAccessMixin, generics.ListCreateAPIView):
+    legacy_methods = {'GET': ('tasks.view',)}
     task_serializer_class = DataManagerTaskSerializer
     permission_required = ViewClassPermission(
         GET=all_permissions.tasks_view,
@@ -558,8 +582,18 @@ class TaskListAPI(generics.ListCreateAPIView):
             self.check_object_permissions(request, project)
         else:
             return Response({'detail': 'Neither project nor view id specified'}, status=404)
+        require_project(request, project.pk, 'tasks.view')
+        if enforced() and project_pk and view_pk:
+            generics.get_object_or_404(View, pk=view_pk, project=project)
+        if enforced():
+            self.paginator.mzs_visible_totals = {
+                field
+                for field, code in (('total_annotations', 'annotations.view'), ('total_predictions', 'predictions.view'))
+                if capable(request, code, project.pk)
+            }
         preset = get_task_list_preset(request)
         if preset is not None:
+            require_project(request, project.pk, 'annotations.view')
             self.validate_preset_request(request, preset)
         # get prepare params (from view or from payload directly)
         prepare_params = get_prepare_params(request, project)
@@ -598,7 +632,7 @@ class TaskListAPI(generics.ListCreateAPIView):
             page = [tasks_by_ids[_id] for _id in ids]
 
             # retrieve ML predictions if tasks don't have them
-            if not review and project.evaluate_predictions_automatically:
+            if not review and project.evaluate_predictions_automatically and not enforced():
                 # TODO MM TODO this needs a discussion, because I'd expect
                 # people to retrieve manually instead on DM load, plus it
                 # will slow down initial DM load
@@ -611,7 +645,7 @@ class TaskListAPI(generics.ListCreateAPIView):
             serializer = self.task_serializer_class(page, many=True, context=context)
             return self.get_paginated_response(serializer.data)
         # all tasks
-        if project.evaluate_predictions_automatically:
+        if project.evaluate_predictions_automatically and not enforced():
             evaluate_predictions(queryset.filter(predictions__isnull=True))
         queryset = Task.prepared.annotate_queryset(
             queryset, fields_for_evaluation=fields_for_evaluation, all_fields=all_fields, request=request
@@ -680,11 +714,13 @@ class TaskListAPI(generics.ListCreateAPIView):
         },
     ),
 )
-class ProjectColumnsAPI(APIView):
+class ProjectColumnsAPI(LegacyAccessMixin, APIView):
+    legacy_methods = {'GET': ()}
     permission_required = all_permissions.projects_view
 
     def get(self, request):
-        pk = int_from_request(request.GET, 'project', 1)
+        pk = int_from_request(request.GET, 'project', 0 if enforced() else 1)
+        require_project(request, pk, 'projects.view', 'tasks.view')
         project = generics.get_object_or_404(Project, pk=pk)
         self.check_object_permissions(request, project)
         GET_ALL_COLUMNS = load_func(settings.DATA_MANAGER_GET_ALL_COLUMNS)
@@ -703,20 +739,22 @@ class ProjectColumnsAPI(APIView):
         },
     ),
 )
-class ProjectStateAPI(APIView):
+class ProjectStateAPI(LegacyAccessMixin, APIView):
+    legacy_methods = {'GET': ()}
     permission_required = all_permissions.projects_view
 
     def get(self, request):
-        pk = int_from_request(request.GET, 'project', 1)  # replace 1 to None, it's for debug only
+        pk = int_from_request(request.GET, 'project', 0 if enforced() else 1)
+        require_project(request, pk, 'projects.view', 'tasks.view')
         project = generics.get_object_or_404(Project, pk=pk)
         self.check_object_permissions(request, project)
-        data = ProjectSerializer(project).data
+        data = ProjectSerializer(project, context={'request': request}).data
 
         data.update(
             {
-                'can_delete_tasks': True,
-                'can_manage_annotations': True,
-                'can_manage_tasks': True,
+                'can_delete_tasks': capable(request, 'tasks.bulk_delete', pk) if enforced() else True,
+                'can_manage_annotations': capable(request, 'annotations.change', pk) if enforced() else True,
+                'can_manage_tasks': capable(request, 'tasks.change', pk) if enforced() else True,
                 'source_syncing': False,
                 'target_syncing': False,
                 'task_count': project.tasks.count(),
@@ -724,7 +762,48 @@ class ProjectStateAPI(APIView):
                 'config_has_control_tags': len(project.get_parsed_config()) > 0,
             }
         )
+        if enforced() and not capable(request, 'annotations.view', pk):
+            data.pop('annotation_count', None)
         return Response(data)
+
+
+DM_ACTION_CAPABILITIES = {
+    'next_task': ('annotations.create',),
+    'retrieve_tasks_predictions': ('prelabel.run', 'predictions.manage'),
+    'predictions_to_annotations': ('predictions.view', 'annotations.create'),
+    'delete_tasks': ('tasks.bulk_delete',),
+    'delete_tasks_annotations': ('annotations.delete',),
+    'delete_tasks_predictions': ('predictions.manage',),
+    'add_data_field': ('tasks.change', 'projects.change'),
+    'remove_duplicates': ('tasks.bulk_delete', 'annotations.change', 'projects.change'),
+    'cache_labels': ('annotations.view', 'tasks.change'),
+    'propagate_annotations': ('annotations.view', 'annotations.create'),
+    'rename_labels': ('annotations.change', 'projects.change'),
+}
+DM_PURGE_ACTIONS = {'delete_tasks', 'delete_tasks_annotations', 'delete_tasks_predictions'}
+DM_EXPLICIT_SELECTION_ACTIONS = DM_PURGE_ACTIONS | {'remove_duplicates'}
+
+
+def permitted_dm_action(request, project, action_id):
+    codes = DM_ACTION_CAPABILITIES.get(action_id)
+    return codes is not None and all(capable(request, code, project.pk) for code in codes)
+
+
+def explicit_dm_selection(request):
+    # Stored views provide filters and ordering, but never authorize destructive selection.
+    try:
+        payload = json.loads(unquote(request.GET['query'])) if 'query' in request.GET else request.data
+        selected = payload.get('selectedItems')
+        if isinstance(selected, str):
+            selected = json.loads(selected)
+    except (ValueError, AttributeError) as exc:
+        raise ValidationError('Invalid selectedItems.') from exc
+    if selected is None or (isinstance(selected, dict) and selected.get('all') is True):
+        return None
+    ids = selected.get('included') if isinstance(selected, dict) and selected.get('all') is False else None
+    if not isinstance(ids, list) or not ids or any(type(pk) is not int or pk <= 0 for pk in ids):
+        raise ValidationError('A nonempty list of explicit task IDs is required.')
+    return set(ids)
 
 
 @method_decorator(
@@ -870,7 +949,8 @@ class ProjectStateAPI(APIView):
         },
     ),
 )
-class ProjectActionsAPI(APIView):
+class ProjectActionsAPI(LegacyAccessMixin, APIView):
+    legacy_methods = {'GET': (), 'POST': ()}
     permission_required = ViewClassPermission(
         GET=all_permissions.projects_view,
         POST=all_permissions.projects_view,
@@ -878,17 +958,49 @@ class ProjectActionsAPI(APIView):
 
     def get(self, request):
         pk = int_from_request(request.GET, 'project', 0)
+        require_project(request, pk, 'tasks.view')
         project = generics.get_object_or_404(Project, pk=pk)
         self.check_object_permissions(request, project)
-        return Response(get_all_actions(request.user, project))
+        actions = get_all_actions(request.user, project)
+        if enforced():
+            actions = [action for action in actions if permitted_dm_action(request, project, action['id'])]
+        return Response(actions)
 
     def post(self, request):
         pk = int_from_request(request.GET, 'project', 0)
+        require_project(request, pk, 'tasks.view')
         project = generics.get_object_or_404(Project, pk=pk)
         self.check_object_permissions(request, project)
 
+        action_id = request.GET.get('id')
+        selected_ids = None
+        if enforced():
+            if action_id not in DM_ACTION_CAPABILITIES or action_id not in settings.DATA_MANAGER_ACTIONS:
+                raise PermissionDenied()
+            if action_id in DM_EXPLICIT_SELECTION_ACTIONS:
+                selected_ids = explicit_dm_selection(request)
+                if selected_ids is None:
+                    if action_id in DM_PURGE_ACTIONS:
+                        require(request, 'projects.purge', project_id=pk)
+                        return purge_confirmation()
+                    raise ValidationError('A nonempty list of explicit task IDs is required.')
+            if not permitted_dm_action(request, project, action_id):
+                raise PermissionDenied()
+            # next_task is intentionally hidden. For other entries preserve the existing
+            # discovery restrictions, including experimental and feature flags.
+            if action_id != 'next_task' and action_id not in {a['id'] for a in get_all_actions(request.user, project)}:
+                raise PermissionDenied()
+            if selected_ids is not None and Task.objects.filter(project=project, pk__in=selected_ids).count() != len(selected_ids):
+                raise NotFound()
+            if action_id == 'delete_tasks_annotations' and not capable(request, 'projects.change', pk):
+                if str(request.data.get('annotator')) != str(request.user.pk):
+                    raise PermissionDenied()
+
+        if enforced() and action_id == 'propagate_annotations':
+            generics.get_object_or_404(
+                Annotation, pk=request.data.get('source_annotation_id'), project=project, task__project=project
+            )
         # keep ordering only when needed, otherwise drop to avoid expensive sorts/annotations
-        action_id = request.GET.get('id', None)
         prepare_params = get_prepare_params(request, project)
         if action_id in ['next_task', 'remove_duplicates']:
             queryset = Task.prepared.only_filtered(prepare_params=prepare_params)
@@ -897,6 +1009,12 @@ class ProjectActionsAPI(APIView):
             queryset = Task.prepared.only_filtered(prepare_params=prepare_params)
             queryset = queryset.order_by()
 
+        if selected_ids is not None:
+            queryset = queryset.filter(pk__in=selected_ids)
+            if action_id in DM_PURGE_ACTIONS and queryset.count() == project.tasks.count():
+                require(request, 'projects.purge', project_id=pk)
+                return purge_confirmation()
+
         # wrong action id
         if action_id is None:
             response = {'detail': 'No action id "' + str(action_id) + '", use ?id=<action-id>'}
@@ -904,7 +1022,15 @@ class ProjectActionsAPI(APIView):
 
         # perform action and return the result dict
         kwargs = {'request': request, 'prepare_params': prepare_params}
-        result = perform_action(action_id, project, queryset, request.user, **kwargs)
+        if enforced() and action_id in {'predictions_to_annotations', 'propagate_annotations'}:
+            with transaction.atomic():
+                task_ids = list(
+                    project.tasks.filter(pk__in=queryset.order_by().values('pk'))
+                    .order_by('pk').select_for_update().values_list('pk', flat=True)
+                )
+                result = perform_action(action_id, project, project.tasks.filter(pk__in=task_ids), request.user, **kwargs)
+        else:
+            result = perform_action(action_id, project, queryset, request.user, **kwargs)
         code = result.pop('response_code', 200)
 
         return Response(result, status=code)
@@ -965,7 +1091,9 @@ class ProjectActionsAPI(APIView):
         },
     ),
 )
-class ProjectTaskDataColumnAPI(APIView):
+class ProjectTaskDataColumnAPI(LegacyAccessMixin, APIView):
+    legacy_methods = {'POST': ('tasks.change', 'projects.change')}
+    legacy_object = (Project, 'pk', 'pk')
     parser_classes = (JSONParser,)
     permission_required = ViewClassPermission(POST=all_permissions.projects_change)
 
@@ -977,6 +1105,10 @@ class ProjectTaskDataColumnAPI(APIView):
 
         serializer = TaskDataColumnSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        if enforced():
+            ids = serializer.validated_data['values'].keys()
+            if Task.objects.filter(project=project, pk__in=ids).count() != len(ids):
+                raise NotFound()
         result = set_task_data_column_values(
             project, serializer.validated_data['column_name'], serializer.validated_data['values']
         )
@@ -1012,14 +1144,21 @@ class ProjectTaskDataColumnAPI(APIView):
         },
     ),
 )
-class ProjectActionsFormAPI(APIView):
+class ProjectActionsFormAPI(LegacyAccessMixin, APIView):
+    legacy_methods = {'GET': ()}
     permission_required = ViewClassPermission(
         GET=all_permissions.projects_view,
     )
 
     def get(self, request, action_id):
         pk = int_from_request(request.GET, 'project', 0)
+        require_project(request, pk, 'tasks.view')
         project = generics.get_object_or_404(Project, pk=pk)
+        if enforced() and (
+            not permitted_dm_action(request, project, action_id)
+            or action_id not in {a['id'] for a in get_all_actions(request.user, project)}
+        ):
+            raise PermissionDenied()
         self.check_object_permissions(request, project)
 
         form = get_action_form(action_id, project, request.user)

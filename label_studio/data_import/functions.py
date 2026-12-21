@@ -9,6 +9,7 @@ from data_import.uploader import load_tasks_for_async_import_streaming
 from django.conf import settings
 from django.db import transaction
 from label_studio_sdk.label_interface import LabelInterface
+from mzs.access.legacy_storage import enforced, require_worker_access
 from projects.import_health import (
     claim_import_job_in_progress,
     mark_import_job_finished,
@@ -33,6 +34,28 @@ from .serializers import ImportApiSerializer
 logger = logging.getLogger(__name__)
 
 
+def validate_import_batch(tasks, project, actor_id, organization_id, *codes):
+    if not enforced():
+        return
+    required = set(codes)
+    upload_ids = set()
+    for task in tasks:
+        if not isinstance(task, dict):
+            continue
+        if task.get('annotations') or task.get('completions'):
+            required.add('annotations.create')
+        if task.get('predictions'):
+            required.add('predictions.manage')
+        upload_id = task.get('file_upload_id')
+        if upload_id is not None:
+            if type(upload_id) is not int:
+                raise ValidationError('file_upload_id must be an integer')
+            upload_ids.add(upload_id)
+    require_worker_access(actor_id, organization_id, project.pk, *sorted(required))
+    if FileUpload.objects.filter(project=project, pk__in=upload_ids).count() != len(upload_ids):
+        raise ValidationError('An upload does not belong to this project')
+
+
 def async_import_background(
     import_id, user_id, recalculate_stats_func: Optional[Callable[..., None]] = None, **kwargs
 ):
@@ -42,6 +65,9 @@ def async_import_background(
         except ProjectImport.DoesNotExist:
             logger.error(f'ProjectImport with id {import_id} not found, import processing failed')
             return
+        require_worker_access(
+            user_id, kwargs.get('actor_organization_id'), project_import.project_id, 'tasks.create'
+        )
         # Claim CREATED, or reclaim a false health-check FAILED so a live worker can run.
         if not claim_import_job_in_progress(project_import):
             logger.error(f'Processing import with id {import_id} already started')
@@ -50,7 +76,7 @@ def async_import_background(
     user = User.objects.get(id=user_id)
 
     logger.info(f'Using streaming import for project {project_import.project.id}')
-    _async_import_background_streaming(project_import, user)
+    _async_import_background_streaming(project_import, user, kwargs.get('actor_organization_id'))
 
 
 def set_import_background_failure(job, connection, type, value, _):
@@ -211,8 +237,9 @@ def _async_reimport_background_streaming(reimport, project, organization_id, use
         all_data_columns = set()
         all_created_task_ids = []
 
-        # Remove old tasks once before starting
+        # Recheck the actor immediately before removing existing tasks.
         with transaction.atomic():
+            require_worker_access(user.pk, organization_id, project.pk, 'tasks.create', 'tasks.change')
             project.remove_tasks_by_file_uploads(reimport.file_upload_ids)
 
         # Process tasks in batches
@@ -232,6 +259,7 @@ def _async_reimport_background_streaming(reimport, project, organization_id, use
                 # Lock summary for update to avoid race conditions
                 summary = ProjectSummary.objects.select_for_update().get(project=project)
 
+                validate_import_batch(batch_tasks, project, user.pk, organization_id, 'tasks.create', 'tasks.change')
                 # Serialize and save batch
                 serializer = ImportApiSerializer(
                     data=batch_tasks,
@@ -303,6 +331,7 @@ def _async_reimport_background_streaming(reimport, project, organization_id, use
             )
             logger.info('Tasks bulk_update finished (async streaming reimport)')
 
+            require_worker_access(user.pk, organization_id, project.pk, 'tasks.create', 'tasks.change')
             TaskSerializerBulk.post_process_custom_callback(project.id, user)
 
         # Update reimport with final statistics in the same terminal UPDATE.
@@ -320,6 +349,7 @@ def _async_reimport_background_streaming(reimport, project, organization_id, use
         logger.info(f'Streaming reimport {reimport.id} completed: {total_task_count} tasks imported')
 
         # Run post-processing
+        require_worker_access(user.pk, organization_id, project.pk, 'tasks.create', 'tasks.change')
         post_process_reimport(reimport)
 
     except Exception as e:
@@ -333,7 +363,7 @@ def _async_reimport_background_streaming(reimport, project, organization_id, use
         raise
 
 
-def _async_import_background_streaming(project_import, user):
+def _async_import_background_streaming(project_import, user, actor_organization_id=None):
     try:
         batch_size = settings.IMPORT_BATCH_SIZE
 
@@ -421,6 +451,7 @@ def _async_import_background_streaming(project_import, user):
                     ctx = {'project': project, 'defer_post_process_custom_callback': True}
                     if flag_set(FF_BROS_1092_IMPORT_UNKNOWN_COMPLETED_BY, user=user):
                         ctx['user'] = user
+                    validate_import_batch(batch_tasks, project, user.pk, actor_organization_id, 'tasks.create')
                     serializer = ImportApiSerializer(data=batch_tasks, many=True, context=ctx)
                     serializer.is_valid(raise_exception=True)
                     batch_db_tasks = serializer.save(project_id=project.id)
@@ -477,6 +508,7 @@ def _async_import_background_streaming(project_import, user):
             )
             logger.info('Tasks bulk_update finished (async streaming import)')
 
+            require_worker_access(user.pk, actor_organization_id, project.pk, 'tasks.create')
             TaskSerializerBulk.post_process_custom_callback(project.id, user)
 
         duration = time.time() - start
@@ -514,6 +546,7 @@ def async_reimport_background(reimport_id, organization_id, user, **kwargs):
         except ProjectReimport.DoesNotExist:
             logger.error(f'ProjectReimport with id {reimport_id} not found, import processing failed')
             return
+        require_worker_access(user.pk, organization_id, reimport.project_id, 'tasks.create', 'tasks.change')
         if not claim_import_job_in_progress(reimport):
             logger.error(f'Processing reimport with id {reimport_id} already started')
             return

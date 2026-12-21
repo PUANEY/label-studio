@@ -18,6 +18,7 @@ import rq
 import rq.exceptions
 from core.feature_flags import flag_set
 from core.redis import redis_connected, start_job_async_or_sync
+from mzs.access.legacy_storage import require_worker_access
 from core.utils.common import load_func
 from core.utils.iterators import iterate_queryset
 from core.utils.org_urls import build_org_url, get_org_origin, join_origin_and_path
@@ -898,7 +899,7 @@ class ImportStorage(Storage):
         """This is proto method - you can override it, or just replace ImportStorageLink by your own model"""
         self._scan_and_create_links(ImportStorageLink)
 
-    def sync(self):
+    def sync(self, *, actor_id=None):
         if redis_connected():
             if not self.info_set_queued():
                 return
@@ -906,6 +907,8 @@ class ImportStorage(Storage):
                 import_sync_background,
                 self.__class__,
                 self.id,
+                actor_id=actor_id,
+                actor_organization_id=self.project.organization_id,
                 queue_name='low',
                 meta={'project': self.project.id, 'storage': self.id},
                 project_id=self.project.id,
@@ -920,7 +923,9 @@ class ImportStorage(Storage):
                 logger.info(f'Start syncing storage {self}')
                 if not self.info_set_queued():
                     return
-                import_sync_background(self.__class__, self.id)
+                import_sync_background(
+                    self.__class__, self.id, actor_id=actor_id, actor_organization_id=self.project.organization_id
+                )
             except Exception:
                 # needed to facilitate debugging storage-related testcases, since otherwise no exception is logged
                 logger.debug(f'Storage {self} failed', exc_info=True)
@@ -948,8 +953,15 @@ class ProjectStorageMixin(models.Model):
         abstract = True
 
 
+def _require_storage_sync_access(storage, action, kwargs):
+    require_worker_access(
+        kwargs.get('actor_id'), kwargs.get('actor_organization_id'), storage.project_id, 'storages.manage', action
+    )
+
+
 def import_sync_background(storage_class, storage_id, timeout=settings.RQ_LONG_JOB_TIMEOUT, **kwargs):
     storage = storage_class.objects.get(id=storage_id)
+    _require_storage_sync_access(storage, 'tasks.create', kwargs)
     try:
         storage.scan_and_create_links()
     except UnsupportedFileFormatError:
@@ -962,11 +974,13 @@ def import_sync_background(storage_class, storage_id, timeout=settings.RQ_LONG_J
 
 def export_sync_background(storage_class, storage_id, **kwargs):
     storage = storage_class.objects.get(id=storage_id)
+    _require_storage_sync_access(storage, 'deliveries.create', kwargs)
     storage.save_all_annotations()
 
 
 def export_sync_only_new_background(storage_class, storage_id, **kwargs):
     storage = storage_class.objects.get(id=storage_id)
+    _require_storage_sync_access(storage, 'deliveries.create', kwargs)
     storage.save_only_new_annotations()
 
 
@@ -1229,7 +1243,7 @@ class ExportStorage(Storage, ProjectStorageMixin):
         )
         self.save_annotations(new_annotations)
 
-    def sync(self, save_only_new_annotations: bool = False):
+    def sync(self, save_only_new_annotations: bool = False, *, actor_id=None):
         if save_only_new_annotations:
             export_sync_fn = export_sync_only_new_background
         else:
@@ -1242,6 +1256,8 @@ class ExportStorage(Storage, ProjectStorageMixin):
                 export_sync_fn,
                 self.__class__,
                 self.id,
+                actor_id=actor_id,
+                actor_organization_id=self.project.organization_id,
                 queue_name='low',
                 job_timeout=settings.RQ_LONG_JOB_TIMEOUT,
                 project_id=self.project.id,
@@ -1255,7 +1271,9 @@ class ExportStorage(Storage, ProjectStorageMixin):
                 logger.info(f'Start syncing storage {self}')
                 if not self.info_set_queued():
                     return
-                export_sync_fn(self.__class__, self.id)
+                export_sync_fn(
+                    self.__class__, self.id, actor_id=actor_id, actor_organization_id=self.project.organization_id
+                )
             except Exception:
                 storage_background_failure(self)
 

@@ -250,6 +250,7 @@ INSTALLED_APPS = [
     'core',
     'users',
     'organizations',
+    'mzs.apps.MzsConfig',
     'data_import',
     'data_export',
     'projects',
@@ -283,6 +284,7 @@ MIDDLEWARE = [
     'core.middleware.DatabaseIsLockedRetryMiddleware',
     'core.current_request.ThreadLocalMiddleware',
     'jwt_auth.middleware.JWTAuthenticationMiddleware',
+    'mzs.access.route_gate.RouteGateMiddleware',
 ]
 
 # Extension points for downstream apps (e.g. enterprise features) to contribute extra noindex URL
@@ -393,6 +395,9 @@ TEMPLATES = [
         },
     }
 ]
+
+# MZS legacy authorization is enabled explicitly after the access rollout checks.
+MZS_ACCESS_ENFORCED = get_bool_env('MZS_ACCESS_ENFORCED', False)
 
 # OSS version does not support Redis
 REDIS_ENABLED = False

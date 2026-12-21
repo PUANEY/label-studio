@@ -1,22 +1,31 @@
 """This file and its contents are licensed under the Apache License 2.0. Please see the included NOTICE for copyright information and LICENSE for a copy of the license."""
 
 import logging
+from os.path import join
 
 from core.permissions import ViewClassPermission, all_permissions
 from django import forms
+from django.conf import settings
+from django.db import transaction
+from django.http import FileResponse, Http404
+from django.utils.cache import add_never_cache_headers
 from django.utils.decorators import method_decorator
+from django.views.static import serve
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
+from mzs.access.legacy import enforced, require
+from mzs.access.services import current_members, revoke_member
+from organizations.models import OrganizationMember
 from projects.models import ProjectHotkeyPreference
 from rest_framework import generics, viewsets
 from rest_framework.authtoken.models import Token
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException, MethodNotAllowed, PermissionDenied
+from rest_framework.exceptions import APIException, MethodNotAllowed, NotFound, PermissionDenied
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from users.functions import check_avatar
+from users.functions import can_read_avatar, check_avatar
 from users.hotkeys import get_hotkey_project
 from users.models import User
 from users.serializers import HotkeysSerializer, UserSerializer, UserSerializerUpdate, WhoAmIUserSerializer
@@ -136,12 +145,49 @@ class UserAPI(viewsets.ModelViewSet):
     )
     http_method_names = ['get', 'post', 'head', 'patch', 'delete']
 
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if not enforced():
+            return
+        require(request)
+        if not request.user.is_active:
+            raise PermissionDenied()
+        own_profile = self.action in {'retrieve', 'partial_update', 'avatar'} and kwargs.get('pk') == str(
+            request.user.pk
+        )
+        if self.action == 'avatar' and not own_profile:
+            raise NotFound()
+        if not own_profile:
+            require(request, 'system.users.manage')
+        if self.action == 'partial_update' and not own_profile:
+            # Profile fields belong to the global account, so a single organization
+            # cannot edit a user shared with another organization.
+            target = self.get_object()
+            if (
+                target.active_organization_id != request.user.active_organization_id
+                or OrganizationMember.objects.filter(user=target, deleted_at__isnull=True)
+                .exclude(organization_id=request.user.active_organization_id)
+                .exists()
+            ):
+                raise PermissionDenied('Edit shared accounts through their own profile')
+
+    def get_permissions(self):
+        if enforced():
+            # get_queryset scopes objects, including self-service without a membership.
+            return [IsAuthenticated()]
+        return super().get_permissions()
+
     def get_queryset(self):
-        return User.objects.filter(organizations=self.request.user.active_organization)
+        user = self.request.user
+        if enforced():
+            if self.action in {'retrieve', 'partial_update'} and self.kwargs.get('pk') == str(user.pk):
+                return User.objects.filter(pk=user.pk)
+            return User.objects.filter(pk__in=current_members(user.active_organization_id).values('user_id'))
+        return User.objects.filter(organizations=user.active_organization)
 
     @extend_schema(exclude=True)
     @action(detail=True, methods=['delete', 'post'], permission_required=all_permissions.avatar_any)
-    def avatar(self, request, pk):
+    def avatar(self, request, pk, format=None):
         if request.method == 'POST':
             try:
                 avatar = check_avatar(request.FILES)
@@ -173,26 +219,38 @@ class UserAPI(viewsets.ModelViewSet):
         return super(UserAPI, self).list(request, *args, **kwargs)
 
     def create(self, request, *args, **kwargs):
+        if enforced() and 'active_organization' in request.data:
+            if str(request.data['active_organization']) != str(request.user.active_organization_id):
+                raise PermissionDenied('Users can only be created in the current organization')
         return super(UserAPI, self).create(request, *args, **kwargs)
 
     def perform_create(self, serializer):
-        instance = serializer.save()
-        self.request.user.active_organization.add_user(instance)
+        organization = self.request.user.active_organization
+        if enforced():
+            with transaction.atomic():
+                instance = serializer.save(active_organization=organization)
+                if organization.add_user(instance) is None:
+                    raise PermissionDenied()
+        else:
+            instance = serializer.save()
+            organization.add_user(instance)
 
     def retrieve(self, request, *args, **kwargs):
         return super(UserAPI, self).retrieve(request, *args, **kwargs)
 
     def partial_update(self, request, *args, **kwargs):
-        result = super(UserAPI, self).partial_update(request, *args, **kwargs)
-
-        # throw MethodNotAllowed if read-only fields are attempted to be updated
+        # Reject protected fields before persisting any part of the request.
         read_only_fields = self.get_serializer_class().Meta.read_only_fields
+        if enforced():
+            read_only_fields = (*read_only_fields, 'active_organization')
         for field in read_only_fields:
             if field in request.data:
                 raise MethodNotAllowed('PATCH', detail=f'Cannot update read-only field: {field}')
 
+        result = super(UserAPI, self).partial_update(request, *args, **kwargs)
+
         # newsletters
-        if 'allow_newsletters' in request.data:
+        if 'allow_newsletters' in request.data and kwargs.get('pk') == str(request.user.pk):
             user = User.objects.get(id=request.user.id)  # we need an updated user
             request.user.advanced_json = {  # request.user instance will be unchanged in request all the time
                 'email': user.email,
@@ -203,6 +261,10 @@ class UserAPI(viewsets.ModelViewSet):
         return result
 
     def destroy(self, request, *args, **kwargs):
+        if enforced():
+            target = self.get_object()
+            revoke_member(request, request.user.active_organization_id, target.pk, by_user=True)
+            return Response(status=204)
         return super(UserAPI, self).destroy(request, *args, **kwargs)
 
     def perform_destroy(self, instance):
@@ -213,6 +275,31 @@ class UserAPI(viewsets.ModelViewSet):
             # Removing a member is owner-only (MemberHasOwnerPermission), hard delete must not be weaker
             raise PermissionDenied('Only the organization owner can delete users')
         super(UserAPI, self).perform_destroy(instance)
+
+
+@extend_schema(exclude=True)
+class AvatarFileAPI(APIView):
+    http_method_names = ['get', 'head']
+    permission_classes = ()
+
+    def get(self, request, path):
+        if not enforced():
+            if settings.CLOUD_FILE_STORAGE_ENABLED:
+                raise Http404()
+            return serve(request._request, path, document_root=join(settings.MEDIA_ROOT, settings.AVATAR_PATH))
+
+        require(request)
+        owner = User.objects.filter(avatar=f'{settings.AVATAR_PATH}/{path}').first()
+        if owner is None or not can_read_avatar(request.user, owner, request=request):
+            raise NotFound()
+        try:
+            response = FileResponse(owner.avatar.open('rb'))
+        except FileNotFoundError as exc:
+            raise NotFound() from exc
+        response['X-Content-Type-Options'] = 'nosniff'
+        response['Content-Security-Policy'] = "sandbox; default-src 'none'"
+        add_never_cache_headers(response)
+        return response
 
 
 @method_decorator(

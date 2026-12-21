@@ -86,7 +86,10 @@ class OrganizationMember(OrganizationMemberMixin, models.Model):
                 ).first()
                 update_fields = ['active_organization']
                 if self.user.active_organization is None and self.user.avatar:
-                    self.user.avatar.delete(save=False)
+                    avatar = self.user.avatar
+                    transaction.on_commit(
+                        lambda storage=avatar.storage, name=avatar.name: storage.delete(name), robust=True
+                    )
                     self.user.avatar = None
                     update_fields.append('avatar')
                 self.user.save(update_fields=update_fields)

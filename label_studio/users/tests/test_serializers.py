@@ -88,7 +88,7 @@ def test_deleted_user_avatar_masked_per_org_within_shared_context(multi_org_user
     assert second['avatar'] is None
 
 
-def test_user_removed_from_last_org_has_avatar_file_deleted_and_null(media_root):
+def test_user_removed_from_last_org_has_avatar_file_deleted_and_null(media_root, django_capture_on_commit_callbacks):
     org = OrganizationFactory()
     user = UserFactory(first_name='Jane', last_name='Roe', email='jane.roe@example.com')
     user.avatar = _png_upload('last.png')
@@ -99,7 +99,8 @@ def test_user_removed_from_last_org_has_avatar_file_deleted_and_null(media_root)
     avatar_path = user.avatar.path
     assert os.path.exists(avatar_path)
 
-    om.soft_delete()
+    with django_capture_on_commit_callbacks(execute=True):
+        om.soft_delete()
     user.refresh_from_db()
 
     assert not user.avatar

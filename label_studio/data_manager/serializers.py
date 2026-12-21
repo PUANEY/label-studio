@@ -15,6 +15,7 @@ from django.utils import timezone
 from drf_spectacular.extensions import OpenApiSerializerFieldExtension
 from drf_spectacular.utils import extend_schema_field
 from fsm.serializer_fields import FSMStateField, fsm_state_fields_enabled
+from mzs.access.legacy import capable, enforced
 from projects.models import Project
 from psycopg import errors as pg_errors
 from rest_flex_fields import FlexFieldsModelSerializer
@@ -800,6 +801,17 @@ class DataManagerTaskSerializer(TaskSerializer):
             ret.pop('annotations', None)
         if not self.context.get('predictions'):
             ret.pop('predictions', None)
+        request = self.context.get('request')
+        if enforced() and request is not None:
+            if not capable(request, 'annotations.view', obj.project_id):
+                for field in (
+                    'annotations', 'drafts', 'annotators', 'annotations_results', 'annotations_ids',
+                    'total_annotations', 'cancelled_annotations', 'avg_lead_time', 'draft_exists', 'completed_at',
+                ):
+                    ret.pop(field, None)
+            if not capable(request, 'predictions.view', obj.project_id):
+                for field in ('predictions', 'predictions_results', 'predictions_score', 'predictions_model_versions', 'total_predictions'):
+                    ret.pop(field, None)
         # Remove state field if FSM state fields are disabled
         if not fsm_state_fields_enabled(self.context):
             ret.pop('state', None)

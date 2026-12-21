@@ -9,8 +9,11 @@ from core.redis import start_job_async_or_sync
 from core.utils.common import load_func
 from core.utils.db import delete_annotations_queryset_with_retry
 from data_manager.actions import DataManagerAction, user_option_label
+from data_manager.actions._worker_access import authorize_worker
 from data_manager.functions import evaluate_predictions
 from django.conf import settings
+from django.db import transaction
+from mzs.access.legacy import enforced
 from projects.functions.summary_delta import (
     SummaryDelta,
     add_annotation_results,
@@ -22,6 +25,7 @@ from projects.functions.summary_delta import (
     use_summary_delta,
 )
 from projects.models import Project
+from rest_framework.exceptions import PermissionDenied
 from rq.job import Job
 from tasks.functions import touch_tasks_updated_at, update_tasks_counters
 from tasks.models import Annotation, AnnotationDraft, Prediction, Task
@@ -49,7 +53,41 @@ def delete_tasks(project, queryset, **kwargs):
     :param project: project instance
     :param queryset: filtered tasks db queryset
     """
+    if enforced():
+        task_ids = list(queryset.values_list('id', flat=True))
+        job = start_job_async_or_sync(
+            delete_tasks_job,
+            project.pk,
+            task_ids,
+            project.organization_id,
+            kwargs['request'].user.pk,
+            queue_name='low',
+            job_tenant=project.organization_id,
+        )
+        if isinstance(job, Job):
+            return {
+                'async': True,
+                'reload': False,
+                'processed_items': len(task_ids),
+                'detail': 'Deleting tasks in the background',
+            }
+        return job
+    return _delete_tasks(project, queryset)
+
+
+@transaction.atomic
+def delete_tasks_job(project_id, task_ids, organization_id, actor_id):
+    project = authorize_worker(project_id, organization_id, actor_id, 'tasks.bulk_delete')
+    tasks = project.tasks.filter(pk__in=task_ids)
+    if tasks.exists() and tasks.count() == project.tasks.count():
+        raise PermissionDenied('Use the project purge confirmation endpoints.')
+    return _delete_tasks(project, tasks, run_sync=True)
+
+
+def _delete_tasks(project, queryset, *, run_sync=False):
     tasks_ids = list(queryset.values('id'))
+    if not tasks_ids and run_sync:
+        return {'processed_items': 0, 'reload': False, 'detail': 'Deleted 0 tasks'}
     count = len(tasks_ids)
     tasks_ids_list = [task['id'] for task in tasks_ids]
     project_count = project.tasks.count()
@@ -57,8 +95,11 @@ def delete_tasks(project, queryset, **kwargs):
     queryset = Task.objects.filter(id__in=tasks_ids_list)
     queryset.update(project=None)
     job_tenant = project.organization_id
+    if run_sync:
+        # Finish the already-authorized deletion in this job once the tasks are detached.
+        async_project_summary_recalculation(tasks_ids_list, project.id)
     # delete all project tasks
-    if count == project_count:
+    elif count == project_count:
         start_job_async_or_sync(
             Task.delete_tasks_without_signals_from_task_ids,
             tasks_ids_list,
@@ -92,8 +133,19 @@ def delete_tasks(project, queryset, **kwargs):
     return {'processed_items': count, 'reload': reload, 'detail': 'Deleted ' + str(count) + ' tasks'}
 
 
-def delete_tasks_annotations_job(project_id, task_ids, annotator_id, user_id):
-    project = Project.objects.get(id=project_id)
+def delete_tasks_annotations_job(project_id, task_ids, annotator_id, user_id, organization_id=None):
+    if enforced():
+        codes = ['annotations.delete']
+        if str(annotator_id) != str(user_id):
+            codes.append('projects.change')
+        project = authorize_worker(project_id, organization_id, user_id, *codes)
+        task_ids = list(project.tasks.filter(pk__in=task_ids).values_list('pk', flat=True))
+        if not task_ids:
+            return {'processed_items': 0, 'detail': 'Deleted 0 annotations'}
+        if len(task_ids) == project.tasks.count():
+            raise PermissionDenied('Use the project purge confirmation endpoints.')
+    else:
+        project = Project.objects.get(id=project_id)
     user = User.objects.get(id=user_id)
     annotations = Annotation.objects.filter(task__id__in=task_ids)
     if annotator_id:
@@ -195,6 +247,7 @@ def delete_tasks_annotations(project, queryset, **kwargs):
         queue_name='low',
         job_timeout=60 * 60 * 5,
         job_tenant=project.organization_id,
+        **({'organization_id': project.organization_id} if enforced() else {}),
     )
     if isinstance(job, Job):
         # Skip the automatic Data Manager reload for this async action (FIT-1855): the background

@@ -5,9 +5,10 @@ from django.conf import settings
 from django.db.models import Prefetch
 from django.shortcuts import get_object_or_404
 from io_storages.base_models import ImportStorage
+from mzs.access.legacy_storage import enforced, require_access
 from projects.models import Project
 from rest_framework import generics
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from tasks.models import Task
 
 from .azure_blob.api import AzureBlobExportStorageListAPI, AzureBlobImportStorageListAPI
@@ -26,6 +27,25 @@ def check_storage_project_permission(user, project_id):
     project = generics.get_object_or_404(Project, pk=project_id)
     if not project.has_permission(user):
         raise PermissionDenied('You do not have permission to use storages for this project.')
+
+
+def check_storage_request_scope(request, serializer_class, instance=None):
+    if not enforced():
+        return
+    project_id = request.data.get('project')
+    source_id = request.data.get('id')
+    if source_id:
+        source = generics.get_object_or_404(serializer_class.Meta.model, pk=source_id)
+        if instance is not None and source.pk != instance.pk:
+            raise NotFound()
+        instance = source
+    if project_id is None:
+        if instance is None:
+            raise ValidationError('project is required')
+        project_id = instance.project_id
+    require_access(request, 'storages.manage', project_id=project_id)
+    if instance is not None and str(project_id) != str(instance.project_id):
+        raise NotFound()
 
 
 def validate_storage_instance(request, serializer_class):
@@ -50,6 +70,7 @@ def validate_storage_instance(request, serializer_class):
     if not serializer_class or not hasattr(serializer_class, 'Meta'):
         raise ValidationError('Invalid or missing serializer class')
 
+    check_storage_request_scope(request, serializer_class)
     storage_id = request.data.get('id')
     instance = None
 

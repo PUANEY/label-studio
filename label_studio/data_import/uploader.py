@@ -5,6 +5,7 @@ import io
 import logging
 import mimetypes
 import os
+from contextlib import contextmanager
 
 try:
     import ujson as json
@@ -16,6 +17,7 @@ from core.utils.exceptions import extract_message
 from core.utils.io import ssrf_safe_get
 from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import transaction
 from rest_framework.exceptions import ValidationError
 
 from .models import FileUpload
@@ -61,7 +63,24 @@ def check_request_files_size(files):
     check_tasks_max_file_size(total)
 
 
-def create_file_upload(user, project, file):
+@contextmanager
+def stage_file_uploads():
+    """Keep upload rows uncommitted while checking the parsed import."""
+    uploads = []
+    try:
+        with transaction.atomic():
+            yield uploads
+    except Exception:
+        # The database rolled back, but FileField writes are outside its transaction.
+        for upload in uploads:
+            try:
+                upload.file.delete(save=False)
+            except Exception:
+                logger.exception('Failed to delete rejected import upload %s', upload.file.name)
+        raise
+
+
+def create_file_upload(user, project, file, *, staged_uploads=None):
     instance = FileUpload(user=user, project=project, file=file)
     if settings.SVG_SECURITY_CLEANUP:
         content_type, encoding = mimetypes.guess_type(str(instance.file.name))
@@ -70,6 +89,10 @@ def create_file_upload(user, project, file):
             instance.file.seek(0)
             instance.file.write(clean_xml.encode())
             instance.file.truncate()
+    if staged_uploads is not None:
+        # Track the stored object before inserting its row, which can also fail.
+        instance.file.save(instance.file.name, instance.file.file, save=False)
+        staged_uploads.append(instance)
     instance.save()
     return instance
 
@@ -115,7 +138,7 @@ def str_to_json(data):
         return None
 
 
-def tasks_from_url(file_upload_ids, project, user, url, could_be_tasks_list):
+def tasks_from_url(file_upload_ids, project, user, url, could_be_tasks_list, *, staged_uploads=None):
     """Download file using URL and read tasks from it"""
     # process URL with tasks
     try:
@@ -151,7 +174,9 @@ def tasks_from_url(file_upload_ids, project, user, url, could_be_tasks_list):
             check_tasks_max_file_size(int(content_length))
 
         file_content = response.content
-        file_upload = create_file_upload(user, project, SimpleUploadedFile(filename, file_content))
+        file_upload = create_file_upload(
+            user, project, SimpleUploadedFile(filename, file_content), staged_uploads=staged_uploads
+        )
         if file_upload.format_could_be_tasks_list:
             could_be_tasks_list = True
         file_upload_ids.append(file_upload.id)
@@ -326,7 +351,7 @@ def load_tasks_for_async_import_streaming(project_import, user, batch_size=1000)
     return all_file_upload_ids, all_found_formats, list(all_data_keys)
 
 
-def load_tasks(request, project):
+def load_tasks(request, project, *, staged_uploads=None):
     """Load tasks from different types of request.data / request.files"""
     file_upload_ids, found_formats, data_keys = [], [], set()
     could_be_tasks_list = False
@@ -336,7 +361,7 @@ def load_tasks(request, project):
         check_request_files_size(request.FILES)
         check_extensions(request.FILES)
         for filename, file in request.FILES.items():
-            file_upload = create_file_upload(request.user, project, file)
+            file_upload = create_file_upload(request.user, project, file, staged_uploads=staged_uploads)
             if file_upload.format_could_be_tasks_list:
                 could_be_tasks_list = True
             file_upload_ids.append(file_upload.id)
@@ -354,7 +379,9 @@ def load_tasks(request, project):
         # try to load json with task or tasks from url as string
         json_data = str_to_json(url)
         if json_data:
-            file_upload = create_file_upload(request.user, project, SimpleUploadedFile('inplace.json', url.encode()))
+            file_upload = create_file_upload(
+                request.user, project, SimpleUploadedFile('inplace.json', url.encode()), staged_uploads=staged_uploads
+            )
             file_upload_ids.append(file_upload.id)
             tasks, found_formats, data_keys = FileUpload.load_tasks_from_uploaded_files(project, file_upload_ids)
 
@@ -366,7 +393,9 @@ def load_tasks(request, project):
                 tasks,
                 file_upload_ids,
                 could_be_tasks_list,
-            ) = tasks_from_url(file_upload_ids, project, request.user, url, could_be_tasks_list)
+            ) = tasks_from_url(
+                file_upload_ids, project, request.user, url, could_be_tasks_list, staged_uploads=staged_uploads
+            )
 
     # take one task from request DATA
     elif 'application/json' in request.content_type and isinstance(request.data, dict):

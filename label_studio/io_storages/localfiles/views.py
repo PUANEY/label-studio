@@ -7,6 +7,7 @@ import mimetypes
 import os
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
 from django.conf import settings
 from django.db.models import CharField, F, Value
@@ -14,6 +15,7 @@ from django.http import HttpRequest, HttpResponse, HttpResponseForbidden, HttpRe
 from drf_spectacular.utils import extend_schema
 from io_storages.localfiles.functions import build_local_files_path, is_within_storage
 from io_storages.localfiles.models import LocalFilesImportStorage
+from mzs.access.legacy_storage import enforced, require_access
 from ranged_fileresponse import RangedFileResponse
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.exceptions import PermissionDenied
@@ -73,11 +75,20 @@ def build_localfile_response(
     return response
 
 
-def _storage_grants_access(storage: LocalFilesImportStorage, user, full_path_dir: str) -> bool:
+def _storage_grants_access(storage: LocalFilesImportStorage, request, full_path_dir: str, path: str) -> bool:
     if not is_within_storage(full_path_dir, storage.path):
         return False
+    if enforced():
+        from io_storages.functions import _project_tasks_reference
+        from rest_framework.exceptions import NotFound
+
+        try:
+            require_access(request, 'tasks.view', project_id=storage.project_id, allow_embed=True)
+        except (NotFound, PermissionDenied):
+            return False
+        return _project_tasks_reference(storage.project, f'/data/local-files/?d={quote(path)}')
     try:
-        return storage.project.has_permission(user)
+        return storage.project.has_permission(request.user)
     except PermissionDenied:
         # Done or paused LSE projects refuse by raising; another project on the same root may still grant access.
         return False
@@ -113,7 +124,7 @@ def localfiles_data(request):
         ).filter(_full_path__startswith=F('path'))
         if localfiles_storage.exists():
             user_has_permissions = any(
-                _storage_grants_access(storage, request.user, full_path_dir) for storage in localfiles_storage
+                _storage_grants_access(storage, request, full_path_dir, path) for storage in localfiles_storage
             )
 
         # Check user permissions for this file and if it exists

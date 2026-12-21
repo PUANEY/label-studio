@@ -8,12 +8,14 @@ from core.label_config import replace_task_data_undefined_with_config_field
 from core.permissions import AllPermissions
 from core.redis import start_job_async_or_sync
 from data_manager.actions import DataManagerAction
-from data_manager.actions.basic import delete_tasks
+from data_manager.actions._worker_access import authorize_worker
+from data_manager.actions.basic import _delete_tasks
 from io_storages.azure_blob.models import AzureBlobImportStorageLink
 from io_storages.gcs.models import GCSImportStorageLink
 from io_storages.localfiles.models import LocalFilesImportStorageLink
 from io_storages.redis.models import RedisImportStorageLink
 from io_storages.s3.models import S3ImportStorageLink
+from mzs.access.legacy import enforced
 from rest_framework.exceptions import ValidationError
 from tasks.models import Task
 
@@ -32,12 +34,23 @@ def remove_duplicates(project, queryset, **kwargs):
         queryset,
         organization_id=project.organization_id,
         queue_name='high',
+        **({'actor_id': kwargs['request'].user.pk} if enforced() else {}),
     )
     return {'response_code': 200}
 
 
 def remove_duplicates_job(project, queryset, **kwargs):
     """Job for start_job_async_or_sync"""
+    if enforced():
+        project = authorize_worker(
+            project.pk,
+            kwargs.get('organization_id'),
+            kwargs.get('actor_id'),
+            'tasks.bulk_delete',
+            'annotations.change',
+            'projects.change',
+        )
+        queryset = queryset.filter(project_id=project.pk)
     duplicates = find_duplicated_tasks_by_data(project, queryset)
     restore_storage_links_for_duplicated_tasks(duplicates)
     move_annotations(duplicates)
@@ -97,7 +110,7 @@ def remove_duplicated_tasks(duplicates, project, queryset):
             'It means that some of duplicated tasks have been annotated twice or more.'
         )
 
-    delete_tasks(project, queryset)
+    _delete_tasks(project, queryset, run_sync=enforced())
     logger.info(f'Removed {len(removing)} duplicated tasks')
     return kept
 

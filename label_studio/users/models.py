@@ -12,6 +12,7 @@ from django.contrib.auth.models import PermissionsMixin
 from django.db import models
 from django.db.models.signals import post_save
 from django.dispatch import receiver
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
@@ -167,6 +168,9 @@ class User(UserMixin, AbstractBaseUser, PermissionsMixin, UserLastActivityMixin)
     @cached_property
     def avatar_url(self):
         if self.avatar:
+            if getattr(settings, 'MZS_ACCESS_ENFORCED', False):
+                path = self.avatar.name.removeprefix(f'{settings.AVATAR_PATH}/')
+                return reverse('user-avatar-file', kwargs={'path': path})
             if settings.CLOUD_FILE_STORAGE_ENABLED:
                 return self.avatar.url
             else:

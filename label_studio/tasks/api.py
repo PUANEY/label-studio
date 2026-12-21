@@ -12,7 +12,7 @@ from data_manager.functions import evaluate_predictions
 from data_manager.models import PrepareParams
 from data_manager.serializers import DataManagerTaskSerializer
 from django.db import transaction
-from django.db.models import Prefetch, Q, prefetch_related_objects
+from django.db.models import F, Prefetch, Q, prefetch_related_objects
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.utils.functional import cached_property
@@ -21,6 +21,7 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiExample, OpenApiParameter, OpenApiResponse, extend_schema
 from projects.functions.access import can_change_ground_truth, filter_accessible, strip_ground_truth_unless_allowed
 from projects.functions.stream_history import fill_history_annotation
+from mzs.access.legacy import LegacyAccessMixin, capable, enforced, require, require_author, require_project, scoped_projects
 from projects.models import Project
 from rest_framework import generics, viewsets
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
@@ -209,6 +210,7 @@ def check_annotation_author(project, completed_by):
     else lambda f: f,
 )
 class TaskListAPI(DMTaskListAPI):
+    legacy_methods = {'GET': ('tasks.view',), 'POST': ('tasks.create',)}
     serializer_class = TaskSerializer
     permission_required = ViewClassPermission(
         GET=all_permissions.tasks_view,
@@ -227,6 +229,7 @@ class TaskListAPI(DMTaskListAPI):
         if not project_id:
             return None
         if not hasattr(self, '_requested_project'):
+            require_project(self.request, project_id, 'tasks.create')
             project = generics.get_object_or_404(Project, pk=project_id)
             # No parent object on this route, so DRF never runs object permissions by itself
             self.check_object_permissions(self.request, project)
@@ -327,7 +330,9 @@ class TaskListAPI(DMTaskListAPI):
         },
     ),
 )
-class TaskAPI(generics.RetrieveUpdateDestroyAPIView):
+class TaskAPI(LegacyAccessMixin, generics.RetrieveUpdateDestroyAPIView):
+    legacy_methods = {'GET': ('tasks.view',), 'PATCH': ('tasks.change',), 'PUT': ('tasks.change',), 'DELETE': ('tasks.delete',)}
+    legacy_object = (Task, 'project', 'pk')
     parser_classes = (JSONParser, FormParser, MultiPartParser)
     permission_required = ViewClassPermission(
         GET=all_permissions.tasks_view,
@@ -430,6 +435,11 @@ class TaskAPI(generics.RetrieveUpdateDestroyAPIView):
         if not project.ml_backends.all():
             return
 
+        if enforced():
+            if request.method == 'HEAD' or not all(
+                capable(request, code, project.pk) for code in ('prelabel.run', 'predictions.manage')
+            ):
+                return
         evaluate_predictions([self.task])
         self.refresh_predictions(request)
 
@@ -461,6 +471,11 @@ class TaskAPI(generics.RetrieveUpdateDestroyAPIView):
         # The expand mechanism would override get_annotations and use AnnotationSerializer
         # instead of AnnotationStubSerializer
         expand = [] if context.get('annotations_stub') else ['annotations.completed_by']
+        if enforced() and not capable(request, 'annotations.view', project.pk):
+            expand = []
+            context['annotations'] = context['drafts'] = False
+        if enforced() and not capable(request, 'predictions.view', project.pk):
+            context['predictions'] = False
         serializer = self.get_serializer_class()(self.task, many=False, context=context, expand=expand)
         data = serializer.data
         return Response(data)
@@ -570,7 +585,9 @@ class TaskAPI(generics.RetrieveUpdateDestroyAPIView):
         },
     ),
 )
-class TaskAgreementAPI(generics.RetrieveAPIView):
+class TaskAgreementAPI(LegacyAccessMixin, generics.RetrieveAPIView):
+    legacy_methods = {'GET': ('tasks.view', 'annotations.view')}
+    legacy_object = (Task, 'project', 'pk')
     """
     Efficient endpoint for getting label distribution without fetching all annotations.
 
@@ -747,7 +764,9 @@ class TaskAgreementAPI(generics.RetrieveAPIView):
         },
     ),
 )
-class TaskSummaryAPI(generics.RetrieveAPIView):
+class TaskSummaryAPI(LegacyAccessMixin, generics.RetrieveAPIView):
+    legacy_methods = {'GET': ('tasks.view', 'annotations.view')}
+    legacy_object = (Task, 'project', 'pk')
     """
     Efficient endpoint that produces the full payload for the task summary panel.
 
@@ -1006,7 +1025,18 @@ class TaskSummaryAPI(generics.RetrieveAPIView):
         },
     ),
 )
-class AnnotationAPI(generics.RetrieveUpdateDestroyAPIView):
+class AnnotationAPI(LegacyAccessMixin, generics.RetrieveUpdateDestroyAPIView):
+    legacy_methods = {'GET': ('annotations.view',), 'PATCH': ('annotations.change',), 'PUT': ('annotations.change',), 'DELETE': ('annotations.delete',)}
+    legacy_object = (Annotation, 'task__project', 'pk')
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if enforced():
+            annotation = self.legacy_target
+            if annotation.project_id != annotation.task.project_id:
+                raise NotFound()
+            if request.method not in ('GET', 'HEAD'):
+                require_author(request, annotation.project_id, annotation.completed_by_id)
     parser_classes = (JSONParser, FormParser, MultiPartParser)
     permission_required = ViewClassPermission(
         GET=all_permissions.annotations_view,
@@ -1027,12 +1057,21 @@ class AnnotationAPI(generics.RetrieveUpdateDestroyAPIView):
         # clients resend the current author, who may have left the organization since
         if completed_by is not None and completed_by.id != annotation.completed_by_id:
             check_annotation_author(annotation.project, completed_by)
+            require_author(self.request, annotation.project_id, completed_by.pk)
         strip_ground_truth_unless_allowed(serializer.validated_data, self.request.user, annotation.project)
         super().perform_update(serializer)
 
     def update(self, request, *args, **kwargs):
         # save user history with annotator_id, time & annotation result
         annotation = self.get_object()
+        if enforced():
+            serializer = self.get_serializer(annotation, data=request.data, partial=kwargs.get('partial', False))
+            serializer.is_valid(raise_exception=True)
+            author = serializer.validated_data.get('completed_by')
+            if author is not None:
+                require_author(request, annotation.project_id, author.pk)
+                if author.pk != annotation.completed_by_id:
+                    check_annotation_author(annotation.project, author)
         # use updated instead of save to avoid duplicated signals
         Annotation.objects.filter(id=annotation.id).update(updated_by=request.user)
 
@@ -1132,7 +1171,9 @@ class AnnotationAPI(generics.RetrieveUpdateDestroyAPIView):
         },
     ),
 )
-class AnnotationsListAPI(GetParentObjectMixin, generics.ListCreateAPIView):
+class AnnotationsListAPI(LegacyAccessMixin, GetParentObjectMixin, generics.ListCreateAPIView):
+    legacy_methods = {'GET': ('annotations.view',), 'POST': ('annotations.create',)}
+    legacy_object = (Task, 'project', 'pk')
     parser_classes = (JSONParser, FormParser, MultiPartParser)
     permission_required = ViewClassPermission(
         GET=all_permissions.annotations_view,
@@ -1183,6 +1224,9 @@ class AnnotationsListAPI(GetParentObjectMixin, generics.ListCreateAPIView):
 
         check_annotation_parents(task, ser.validated_data)
         check_annotation_author(task.project, ser.validated_data.get('completed_by'))
+        author = ser.validated_data.get('completed_by')
+        if author is not None:
+            require_author(self.request, task.project_id, author.pk)
         strip_ground_truth_unless_allowed(ser.validated_data, user, task.project)
 
         # Check if task is being skipped and if it's allowed
@@ -1255,7 +1299,18 @@ class AnnotationsListAPI(GetParentObjectMixin, generics.ListCreateAPIView):
 
 
 @extend_schema(exclude=True)
-class AnnotationDraftListAPI(generics.ListCreateAPIView):
+class AnnotationDraftListAPI(LegacyAccessMixin, generics.ListCreateAPIView):
+    legacy_methods = {'GET': ('annotations.view',), 'POST': ('annotations.create',)}
+    legacy_object = (Task, 'project', 'pk')
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if enforced() and 'annotation_id' in kwargs:
+            annotation = generics.get_object_or_404(
+                Annotation, pk=kwargs['annotation_id'], task=self.legacy_target, project_id=self.legacy_target.project_id
+            )
+            if request.method == 'POST':
+                require_author(request, annotation.project_id, annotation.completed_by_id)
     parser_classes = (JSONParser, MultiPartParser, FormParser)
     serializer_class = AnnotationDraftSerializer
     permission_required = ViewClassPermission(
@@ -1272,6 +1327,10 @@ class AnnotationDraftListAPI(generics.ListCreateAPIView):
 
     def get_queryset(self):
         drafts = AnnotationDraft.objects.filter(task=self.task)
+        if enforced():
+            drafts = drafts.filter(user=self.request.user)
+            if 'annotation_id' in self.kwargs:
+                drafts = drafts.filter(annotation_id=self.kwargs['annotation_id'])
         # list() never runs AnnotationDraft.has_permission: annotators only list their own drafts
         return Annotation.restrict_to_own_work(drafts, self.request.user, self.task.project, author_field='user')
 
@@ -1289,7 +1348,14 @@ class AnnotationDraftListAPI(generics.ListCreateAPIView):
 
 
 @extend_schema(exclude=True)
-class AnnotationDraftAPI(generics.RetrieveUpdateDestroyAPIView):
+class AnnotationDraftAPI(LegacyAccessMixin, generics.RetrieveUpdateDestroyAPIView):
+    legacy_methods = {'GET': ('annotations.view',), 'PATCH': ('annotations.change',), 'PUT': ('annotations.change',), 'DELETE': ('annotations.delete',)}
+    legacy_object = (AnnotationDraft, 'task__project', 'pk')
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if enforced() and self.legacy_target.user_id != request.user.pk:
+            raise NotFound()
     parser_classes = (JSONParser, MultiPartParser, FormParser)
     serializer_class = AnnotationDraftSerializer
     queryset = AnnotationDraft.objects.all()
@@ -1454,7 +1520,8 @@ class AnnotationDraftAPI(generics.RetrieveUpdateDestroyAPIView):
         },
     ),
 )
-class PredictionAPI(viewsets.ModelViewSet):
+class PredictionAPI(LegacyAccessMixin, viewsets.ModelViewSet):
+    legacy_methods = {'GET': ('predictions.view',), 'POST': ('predictions.manage',), 'PATCH': ('predictions.manage',), 'PUT': ('predictions.manage',), 'DELETE': ('predictions.manage',)}
     queryset = Prediction.objects.none()
     serializer_class = PredictionSerializer
     permission_required = all_permissions.predictions_any
@@ -1463,7 +1530,14 @@ class PredictionAPI(viewsets.ModelViewSet):
 
     def get_queryset(self):
         # list() never runs Prediction.has_permission, so scope rows to accessible projects here
-        return filter_accessible(Prediction.objects.all(), self.request.user)
+        queryset = filter_accessible(Prediction.objects.all(), self.request.user)
+        if enforced():
+            queryset = queryset.filter(task__project__in=scoped_projects(self.request), project_id=F('task__project_id'))
+            if 'pk' in self.kwargs:
+                prediction = generics.get_object_or_404(queryset, pk=self.kwargs['pk'])
+                code = 'predictions.view' if self.request.method in ('GET', 'HEAD') else 'predictions.manage'
+                require(self.request, code, project_id=prediction.project_id)
+        return queryset
 
     def get_serializer(self, *args, **kwargs):
         serializer = super().get_serializer(*args, **kwargs)
@@ -1478,6 +1552,10 @@ class PredictionAPI(viewsets.ModelViewSet):
         task = serializer.validated_data['task']
         if not task.has_permission(self.request.user):
             raise PermissionDenied(f"You don't have permission for task {task.id}")
+        require_project(self.request, task.project_id, 'predictions.manage')
+        supplied_project = serializer.validated_data.get('project')
+        if enforced() and supplied_project is not None and supplied_project.pk != task.project_id:
+            raise NotFound()
         serializer.save(project=task.project)
 
 
@@ -1493,7 +1571,9 @@ class PredictionAPI(viewsets.ModelViewSet):
         },
     ),
 )
-class AnnotationConvertAPI(generics.RetrieveAPIView):
+class AnnotationConvertAPI(LegacyAccessMixin, generics.RetrieveAPIView):
+    legacy_methods = {'POST': ('annotations.create', 'annotations.change')}
+    legacy_object = (Annotation, 'task__project', 'pk')
     permission_required = ViewClassPermission(POST=all_permissions.annotations_change)
     queryset = Annotation.objects.all()
 
@@ -1507,6 +1587,10 @@ class AnnotationConvertAPI(generics.RetrieveAPIView):
 
     def post(self, request, *args, **kwargs):
         annotation = self.get_object()
+        if enforced():
+            if annotation.project_id != annotation.task.project_id:
+                raise NotFound()
+            require_author(request, annotation.project_id, annotation.completed_by_id)
         if not self.can_convert(annotation, request.user):
             raise PermissionDenied("You cannot convert another user's annotation to a draft")
         organization = annotation.project.organization

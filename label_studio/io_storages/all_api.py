@@ -10,6 +10,7 @@ from io_storages.s3.models import S3ExportStorage, S3ImportStorage
 from rest_framework import generics
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
+from io_storages.api import StorageAccessMixin
 from rest_framework.views import APIView
 
 from label_studio.core.utils.common import load_func
@@ -69,7 +70,7 @@ _common_storage_list = _get_common_storage_list()
         },
     ),
 )
-class AllImportStorageTypesAPI(APIView):
+class AllImportStorageTypesAPI(StorageAccessMixin, APIView):
     permission_required = all_permissions.storages_view
 
     def get(self, request, **kwargs):
@@ -104,7 +105,7 @@ class AllImportStorageTypesAPI(APIView):
         },
     ),
 )
-class AllExportStorageTypesAPI(APIView):
+class AllExportStorageTypesAPI(StorageAccessMixin, APIView):
     permission_required = all_permissions.storages_view
 
     def get(self, request, **kwargs):
@@ -130,7 +131,7 @@ class AllExportStorageTypesAPI(APIView):
         },
     ),
 )
-class AllImportStorageListAPI(generics.ListAPIView):
+class AllImportStorageListAPI(StorageAccessMixin, generics.ListAPIView):
     queryset = S3ImportStorage.objects.none()
     parser_classes = (JSONParser, FormParser, MultiPartParser)
     permission_required = all_permissions.storages_view
@@ -173,7 +174,7 @@ class AllImportStorageListAPI(generics.ListAPIView):
         },
     ),
 )
-class AllExportStorageListAPI(generics.ListAPIView):
+class AllExportStorageListAPI(StorageAccessMixin, generics.ListAPIView):
     queryset = S3ExportStorage.objects.none()
     parser_classes = (JSONParser, FormParser, MultiPartParser)
     permission_required = all_permissions.storages_view

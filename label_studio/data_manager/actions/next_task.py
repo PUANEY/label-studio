@@ -28,7 +28,9 @@ def next_task(project, queryset, **kwargs):
         raise NotFound(f'There are no tasks for {request.user}')
 
     # serialize task
-    context = {'request': request, 'project': project, 'resolve_uri': True, 'annotations': False}
+    context = {
+        'request': request, 'project': project, 'resolve_uri': True, 'annotations': False, 'mzs_next_locked': True,
+    }
     serializer = NextTaskSerializer(next_task, context=context)
     response = serializer.data
     response['queue'] = queue_info

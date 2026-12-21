@@ -38,6 +38,7 @@ from projects.functions.stream_history import (
 )
 from projects.functions.utils import recalculate_created_annotations_and_labels_from_scratch
 from projects.import_health import ensure_import_job_statuses, health_check_import_job
+from mzs.access.legacy import LegacyAccessMixin, capable, enforced, purge_confirmation, require, scoped_projects
 from projects.models import Project, ProjectImport, ProjectManager, ProjectReimport, ProjectSummary
 from projects.serializers import (
     GetFieldsSerializer,
@@ -148,7 +149,8 @@ class ProjectFilterSet(FilterSet):
         },
     ),
 )
-class ProjectListAPI(generics.ListCreateAPIView):
+class ProjectListAPI(LegacyAccessMixin, generics.ListCreateAPIView):
+    legacy_methods = {'GET': ('projects.view',), 'POST': ('projects.create',)}
     parser_classes = (JSONParser, FormParser, MultiPartParser)
     serializer_class = ProjectSerializer
     filter_backends = [filters.OrderingFilter, DjangoFilterBackend]
@@ -186,6 +188,8 @@ class ProjectListAPI(generics.ListCreateAPIView):
         projects = Project.objects.filter(organization=self.request.user.active_organization).order_by(
             F('pinned_at').desc(nulls_last=True), '-created_at'
         )
+        if enforced():
+            projects = projects.filter(pk__in=scoped_projects(self.request).values('pk'))
         search = serializer.validated_data.get('search')
         if search:
             projects = search_projects(projects, search)
@@ -258,7 +262,8 @@ class ProjectListAPI(generics.ListCreateAPIView):
         },
     ),
 )
-class ProjectCountsListAPI(generics.ListAPIView):
+class ProjectCountsListAPI(LegacyAccessMixin, generics.ListAPIView):
+    legacy_methods = {'GET': ('projects.view',)}
     serializer_class = ProjectCountsSerializer
     filterset_class = ProjectFilterSet
     permission_required = ViewClassPermission(
@@ -276,6 +281,8 @@ class ProjectCountsListAPI(generics.ListAPIView):
             .filter(organization=self.request.user.active_organization)
             .order_by(F('pinned_at').desc(nulls_last=True), '-created_at')
         )
+        if enforced():
+            projects = projects.filter(pk__in=scoped_projects(self.request).values('pk'))
 
         # Only annotate FSM state for UI/API consumption when FSM state fields are enabled
         if fsm_state_fields_enabled():
@@ -386,7 +393,12 @@ class ProjectCountsListAPI(generics.ListAPIView):
         },
     ),
 )
-class ProjectAPI(generics.RetrieveUpdateDestroyAPIView):
+class ProjectAPI(LegacyAccessMixin, generics.RetrieveUpdateDestroyAPIView):
+    legacy_methods = {
+        'GET': ('projects.view',), 'PATCH': ('projects.change',), 'PUT': ('projects.change',),
+        'DELETE': ('projects.delete',),
+    }
+    legacy_object = (Project, 'pk', 'pk')
     parser_classes = (JSONParser, FormParser, MultiPartParser)
     queryset = Project.objects.with_counts()
     permission_required = ViewClassPermission(
@@ -463,7 +475,9 @@ class ProjectAPI(generics.RetrieveUpdateDestroyAPIView):
 # )
 # leaving this method decorator info in case we put it back in swagger API docs
 @extend_schema(exclude=True)
-class ProjectNextTaskAPI(generics.RetrieveAPIView):
+class ProjectNextTaskAPI(LegacyAccessMixin, generics.RetrieveAPIView):
+    legacy_methods = {'GET': ('tasks.view',)}
+    legacy_object = (Project, 'pk', 'pk')
     permission_required = all_permissions.tasks_view
     serializer_class = TaskWithAnnotationsAndPredictionsAndDraftsSerializer
     queryset = Project.objects.all()
@@ -473,13 +487,20 @@ class ProjectNextTaskAPI(generics.RetrieveAPIView):
         dm_queue = filters_ordering_selected_items_exist(request.data)
         prepared_tasks = get_prepared_queryset(request, project)
 
-        next_task, queue_info = get_next_task(request.user, prepared_tasks, project, dm_queue)
+        lock_task = not enforced() or (request.method != 'HEAD' and capable(request, 'annotations.create', project.pk))
+        if lock_task:
+            next_task, queue_info = get_next_task(request.user, prepared_tasks, project, dm_queue)
+        else:
+            next_task, queue_info = prepared_tasks.first(), ''
 
         if next_task is None:
             raise NotFound(f'There are no tasks for {request.user}')
 
         # serialize task
-        context = {'request': request, 'project': project, 'resolve_uri': True, 'annotations': False}
+        context = {
+            'request': request, 'project': project, 'resolve_uri': True, 'annotations': False,
+            'mzs_next_locked': lock_task,
+        }
         serializer = NextTaskSerializer(next_task, context=context)
         response = serializer.data
 
@@ -488,7 +509,9 @@ class ProjectNextTaskAPI(generics.RetrieveAPIView):
 
 
 @extend_schema(exclude=True)
-class LabelStreamHistoryAPI(generics.RetrieveAPIView):
+class LabelStreamHistoryAPI(LegacyAccessMixin, generics.RetrieveAPIView):
+    legacy_methods = {'GET': ('projects.view', 'tasks.view')}
+    legacy_object = (Project, 'pk', 'pk')
     permission_required = all_permissions.tasks_view
     queryset = Project.objects.all()
 
@@ -502,11 +525,14 @@ class LabelStreamHistoryAPI(generics.RetrieveAPIView):
 
 
 @extend_schema(exclude=True)
-class LabelStreamCountsAPI(generics.RetrieveAPIView):
+class LabelStreamCountsAPI(LegacyAccessMixin, generics.RetrieveAPIView):
     """The "M of N" counter of a Data Manager label stream, over the tasks its ``query`` covers (FIT-3976)."""
 
     permission_required = all_permissions.tasks_view
     queryset = Project.objects.all()
+
+    legacy_methods = {'GET': ('projects.view', 'tasks.view')}
+    legacy_object = (Project, 'pk', 'pk')
 
     def stream_tasks(self, request, project):
         return label_stream_scope_tasks(request, project)
@@ -532,7 +558,8 @@ class LabelStreamCountsAPI(generics.RetrieveAPIView):
         },
     ),
 )
-class LabelConfigValidateAPI(generics.CreateAPIView):
+class LabelConfigValidateAPI(LegacyAccessMixin, generics.CreateAPIView):
+    legacy_methods = {'POST': ('projects.create',)}
     parser_classes = (JSONParser, FormParser, MultiPartParser)
     permission_classes = (AllowAny,)
     serializer_class = ProjectLabelConfigSerializer
@@ -576,8 +603,11 @@ class LabelConfigValidateAPI(generics.CreateAPIView):
         },
     ),
 )
-class ProjectLabelConfigValidateAPI(generics.RetrieveAPIView):
+class ProjectLabelConfigValidateAPI(LegacyAccessMixin, generics.RetrieveAPIView):
     """Validate label config"""
+
+    legacy_methods = {'POST': ('projects.change',)}
+    legacy_object = (Project, 'pk', 'pk')
 
     parser_classes = (JSONParser, FormParser, MultiPartParser)
     serializer_class = ProjectLabelConfigSerializer
@@ -604,7 +634,9 @@ class ProjectLabelConfigValidateAPI(generics.RetrieveAPIView):
         return super(ProjectLabelConfigValidateAPI, self).get(request, *args, **kwargs)
 
 
-class ProjectSummaryAPI(generics.RetrieveAPIView):
+class ProjectSummaryAPI(LegacyAccessMixin, generics.RetrieveAPIView):
+    legacy_methods = {'GET': ('projects.view',)}
+    legacy_object = (ProjectSummary, 'project', 'pk')
     parser_classes = (JSONParser,)
     serializer_class = ProjectSummarySerializer
     permission_required = all_permissions.projects_view
@@ -615,13 +647,15 @@ class ProjectSummaryAPI(generics.RetrieveAPIView):
         return super(ProjectSummaryAPI, self).get(*args, **kwargs)
 
 
-class ProjectSummaryResetAPI(GetParentObjectMixin, generics.CreateAPIView):
+class ProjectSummaryResetAPI(LegacyAccessMixin, GetParentObjectMixin, generics.CreateAPIView):
     """This API is useful when we need to reset project.summary.created_labels and created_labels_drafts
     and recalculate them from scratch. It's hard to correctly follow all changes in annotation region
     labels and these fields aren't calculated properly after some time. Label config changes are not allowed
     when these changes touch any labels from these created_labels* dictionaries.
     """
 
+    legacy_methods = {'POST': ('projects.change',)}
+    legacy_object = (Project, 'pk', 'pk')
     parser_classes = (JSONParser,)
     parent_queryset = Project.objects.all()
     permission_required = ViewClassPermission(
@@ -641,7 +675,9 @@ class ProjectSummaryResetAPI(GetParentObjectMixin, generics.CreateAPIView):
         return Response(status=status.HTTP_200_OK)
 
 
-class _ProjectImportJobMixin(GetParentObjectMixin):
+class _ProjectImportJobMixin(LegacyAccessMixin, GetParentObjectMixin):
+    legacy_methods = {'GET': ('tasks.view',)}
+    legacy_object = (Project, 'pk', 'pk')
     """Shared helpers for project-scoped import/reimport status views."""
 
     parent_lookup_url_kwarg = 'pk'
@@ -972,7 +1008,9 @@ class ProjectReimportAPI(_ProjectImportJobMixin, generics.RetrieveAPIView):
         },
     ),
 )
-class ProjectTaskListAPI(GetParentObjectMixin, generics.ListCreateAPIView, generics.DestroyAPIView):
+class ProjectTaskListAPI(LegacyAccessMixin, GetParentObjectMixin, generics.ListCreateAPIView, generics.DestroyAPIView):
+    legacy_methods = {'GET': ('tasks.view',), 'DELETE': ('projects.purge',)}
+    legacy_object = (Project, 'pk', 'pk')
     parser_classes = (JSONParser, FormParser)
     queryset = Task.objects.all()
     permission_required = ViewClassPermission(
@@ -1006,6 +1044,9 @@ class ProjectTaskListAPI(GetParentObjectMixin, generics.ListCreateAPIView, gener
 
     def delete(self, request, *args, **kwargs):
         project = self.parent_object
+        if enforced():
+            self.check_object_permissions(request, project)
+            return purge_confirmation()
         task_ids = list(Task.objects.filter(project=project).values('id'))
         Task.delete_tasks_without_signals(Task.objects.filter(project=project))
         logger.info(f'calling reset project_id={project.id} ProjectTaskListAPI.delete()')
@@ -1063,7 +1104,8 @@ def read_templates_and_groups():
 
 
 @extend_schema(exclude=True)
-class TemplateListAPI(generics.ListAPIView):
+class TemplateListAPI(LegacyAccessMixin, generics.ListAPIView):
+    legacy_methods = {'GET': ('projects.create',)}
     parser_classes = (JSONParser, FormParser, MultiPartParser)
     permission_required = all_permissions.projects_view
     # load this once in memory for performance (relative image paths only)
@@ -1083,7 +1125,9 @@ class TemplateListAPI(generics.ListAPIView):
 
 
 @extend_schema(exclude=True)
-class ProjectSampleTask(generics.RetrieveAPIView):
+class ProjectSampleTask(LegacyAccessMixin, generics.RetrieveAPIView):
+    legacy_methods = {'GET': ('projects.view',), 'POST': ('projects.view',)}
+    legacy_object = (Project, 'pk', 'pk')
     parser_classes = (JSONParser,)
     queryset = Project.objects.all()
     permission_required = all_permissions.projects_view
@@ -1121,7 +1165,9 @@ class ProjectSampleTask(generics.RetrieveAPIView):
 
 
 @extend_schema(exclude=True)
-class ProjectModelVersions(generics.RetrieveAPIView):
+class ProjectModelVersions(LegacyAccessMixin, generics.RetrieveAPIView):
+    legacy_methods = {'GET': ('projects.view', 'predictions.view'), 'DELETE': ('projects.purge',)}
+    legacy_object = (Project, 'pk', 'pk')
     parser_classes = (JSONParser,)
     permission_required = all_permissions.projects_view
 
@@ -1134,6 +1180,8 @@ class ProjectModelVersions(generics.RetrieveAPIView):
         serializer.is_valid(raise_exception=True)
         extended = serializer.validated_data.get('extended', False)
         include_live_models = serializer.validated_data.get('include_live_models', False)
+        if include_live_models:
+            require(request, 'models.view', 'models.manage', project_id=project.pk)
         limit = serializer.validated_data.get('limit', None)
         data = project.get_model_versions(with_counters=True, extended=extended, limit=limit)
 
@@ -1151,6 +1199,8 @@ class ProjectModelVersions(generics.RetrieveAPIView):
 
     def delete(self, request, *args, **kwargs):
         project = self.get_object()
+        if enforced():
+            return purge_confirmation()
         model_version = request.data.get('model_version', None)
 
         if not model_version:
@@ -1180,7 +1230,9 @@ class ProjectModelVersions(generics.RetrieveAPIView):
         },
     ),
 )
-class ProjectAnnotatorsAPI(generics.RetrieveAPIView):
+class ProjectAnnotatorsAPI(LegacyAccessMixin, generics.RetrieveAPIView):
+    legacy_methods = {'GET': ('projects.view', 'annotations.view')}
+    legacy_object = (Project, 'pk', 'pk')
     permission_required = all_permissions.projects_view
     queryset = Project.objects.all()
 

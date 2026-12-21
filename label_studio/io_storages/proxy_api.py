@@ -12,6 +12,7 @@ from django.http import HttpRequest, HttpResponse, HttpResponseRedirect, JsonRes
 from drf_spectacular.utils import extend_schema
 from projects.models import Project
 from rest_framework import status
+from mzs.access.legacy_storage import enforced, require_access
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -93,6 +94,18 @@ class ResolveStorageUriAPIMixin:
         # Find an import storage that may serve this URI for this task/project: bucket match alone
         # is not enough, the key must be under the storage prefix or referenced by the task/project.
         project = instance if isinstance(instance, Project) else instance.project
+        if enforced():
+            from io_storages.functions import _project_tasks_reference, uri_is_referenced
+            from rest_framework.exceptions import NotFound
+
+            require_access(request, 'tasks.view', project_id=project.pk, allow_embed=True)
+            referenced = (
+                _project_tasks_reference(project, fileuri)
+                if isinstance(instance, Project)
+                else uri_is_referenced(fileuri, instance)
+            )
+            if not referenced:
+                raise NotFound()
         storage = resolve_import_storage_for_request(fileuri, instance)
         if not storage:
             # Fall back to the project's own export targets: assets the project

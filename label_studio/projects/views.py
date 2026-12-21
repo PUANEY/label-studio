@@ -4,15 +4,18 @@ import logging
 
 from django.contrib.auth.decorators import login_required
 from django.shortcuts import render
+from mzs.access.legacy import project_page_access
 
 logger = logging.getLogger(__name__)
 
 
 @login_required
+@project_page_access
 def project_list(request):
     return render(request, 'projects/list.html')
 
 
 @login_required
+@project_page_access
 def project_settings(request, pk, sub_path):
     return render(request, 'projects/settings.html')

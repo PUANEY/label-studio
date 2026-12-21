@@ -23,6 +23,7 @@ from fsm.utils import (
     is_fsm_enabled,
 )
 from label_studio_sdk.label_interface import LabelInterface
+from mzs.access.legacy import capable, enforced
 from projects.models import Project
 from rest_flex_fields import FlexFieldsModelSerializer
 from rest_framework import generics, serializers
@@ -1291,6 +1292,8 @@ class TaskWithAnnotationsAndPredictionsAndDraftsSerializer(TaskSerializer):
         drafts = task.drafts
         if 'request' in self.context and hasattr(self.context['request'], 'user'):
             user = self.context['request'].user
+            if enforced() and not capable(self.context['request'], 'annotations.view', task.project_id):
+                return []
             drafts = drafts.filter(user=user)
 
         return AnnotationDraftSerializer(drafts, many=True, read_only=True, default=[], context=self.context).data
@@ -1306,6 +1309,14 @@ class NextTaskSerializer(TaskWithAnnotationsAndPredictionsAndDraftsSerializer):
             return lock.unique_id
 
     def get_predictions(self, task):
+        request = self.context.get('request')
+        if enforced() and request is not None:
+            if not capable(request, 'predictions.view', task.project_id):
+                return []
+            if not self.context.get('mzs_next_locked') or not all(
+                capable(request, code, task.project_id) for code in ('prelabel.run', 'predictions.manage')
+            ):
+                return super().get_predictions(task)
         predictions = task.get_predictions_for_prelabeling()
         predictions = apply_prediction_ordering(predictions, self.context.get('annotations_ordering'))
         return PredictionSerializer(predictions, many=True, read_only=True, default=[], context=self.context).data

@@ -55,13 +55,35 @@ def check_avatar(files):
     return avatar
 
 
-def can_read_avatar(requester, owner):
+def can_read_avatar(requester, owner, *, request=None):
     """Whether `requester` may read `owner`'s uploaded avatar file.
 
     Allowed for the owner and for requesters whose active organization counts the owner among its
     active members. `Organization.has_user` is not enough: it also matches removed members and, in
     LSE, pending invites and deactivated members, which lets an unrelated organization read the file.
     """
+    if getattr(settings, 'MZS_ACCESS_ENFORCED', False):
+        from mzs.access.policy import effective_member
+        from organizations.models import OrganizationMember
+
+        if (
+            not requester.is_authenticated
+            or not requester.is_active
+            or getattr(request, 'embed_project_id', None) is not None
+        ):
+            return False
+        if requester.pk == owner.pk:
+            return True
+        member = effective_member(requester)
+        return (
+            member is not None
+            and OrganizationMember.objects.filter(
+                organization_id=member.organization_id, user=owner, user__is_active=True, deleted_at__isnull=True
+            )
+            .exclude(mzs_access__enabled=False)
+            .exists()
+        )
+
     if requester.pk == owner.pk:
         return True
     organization = requester.active_organization

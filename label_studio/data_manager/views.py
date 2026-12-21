@@ -3,9 +3,11 @@
 from core.version import get_short_version
 from django.contrib.auth.decorators import login_required
 from django.shortcuts import render
+from mzs.access.legacy import project_page_access
 
 
 @login_required
+@project_page_access
 def task_page(request, pk):
     response = {'version': get_short_version()}
     return render(request, 'base.html', response)
