@@ -1,3 +1,4 @@
+import { getLocale, setLocale } from "../../../../i18n";
 import { render, screen } from "@testing-library/react";
 import * as bemModule from "../../../../utils/bem";
 import * as panelBaseModule from "../../PanelBase";
@@ -9,6 +10,13 @@ import * as docsModule from "../../../../utils/docs";
 import { OutlinerPanel } from "../OutlinerPanel";
 
 describe("OutlinerPanel", () => {
+  let previous: ReturnType<typeof getLocale>;
+  beforeEach(() => {
+    previous = getLocale();
+    setLocale("en-US");
+  });
+  afterEach(() => setLocale(previous));
+
   const mockRegions = {
     sort: "date",
     sortOrder: "asc",
@@ -127,7 +135,6 @@ describe("OutlinerPanel", () => {
       const description = screen.getByTestId("empty-state-description");
       expect(description).toBeInTheDocument();
       expect(description).toHaveTextContent("Start labeling and track your results");
-      expect(description).toHaveTextContent("using this panel");
     });
 
     it("renders the learn more link with correct attributes", () => {
@@ -212,7 +219,7 @@ describe("OutlinerPanel", () => {
 
       // Check for hidden regions count message
       expect(footer.textContent).toContain("There are 2 hidden regions");
-      expect(footer.textContent).toContain("Adjust or remove filters to view");
+      expect(footer.textContent).toContain("Adjust or remove the filters to view");
     });
 
     it("shows singular form for single hidden region", () => {

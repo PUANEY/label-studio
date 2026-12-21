@@ -28,6 +28,8 @@ import { Space } from "../../common/Space/Space";
 import { Button, EmptyState, Spinner } from "@humansignal/ui";
 import { AnnotationSubmittedIcon, IconCheck } from "@humansignal/icons";
 import { isStarterCloudPlan, ff } from "@humansignal/core";
+import { useI18n } from "../../i18n";
+import { useEditorMessages } from "../../utils/messages";
 import { cn } from "../../utils/bem";
 import { guidGenerator } from "../../utils/unique";
 import { isDefined } from "../../utils/utilities";
@@ -71,6 +73,83 @@ const hasTagInSidebar = (annotation) => {
   return false;
 };
 
+// Subscribe at the leaves: rerendering App would also remount its keyed relations overlay.
+const EditorStatus = observer(({ store, status }) => {
+  const { t } = useI18n();
+  const { messages } = getEnv(store);
+  const queueComplete = status === "NO_NEXT_TASK";
+  const submitted = status === "DONE";
+  const description = submitted
+    ? "editor.messages.submitted"
+    : queueComplete
+      ? "editor.messages.queue_complete"
+      : "editor.messages.viewed_all";
+  return (
+    <div
+      className={cn("editor").toClassName()}
+      style={
+        queueComplete
+          ? {
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              flexDirection: "column",
+              paddingBottom: "30vh",
+            }
+          : undefined
+      }
+    >
+      {status === "NO_ACCESS" ? (
+        <Result status="warning" title={messages.NO_ACCESS} />
+      ) : (
+        <EmptyState
+          variant="positive"
+          icon={submitted ? <AnnotationSubmittedIcon /> : <IconCheck />}
+          title={messages[status]}
+          description={t(description)}
+          actions={
+            queueComplete && store.taskHistory.length > 0 ? (
+              <Button
+                onClick={(e) => store.prevTask(e, true)}
+                variant="primary"
+                aria-label={t("editor.messages.previous")}
+                data-testid="editor-empty-queue-previous-task"
+              >
+                {t("editor.messages.go_previous")}
+              </Button>
+            ) : undefined
+          }
+          data-testid={queueComplete ? "editor-empty-queue" : undefined}
+        />
+      )}
+    </div>
+  );
+});
+
+const TaskLoader = () => {
+  const { t } = useI18n();
+  return <Spinner size="large" fill label={t("editor.messages.loading")} />;
+};
+
+const TaskName = ({ id }) => {
+  const { t } = useI18n();
+  return (
+    <span>
+      {t("editor.entities.task")} #{id}
+    </span>
+  );
+};
+
+const EditorInstructions = ({ review, ...props }) => {
+  const { t } = useI18n();
+  return (
+    <InstructionsModal
+      {...props}
+      title={t(review ? "editor.messages.review_instructions" : "editor.messages.labeling_instructions")}
+    />
+  );
+};
+
 /**
  * App
  */
@@ -83,78 +162,6 @@ class App extends Component {
     document.body.focus();
   }
 
-  renderSuccess() {
-    const messages = getEnv(this.props.store).messages;
-    return (
-      <div className={cn("editor").toClassName()}>
-        <EmptyState
-          variant="positive"
-          icon={<AnnotationSubmittedIcon />}
-          title={messages.DONE}
-          description="Your annotation has been submitted."
-        />
-      </div>
-    );
-  }
-
-  renderNoAnnotation() {
-    const messages = getEnv(this.props.store).messages;
-    return (
-      <div className={cn("editor").toClassName()}>
-        <EmptyState
-          variant="positive"
-          icon={<IconCheck />}
-          title={messages.NO_COMP_LEFT}
-          description="You've viewed all annotations for this task."
-        />
-      </div>
-    );
-  }
-
-  renderNothingToLabel(store) {
-    const messages = getEnv(this.props.store).messages;
-    return (
-      <div
-        className={cn("editor").toClassName()}
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          flexDirection: "column",
-          paddingBottom: "30vh",
-        }}
-      >
-        <EmptyState
-          variant="positive"
-          icon={<IconCheck />}
-          title={messages.NO_NEXT_TASK}
-          description="All tasks in the queue have been completed"
-          actions={
-            store.taskHistory.length > 0 ? (
-              <Button
-                onClick={(e) => store.prevTask(e, true)}
-                variant="primary"
-                aria-label="Previous task"
-                data-testid="editor-empty-queue-previous-task"
-              >
-                Go to Previous Task
-              </Button>
-            ) : undefined
-          }
-          data-testid="editor-empty-queue"
-        />
-      </div>
-    );
-  }
-
-  renderNoAccess() {
-    return (
-      <div className={cn("editor").toClassName()}>
-        <Result status="warning" title={getEnv(this.props.store).messages.NO_ACCESS} />
-      </div>
-    );
-  }
-
   renderConfigValidationException(_store) {
     return (
       <div className={cn("main-view").toClassName()}>
@@ -163,10 +170,6 @@ class App extends Component {
         </div>
       </div>
     );
-  }
-
-  renderLoader() {
-    return <Spinner size="large" fill label="Loading task" />;
   }
 
   _renderUI(root, as) {
@@ -194,7 +197,7 @@ class App extends Component {
 
     return (
       <Space className={cn("main-view").elem("infobar").toClassName()} size="small">
-        <span>Task #{id}</span>
+        <TaskName id={id} />
 
         {queue && <span>{queue}</span>}
       </Space>
@@ -241,15 +244,15 @@ class App extends Component {
     // Full-page blocking states — no annotation context exists yet.
     // Annotation-level hydration (stub selected, isLoading=true) falls through so the
     // sidebar stays visible and only the main canvas area shows the loading indicator.
-    if (store.isLoading && !as.selected) return this.renderLoader();
+    if (store.isLoading && !as.selected) return <TaskLoader />;
 
-    if (store.noTask) return this.renderNothingToLabel(store);
+    if (store.noTask) return <EditorStatus store={store} status="NO_NEXT_TASK" />;
 
-    if (store.noAccess) return this.renderNoAccess();
+    if (store.noAccess) return <EditorStatus store={store} status="NO_ACCESS" />;
 
-    if (store.labeledSuccess) return this.renderSuccess();
+    if (store.labeledSuccess) return <EditorStatus store={store} status="DONE" />;
 
-    if (!root && !store.isLoading) return this.renderNoAnnotation();
+    if (!root && !store.isLoading) return <EditorStatus store={store} status="NO_COMP_LEFT" />;
 
     const viewingAll = as.viewingAll;
 
@@ -260,11 +263,13 @@ class App extends Component {
           .mix(...(store.awaitingSuggestions ? ["requesting"] : []))
           .toClassName()}
       >
-        {store.isLoading
-          ? this.renderLoader()
-          : as.validation === null
-            ? this._renderUI(as.selectedHistory?.root ?? root, as)
-            : this.renderConfigValidationException(store)}
+        {store.isLoading ? (
+          <TaskLoader />
+        ) : as.validation === null ? (
+          this._renderUI(as.selectedHistory?.root ?? root, as)
+        ) : (
+          this.renderConfigValidationException(store)
+        )}
       </div>
     );
 
@@ -304,13 +309,13 @@ class App extends Component {
             <ClassicVerticalLayoutNudge store={store}>
               <ToastProvider>
                 <InfoModalRoot />
-                <InstructionsModal
+                <EditorInstructions
                   visible={store.showingDescription}
                   onCancel={() => store.toggleDescription()}
-                  title={store.hasInterface("review") ? "Review Instructions" : "Labeling Instructions"}
+                  review={store.hasInterface("review")}
                 >
                   {store.description}
-                </InstructionsModal>
+                </EditorInstructions>
 
                 {isDefined(store) &&
                   store.hasInterface("topbar") &&
@@ -353,4 +358,9 @@ class App extends Component {
   };
 }
 
-export default observer(App);
+const ObservedApp = observer(App);
+
+export default function EditorApp(props) {
+  useEditorMessages(getEnv(props.store));
+  return <ObservedApp {...props} />;
+}

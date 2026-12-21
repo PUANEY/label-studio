@@ -9,6 +9,6 @@ const VideoSettingsPure: Settings = ({ store }) => {
 
 VideoSettingsPure.displayName = "VideoSettings";
 VideoSettingsPure.tagName = "Video";
-VideoSettingsPure.title = "Video";
+VideoSettingsPure.title = "editor.settings.video";
 
 export const VideoSettings = observer(VideoSettingsPure);

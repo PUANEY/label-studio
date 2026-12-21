@@ -1,4 +1,5 @@
-import { Fragment } from "react";
+import { Fragment, useMemo } from "react";
+import { useI18n } from "../i18n";
 import { observer } from "mobx-react";
 import { types } from "mobx-state-tree";
 
@@ -9,13 +10,27 @@ import { FlyoutMenu } from "../components/Toolbar/FlyoutMenu";
 import { ArrowsOutIcon, HandIcon, MagnifyingGlassMinusIcon, MagnifyingGlassPlusIcon } from "@humansignal/icons";
 
 const ToolView = observer(({ item }) => {
+  const { t } = useI18n();
+  // FlyoutMenu registers shortcuts when the items change. Keep them stable across locale changes.
+  const presets = useMemo(
+    () => [
+      { labelKey: "editor.tools.zoom_to_fit", shortcut: "tool:zoom-to-fit", onClick: () => item.sizeToFit() },
+      {
+        labelKey: "editor.tools.zoom_actual_size",
+        shortcut: "tool:zoom-to-actual",
+        onClick: () => item.sizeToOriginal(),
+      },
+    ],
+    [item],
+  );
+
   return (
     <Fragment>
       <Tool
         active={item.selected}
         icon={<HandIcon />}
         ariaLabel="pan"
-        label="Pan Image"
+        label={t("editor.tools.pan_image")}
         shortcut="tool:pan-image"
         onClick={() => {
           const sel = item.selected;
@@ -26,35 +41,17 @@ const ToolView = observer(({ item }) => {
       <Tool
         icon={<MagnifyingGlassPlusIcon />}
         ariaLabel="zoom-in"
-        label="Zoom In"
+        label={t("editor.tools.zoom_in")}
         shortcut="tool:zoom-in"
         onClick={() => {
           item.handleZoom(1);
         }}
       />
-      <FlyoutMenu
-        icon={<ArrowsOutIcon />}
-        items={[
-          {
-            label: "Zoom to fit",
-            shortcut: "tool:zoom-to-fit",
-            onClick: () => {
-              item.sizeToFit();
-            },
-          },
-          {
-            label: "Zoom to actual size",
-            shortcut: "tool:zoom-to-actual",
-            onClick: () => {
-              item.sizeToOriginal();
-            },
-          },
-        ]}
-      />
+      <FlyoutMenu icon={<ArrowsOutIcon />} items={presets} />
       <Tool
         icon={<MagnifyingGlassMinusIcon />}
         ariaLabel="zoom-out"
-        label="Zoom Out"
+        label={t("editor.tools.zoom_out")}
         shortcut="tool:zoom-out"
         onClick={() => {
           item.handleZoom(-1);

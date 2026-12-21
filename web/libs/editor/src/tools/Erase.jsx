@@ -6,6 +6,7 @@ import ToolMixin from "../mixins/Tool";
 import { clamp, findClosestParent } from "../utils/utilities";
 import { DrawingTool } from "../mixins/DrawingTool";
 import { EraserIcon } from "@humansignal/icons";
+import { useI18n } from "../i18n";
 import { Tool } from "../components/Toolbar/Tool";
 import { Range } from "../common/Range/Range";
 import { BrushCursorMixin } from "./Brush";
@@ -28,9 +29,11 @@ const IconDot = ({ size }) => {
 };
 
 const ToolView = observer(({ item }) => {
+  const { t } = useI18n();
+
   return (
     <Tool
-      label="Eraser"
+      label={t("editor.tools.eraser")}
       ariaLabel="eraser"
       shortcut="tool:eraser"
       active={item.selected}

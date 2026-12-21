@@ -1,8 +1,10 @@
+import { useI18n } from "../../../i18n";
 import { observer } from "mobx-react";
 import type { MSTTimelineRegion } from "../../Timeline/Types";
 import styles from "./TimelineRegionEditor.module.css";
 
 export const TimelineRegionEditor = observer(({ region }: { region: MSTTimelineRegion }) => {
+  const { t } = useI18n();
   const { start, end } = region.ranges[0];
   const length = region.object.length;
 
@@ -18,9 +20,23 @@ export const TimelineRegionEditor = observer(({ region }: { region: MSTTimelineR
 
   return (
     <div className={styles.container}>
-      <Field label="Start frame" value={start} onChange={changeStartTimeHandler} region={region} min={1} max={end} />
-      <Field label="End frame" value={end} onChange={changeEndTimeHandler} region={region} min={start} max={length} />
-      <Field label="Duration" value={end - start + 1} region={region} />
+      <Field
+        label={t("editor.sidepanels.start_frame")}
+        value={start}
+        onChange={changeStartTimeHandler}
+        region={region}
+        min={1}
+        max={end}
+      />
+      <Field
+        label={t("editor.sidepanels.end_frame")}
+        value={end}
+        onChange={changeEndTimeHandler}
+        region={region}
+        min={start}
+        max={length}
+      />
+      <Field label={t("editor.sidepanels.duration")} value={end - start + 1} region={region} />
     </div>
   );
 });

@@ -8,6 +8,7 @@
  */
 
 import React from "react";
+import { getLocale, setLocale } from "../../i18n";
 import { render, screen } from "@testing-library/react";
 import { getRoot } from "mobx-state-tree";
 
@@ -270,6 +271,12 @@ describe("MagicWand tool", () => {
   });
 
   describe("ToolView", () => {
+    let originalLocale;
+    beforeEach(() => {
+      originalLocale = getLocale();
+      setLocale("en-US");
+    });
+    afterEach(() => setLocale(originalLocale));
     it("viewClass returns a function that renders Tool with label and onClick", () => {
       const tool = createMagicWand();
       tool.setSelected(false);

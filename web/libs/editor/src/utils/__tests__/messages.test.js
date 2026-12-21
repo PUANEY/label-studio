@@ -1,10 +1,26 @@
 /**
  * Unit tests for utils/messages (Codecov: messages -7.69% delta).
  */
+import { getLocale, setLocale } from "../../i18n";
 import Messages from "../messages";
 
 describe("messages", () => {
+  const initial = getLocale();
+  afterEach(() => setLocale(initial));
+
+  it("localizes the template, escaping fields, error details and URLs only once", () => {
+    setLocale("zh-CN");
+    const message = Messages.ERR_REQUIRED({ modelName: "Image", field: "<Task>" });
+    expect(message).toContain("必须设置");
+    expect(message).toContain("&lt;Task&gt;");
+    const http = Messages.ERR_LOADING_HTTP({ attr: "image", error: "<detail>", url: "https://example.org/?a=1&b=2" });
+    expect(http).toContain("&lt;detail&gt;");
+    expect(http).toContain("a=1&amp;b=2");
+    expect(http).not.toContain("&amp;amp;");
+  });
+
   it("exposes string constants", () => {
+    setLocale("en-US");
     expect(Messages.DONE).toBe("Done!");
     expect(Messages.NO_COMP_LEFT).toBe("No more annotations");
     expect(Messages.NO_ACCESS).toBe("You don't have access to this task");

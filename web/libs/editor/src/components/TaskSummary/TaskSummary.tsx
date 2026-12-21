@@ -5,6 +5,7 @@ import { emitAnnotationTabSelected } from "../../utils/labelingTelemetry";
 import { fetchTaskAgreementDistribution } from "./Aggregation";
 import { DataSummary } from "./DataSummary";
 import { LabelingSummary } from "./LabelingSummary";
+import { useI18n } from "../../i18n";
 import { NumbersSummary } from "./NumbersSummary";
 import type { ControlTag, ObjectTypes } from "./types";
 import { buildObjectDataTypes, getLabelColors, sortControls } from "./utils";
@@ -113,12 +114,14 @@ const TaskSummary = observer(({ annotations: all, store: annotationStore }: Task
   const annotationCount = annotations.filter((a) => a.type === "annotation").length;
   const predictionCount = annotations.filter((a) => a.type === "prediction").length;
 
+  const { t } = useI18n();
   const values = [
     // if agreement is unavailable for current user it's undefined
     ...(agreementHeadlineLoading || typeof agreementPercent === "number"
       ? [
           {
-            title: "Agreement",
+            id: "Agreement",
+            title: t("editor.task_summary.agreement"),
             loading: agreementHeadlineLoading,
             // 2 decimals but without trailing zeros
             value: agreementHeadlineLoading ? "" : `${roundAgreementDisplay(agreementPercent as number)}%`,
@@ -128,13 +131,15 @@ const TaskSummary = observer(({ annotations: all, store: annotationStore }: Task
         ]
       : []),
     {
-      title: "Annotations",
+      id: "Annotations",
+      title: t("editor.task_summary.annotations"),
       loading: agreementHeadlineLoading,
       value: agreementHeadlineLoading ? 0 : annotationCount,
-      info: "Number of submitted annotations. Table shows only submitted results, not current drafts.",
+      info: t("editor.task_summary.submitted_annotations_hint"),
     },
     {
-      title: "Predictions",
+      id: "Predictions",
+      title: t("editor.task_summary.predictions"),
       loading: agreementHeadlineLoading,
       value: agreementHeadlineLoading ? 0 : predictionCount,
       info: "Number of predictions. They are not included in the agreement calculation.",
@@ -144,7 +149,9 @@ const TaskSummary = observer(({ annotations: all, store: annotationStore }: Task
   return (
     <div>
       <div className="mb-base">
-        <h2 className="mt-base text-headline-small font-semibold text-neutral-content">Task Summary</h2>
+        <h2 className="mt-base text-headline-small font-semibold text-neutral-content">
+          {t("editor.task_summary.task_summary")}
+        </h2>
         <NumbersSummary values={values} />
       </div>
       <div className="mb-relaxed">
@@ -157,7 +164,9 @@ const TaskSummary = observer(({ annotations: all, store: annotationStore }: Task
         />
       </div>
       <div className="mb-relaxed">
-        <h2 className="mb-base text-headline-small font-semibold text-neutral-content">Task Data</h2>
+        <h2 className="mb-base text-headline-small font-semibold text-neutral-content">
+          {t("editor.task_summary.task_data")}
+        </h2>
         <DataSummary data_types={dataTypes} />
       </div>
     </div>

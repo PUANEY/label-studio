@@ -1,6 +1,7 @@
 import { cn } from "../../utils/bem";
 import { isDefined } from "../../utils/utilities";
 import { Fragment, useEffect, useState } from "react";
+import { useI18n } from "../../i18n";
 import { Hotkey } from "../../core/Hotkey";
 
 const hotkeys = Hotkey("SegmentationToolbar", "Segmentation Tools");
@@ -39,6 +40,7 @@ const shortcutView = (shortcut) => {
 };
 
 export const FlyoutMenu = ({ items, icon }) => {
+  const { t } = useI18n();
   const [isClicked, setClicked] = useState(false);
 
   useEffect(() => {
@@ -101,7 +103,7 @@ export const FlyoutMenu = ({ items, icon }) => {
           .elem("icon")
           .mix(isClicked ? "isClicked" : "")
           .toClassName()}
-        title="Zoom presets (click to see options)"
+        title={t("editor.tools.zoom_presets")}
       >
         {icon}
       </div>
@@ -117,7 +119,7 @@ export const FlyoutMenu = ({ items, icon }) => {
             }}
           >
             <div className={cn("tooltips").elem("tooltip-body").toClassName()}>
-              <div className={cn("tooltips").elem("label").toClassName()}>{childItem.label}</div>
+              <div className={cn("tooltips").elem("label").toClassName()}>{t(childItem.labelKey)}</div>
               {shortcutView(childItem.shortcut)}
             </div>
           </div>

@@ -1,120 +1,109 @@
+import { useLayoutEffect } from "react";
+import { subscribeLocale, t, useI18n } from "../i18n";
 import { htmlEscape } from "./html";
 
 const URL_CORS_DOCS = "https://labelstud.io/guide/storage.html#Troubleshoot-CORS-and-access-problems";
 const URL_TAGS_DOCS = "https://labelstud.io/tags";
 
-export default {
-  DONE: "Done!",
-  NO_COMP_LEFT: "No more annotations",
-  NO_NEXT_TASK: "You're all caught up!",
-  NO_ACCESS: "You don't have access to this task",
+const defaultKeys = ["DONE", "NO_COMP_LEFT", "NO_NEXT_TASK", "NO_ACCESS", "CONFIRM_TO_DELETE_ALL_REGIONS"];
 
-  CONFIRM_TO_DELETE_ALL_REGIONS: "Please confirm you want to delete all labeled regions",
+// Both SDK environments spread Messages into a per-store object. Only update inherited copy.
+export function useEditorMessages({ messages, messageOverrides }) {
+  useLayoutEffect(() => {
+    if (!messages) return;
+    const keys = defaultKeys.filter((key) => !Object.hasOwn(messageOverrides ?? {}, key));
+    const update = () => {
+      for (const key of keys) messages[key] = t(`editor.messages.${key}`);
+    };
+    update();
+    return subscribeLocale(update);
+  }, [messages, messageOverrides]);
+}
 
-  // Tree validation messages
-  ERR_REQUIRED: ({ modelName, field }) => {
-    return `Attribute <b>${field}</b> is required for <b>${modelName}</b>`;
-  },
+const validationMessage =
+  (key) =>
+  ({ modelName, field, value, validType }) =>
+    t(key, {
+      modelName: htmlEscape(modelName),
+      field: htmlEscape(field),
+      value: htmlEscape(value),
+      validType: htmlEscape(Array.isArray(validType) ? validType.join(", ") : validType),
+    });
 
-  ERR_UNKNOWN_TAG: ({ modelName, field, value }) => {
-    return `Tag with name <b>${value}</b> is not registered. Referenced by <b>${modelName}#${field}</b>.`;
-  },
+function AudioError({ attr, url, error }) {
+  const { t } = useI18n();
+  const [before, after] = t("editor.messages.audio").split("{attr}");
+  return (
+    <div data-testid="error:audio">
+      <p>
+        {before}
+        <code>{attr}</code>
+        {after}
+      </p>
+      <p>
+        {t("editor.messages.technical")}
+        {error}
+      </p>
+      <p>URL: {url}</p>
+    </div>
+  );
+}
 
-  ERR_TAG_NOT_FOUND: ({ modelName, field, value }) => {
-    return `Tag with name <b>${value}</b> does not exist in the config. Referenced by <b>${modelName}#${field}</b>.`;
-  },
+const urlError = (attr) => t("editor.messages.url_error", { attr: htmlEscape(attr) });
+const urlLink = (url) =>
+  `<code><a href="${htmlEscape(url)}" target="_blank" rel="noreferrer">${htmlEscape(url)}</a></code>`;
+const corsHelp = () =>
+  `<a href="${URL_CORS_DOCS}" target="_blank" rel="noreferrer">${t("editor.sidepanels.learn_more")}</a>`;
 
-  ERR_TAG_UNSUPPORTED: ({ modelName, field, value, validType }) => {
-    return `Invalid attribute <b>${field}</b> for <b>${modelName}</b>: referenced tag is <b>${value}</b>, but <b>${modelName}</b> can only control <b>${[]
-      .concat(validType)
-      .join(", ")}</b>`;
-  },
-
-  ERR_PARENT_TAG_UNEXPECTED: ({ validType, value }) => {
-    return `Tag <b>${value}</b> must be a child of one of the tags <b>${[].concat(validType).join(", ")}</b>.`;
-  },
-
-  ERR_BAD_TYPE: ({ modelName, field, validType }) => {
-    return `Attribute <b>${field}</b> of tag <b>${modelName}</b> has invalid type. Valid types are: <b>${validType}</b>.`;
-  },
-
-  ERR_INTERNAL: ({ value }) => {
-    return `Internal error. See browser console for more info. Try again or contact developers.<br/>${value}`;
-  },
-
-  ERR_GENERAL: ({ value }) => {
-    return value;
-  },
-
-  // Object loading errors
+const Messages = {
+  ERR_REQUIRED: validationMessage("editor.messages.required"),
+  ERR_UNKNOWN_TAG: validationMessage("editor.messages.unknown_tag"),
+  ERR_TAG_NOT_FOUND: validationMessage("editor.messages.missing_tag"),
+  ERR_TAG_UNSUPPORTED: validationMessage("editor.messages.unsupported_tag"),
+  ERR_PARENT_TAG_UNEXPECTED: validationMessage("editor.messages.parent_tag"),
+  ERR_BAD_TYPE: validationMessage("editor.messages.bad_type"),
+  ERR_INTERNAL: validationMessage("editor.messages.internal"),
+  ERR_GENERAL: ({ value }) => value,
   URL_CORS_DOCS,
   URL_TAGS_DOCS,
 
-  ERR_LOADING_AUDIO({ attr, url, error }) {
-    return (
-      <div data-testid="error:audio">
-        <p>
-          Error while loading audio. Check <code>{attr}</code> field in task.
-        </p>
-        <p>Technical description: {error}</p>
-        <p>URL: {htmlEscape(url)}</p>
-      </div>
-    );
-  },
+  ERR_LOADING_AUDIO: (props) => <AudioError {...props} />,
 
   ERR_LOADING_S3({ attr, url }) {
-    return `
-    <div>
-      <p>
-        There was an issue loading URL from <code>${attr}</code> value.
-        The request parameters are invalid.
-        If you are using S3, make sure you’ve specified the right bucket region name.
-      </p>
-      <p>URL: <code><a href="${encodeURI(url)}" target="_blank" rel="noreferrer">${htmlEscape(url)}</a></code></p>
+    return `<div>
+      <p>${urlError(attr)} ${t("editor.messages.s3")}</p>
+      <p>URL: ${urlLink(url)}</p>
     </div>`;
   },
 
   ERR_LOADING_CORS({ attr, url }) {
-    return `
-    <div>
-      <p>
-        There was an issue loading URL from <code>${attr}</code> value.
-        Most likely that's because static server has wide-open CORS.
-        <a href="${URL_CORS_DOCS}" target="_blank">Read more on that here.</a>
-      </p>
-      <p>
-        Also check that:
-        <ul>
-          <li>URL is valid</li>
-          <li>Network is reachable</li>
-        </ul>
-      </p>
-      <p>URL: <code><a href="${encodeURI(url)}" target="_blank" rel="noreferrer">${htmlEscape(url)}</a></code></p>
+    return `<div>
+      <p>${urlError(attr)} ${t("editor.messages.cors")} ${corsHelp()}</p>
+      <p>${t("editor.messages.check")}</p>
+      <ul>
+        <li>${t("editor.messages.valid_url")}</li>
+        <li>${t("editor.messages.network")}</li>
+      </ul>
+      <p>URL: ${urlLink(url)}</p>
     </div>`;
   },
 
   ERR_LOADING_HTTP({ attr, url, error }) {
-    return `
-    <div data-testid="error:http">
-      <p>
-        There was an issue loading URL from <code>${attr}</code> value
-      </p>
-      <p>
-        Things to look out for:
-        <ul>
-          <li>URL is valid</li>
-          <li>URL scheme matches the service scheme, i.e. https and https</li>
-          <li>
-            The static server has wide-open CORS,
-            <a href=${URL_CORS_DOCS} target="_blank">more on that here</a>
-          </li>
-        </ul>
-      </p>
-      <p>
-        Technical description: <code>${error}</code>
-        <br />
-        URL: <code><a href="${encodeURI(url)}" target="_blank" rel="noreferrer">${htmlEscape(url)}</a></code>
-      </p>
+    return `<div data-testid="error:http">
+      <p>${urlError(attr)}</p>
+      <p>${t("editor.messages.check")}</p>
+      <ul>
+        <li>${t("editor.messages.valid_url")}</li>
+        <li>${t("editor.messages.scheme")}</li>
+        <li>${t("editor.messages.check_cors")} ${corsHelp()}</li>
+      </ul>
+      <p>${t("editor.messages.technical")}<code>${htmlEscape(error)}</code><br />URL: ${urlLink(url)}</p>
     </div>`;
   },
 };
+
+for (const key of defaultKeys) {
+  Object.defineProperty(Messages, key, { enumerable: true, get: () => t(`editor.messages.${key}`) });
+}
+
+export default Messages;

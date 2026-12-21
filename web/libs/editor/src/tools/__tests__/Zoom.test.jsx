@@ -1,6 +1,8 @@
 /**
  * Unit tests for Zoom tool (tools/Zoom.jsx)
  */
+import { act, render, screen } from "@testing-library/react";
+import { getLocale, setLocale } from "../../i18n";
 import { Zoom } from "../Zoom";
 
 function makeMockObj() {
@@ -20,6 +22,24 @@ function makeMockObj() {
 }
 
 describe("Zoom tool", () => {
+  it("switches the mounted tooltip and flyout in place", () => {
+    const originalLocale = getLocale();
+    try {
+      setLocale("en-US");
+      const tool = Zoom.create({}, { object: makeMockObj(), manager: {} });
+      const View = tool.viewClass;
+      render(<View />);
+      const tooltip = screen.getByText("Zoom In");
+      const preset = screen.getByText("Zoom to fit");
+      act(() => setLocale("zh-CN"));
+      expect(screen.getByText("放大")).toBe(tooltip);
+      expect(screen.getByText("适应窗口")).toBe(preset);
+      expect(screen.getByTitle("缩放预设（点击查看选项）")).toBeInTheDocument();
+    } finally {
+      act(() => setLocale(originalLocale));
+    }
+  });
+
   it("shouldSkipInteractions returns true", () => {
     const mockObj = makeMockObj();
     const tool = Zoom.create({}, { object: mockObj, manager: {} });

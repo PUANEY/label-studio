@@ -1,3 +1,4 @@
+import { getLocale, setLocale } from "../../../../i18n";
 import { render, screen } from "@testing-library/react";
 import * as bemModule from "../../../../utils/bem";
 import * as commentsModule from "../../../Comments/Comments";
@@ -14,6 +15,13 @@ import { Relations, Info } from "../DetailsPanel";
 const injectedStore = { hasInterface: () => false };
 
 describe("DetailsPanel", () => {
+  let previous: ReturnType<typeof getLocale>;
+  beforeEach(() => {
+    previous = getLocale();
+    setLocale("en-US");
+  });
+  afterEach(() => setLocale(previous));
+
   beforeEach(() => {
     spyOn(bemModule, "cn").mockImplementation((block: string) => ({
       elem: (elem: string) => ({

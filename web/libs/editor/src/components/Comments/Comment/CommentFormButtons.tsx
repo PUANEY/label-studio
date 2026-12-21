@@ -1,3 +1,4 @@
+import { useI18n } from "../../../i18n";
 import type { MouseEventHandler } from "react";
 
 import { IconCommentLinkTo, PaperPlaneRightIcon } from "@humansignal/icons";
@@ -11,25 +12,28 @@ export const CommentFormButtons = ({
   region: any;
   linking: boolean;
   onLinkTo?: MouseEventHandler<HTMLElement>;
-}) => (
-  <div className="flex items-center justify-end gap-tight">
-    {onLinkTo && !region && (
+}) => {
+  const { t } = useI18n();
+  return (
+    <div className="flex items-center justify-end gap-tight">
+      {onLinkTo && !region && (
+        <Button
+          type="button"
+          variant={linking ? "primary" : "neutral"}
+          look={linking ? "outlined" : "ghost"}
+          aria-label={t("editor.sidepanels.link_to")}
+          tooltip={t("editor.sidepanels.link_to")}
+          onClick={onLinkTo}
+          leading={<IconCommentLinkTo />}
+        />
+      )}
       <Button
-        type="button"
-        variant={linking ? "primary" : "neutral"}
-        look={linking ? "outlined" : "ghost"}
-        aria-label="Link to..."
-        tooltip="Link to..."
-        onClick={onLinkTo}
-        leading={<IconCommentLinkTo />}
+        type="submit"
+        variant="primary"
+        look="ghost"
+        aria-label={t("editor.sidepanels.submit_comment")}
+        leading={<PaperPlaneRightIcon size={18} weight="bold" />}
       />
-    )}
-    <Button
-      type="submit"
-      variant="primary"
-      look="ghost"
-      aria-label="Submit comment"
-      leading={<PaperPlaneRightIcon size={18} weight="bold" />}
-    />
-  </div>
-);
+    </div>
+  );
+};

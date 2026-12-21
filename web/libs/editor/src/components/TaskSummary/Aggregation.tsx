@@ -1,3 +1,4 @@
+import { useI18n } from "../../i18n";
 import { useLayoutEffect, useRef, useState } from "react";
 import { cnm, Skeleton } from "@humansignal/ui";
 import { IconChevronDown } from "@humansignal/icons";
@@ -59,6 +60,7 @@ export const AggregationCell = ({
   annotations: AnnotationSummary[];
   isExpanded: boolean;
 }) => {
+  const { t } = useI18n();
   const allResults = annotations.flatMap((ann) => ann.results.filter((r) => r.from_name === control.name));
   // Exclude predictions for percentage denominator to match backend TaskAgreementAPI
   const totalAnnotations = annotations.filter((a) => a.type === "annotation").length;
@@ -177,7 +179,8 @@ export const AggregationCell = ({
   // Handle rating - average over annotations that have a value (matches backend TaskAgreementAPI)
   if (control.type === "rating") {
     const ratings = allResults.map((r) => resultValue(r)).filter(Boolean);
-    if (!ratings.length) return <span className="text-neutral-content-subtler text-xs italic">No ratings</span>;
+    if (!ratings.length)
+      return <span className="text-neutral-content-subtler text-xs italic">{t("editor.task_summary.no_ratings")}</span>;
 
     const avgRating = ratings.reduce((sum, val) => sum + val, 0) / ratings.length;
     return (
@@ -190,7 +193,8 @@ export const AggregationCell = ({
   // Handle number - average over annotations that have a value (matches backend TaskAgreementAPI)
   if (control.type === "number") {
     const numbers = allResults.map((r) => resultValue(r)).filter((v) => v !== null && v !== undefined);
-    if (!numbers.length) return <span className="text-neutral-content-subtler text-xs italic">No data</span>;
+    if (!numbers.length)
+      return <span className="text-neutral-content-subtler text-xs italic">{t("editor.task_summary.no_data")}</span>;
 
     const avg = numbers.reduce((sum, val) => sum + Number(val), 0) / numbers.length;
     return (
@@ -300,6 +304,7 @@ export const AggregationTableRow = ({
   aggregationContentKey: string;
   taskId?: number | string;
 }) => {
+  const { t } = useI18n();
   const [isExpanded, setIsExpanded] = useState(false);
   const [hasOverflow, setHasOverflow] = useState(false);
   const rowRef = useRef<HTMLTableRowElement>(null);
@@ -357,7 +362,7 @@ export const AggregationTableRow = ({
                   Distribution
                 </button>
               ) : (
-                <span className="font-semibold text-neutral-content">Distribution</span>
+                <span className="font-semibold text-neutral-content">{t("editor.task_summary.distribution")}</span>
               )}
               {/* Show total count from API */}
               {useApiData && isFetching ? (

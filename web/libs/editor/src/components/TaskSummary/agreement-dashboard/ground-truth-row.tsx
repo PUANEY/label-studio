@@ -9,6 +9,7 @@
  * inferred majority vote values with annotator counts.
  */
 
+import { useI18n } from "../../../i18n";
 import { useCallback, useMemo } from "react";
 import { cnm, Tooltip, Select, Badge, Button } from "@humansignal/ui";
 import { StarIcon } from "@humansignal/icons";
@@ -301,6 +302,7 @@ export const GroundTruthRow = ({
   currentUserName,
   dimensionLabelColors,
 }: GroundTruthRowProps) => {
+  const { t } = useI18n();
   return (
     <tr
       className={disabled ? "opacity-50 pointer-events-none" : undefined}
@@ -316,7 +318,7 @@ export const GroundTruthRow = ({
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-tighter font-medium">
               <StarIcon size={16} className="flex-shrink-0 text-accent-canteloupe-base" />
-              <span className="mr-tighter">Ground Truth</span>
+              <span className="mr-tighter">{t("editor.task_summary.ground_truth")}</span>
               {status === "draft" ? (
                 <Badge variant="neutral" shape="square">
                   draft

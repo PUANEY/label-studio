@@ -1,3 +1,4 @@
+import { getLocale, setLocale } from "../../../i18n";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Provider } from "mobx-react";
@@ -17,7 +18,11 @@ function createStore(overrides = {}) {
 }
 
 describe("DynamicPreannotationsToggle", () => {
+  const originalLocale = getLocale();
+  afterEach(() => setLocale(originalLocale));
+
   beforeEach(() => {
+    setLocale("en-US");
     clearAllMocks();
     spyOn(ToolsManager, "allInstances").mockReturnValue([{ selectDefault: mockSelectDefault }]);
   });

@@ -9,9 +9,11 @@
 import { observer } from "mobx-react";
 import { IntersectSquareIcon, XIcon } from "@humansignal/icons";
 import { Button, Typography } from "@humansignal/ui";
+import { useI18n } from "../../i18n";
 import { emitOverviewOpenedOrClosed } from "../../utils/labelingTelemetry";
 
 export const CompareAllHeader = observer(({ store }) => {
+  const { t } = useI18n();
   const onClose = () => {
     store.annotationStore.toggleViewingAllAnnotations();
     emitOverviewOpenedOrClosed(store, "closed", store.annotationStore.selected ?? null);
@@ -37,14 +39,14 @@ export const CompareAllHeader = observer(({ store }) => {
       <div style={{ display: "flex", alignItems: "center", gap: "var(--spacing-tight, 8px)" }}>
         <IntersectSquareIcon size={20} className="text-primary-icon" />
         <Typography variant="title" size="small">
-          Compare All
+          {t("editor.bottombar.compare_all")}
         </Typography>
       </div>
       <Button
         variant="primary"
         look="ghost"
         size="small"
-        aria-label="Close Compare All"
+        aria-label={t("editor.bottombar.close_compare_all")}
         onClick={onClose}
         className="p-0"
         leading={<XIcon size={20} />}

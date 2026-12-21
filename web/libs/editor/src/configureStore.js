@@ -42,6 +42,7 @@ export const configureStore = async (params, events) => {
 
   const store = AppStore.create(params, {
     ...env.configureApplication(params),
+    messageOverrides: params.messages,
     events,
   });
 

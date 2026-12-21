@@ -1,7 +1,8 @@
 import { Skeleton, Tooltip } from "@humansignal/ui";
 import { IconInfoOutline, IconWarning } from "@humansignal/icons";
 
-type CardProps = {
+export type SummaryCard = {
+  id: string;
   title: string;
   value: number | string;
   info: string;
@@ -11,7 +12,7 @@ type CardProps = {
   valueWarningTooltip?: string;
 };
 
-const Card = ({ title, value, info, loading, valueWarningTooltip }: CardProps) => {
+const Card = ({ title, value, info, loading, valueWarningTooltip }: SummaryCard) => {
   return (
     <div className="w-40 shrink-0 border border-neutral-border rounded-small p-base bg-neutral-surface">
       <div className="flex flex-row gap-tighter items-center text-xs font-semibold text-neutral-content-subtle uppercase tracking-wide mb-tight">
@@ -42,14 +43,14 @@ const Card = ({ title, value, info, loading, valueWarningTooltip }: CardProps) =
 };
 
 type Props = {
-  values: CardProps[];
+  values: SummaryCard[];
 };
 
 export const NumbersSummary = ({ values }: Props) => {
   return (
     <div className="flex flex-row flex-wrap gap-base w-fit max-w-full">
       {values.map((value) => (
-        <Card key={value.title} {...value} />
+        <Card key={value.id} {...value} />
       ))}
     </div>
   );

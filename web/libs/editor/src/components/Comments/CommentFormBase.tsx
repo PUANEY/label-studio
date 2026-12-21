@@ -1,3 +1,4 @@
+import { useI18n } from "../../i18n";
 import { type FC, type FocusEvent, type FormEvent, type KeyboardEvent, useCallback, useRef } from "react";
 import { PaperPlaneRightIcon } from "@humansignal/icons";
 import { Button, TextArea } from "@humansignal/ui";
@@ -23,6 +24,7 @@ export const isSubmitShortcut = (event: KeyboardEvent) =>
 
 export const CommentFormBase: FC<CommentFormProps> = observer(
   ({ value = "", inline = true, onChange, onSubmit, onBlur, rows = 1, maxRows = 4, classifications }) => {
+    const { t } = useI18n();
     const textAreaRef = useRef<HTMLTextAreaElement>(null);
 
     const submitHandler = useCallback(
@@ -60,7 +62,7 @@ export const CommentFormBase: FC<CommentFormProps> = observer(
         <TextArea
           ref={textAreaRef}
           name="comment"
-          placeholder="Add a comment"
+          placeholder={t("editor.sidepanels.add_comment")}
           aria-label="TextArea Input"
           data-testid="textarea-input"
           defaultValue={value}
@@ -74,7 +76,7 @@ export const CommentFormBase: FC<CommentFormProps> = observer(
         />
         <Button
           type="submit"
-          aria-label="Submit comment"
+          aria-label={t("editor.sidepanels.submit_comment")}
           variant="neutral"
           look="ghost"
           leading={<PaperPlaneRightIcon size={18} weight="bold" />}

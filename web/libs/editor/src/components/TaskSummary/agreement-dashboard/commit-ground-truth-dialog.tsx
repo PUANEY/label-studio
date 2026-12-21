@@ -9,6 +9,7 @@
  * by auto-review-dialog.tsx.
  */
 
+import { t, useI18n } from "../../../i18n";
 import type { ConfirmDialogContent } from "@humansignal/ui";
 import { IconWarning } from "@humansignal/icons";
 import { sameOriginFetch } from "@humansignal/core/lib/api-proxy/same-origin-fetch";
@@ -136,18 +137,21 @@ interface DialogBodyProps {
   reviewerName: string;
 }
 
-const DialogBody = ({ reviewerName }: DialogBodyProps) => (
-  <div className="text-label-small text-neutral-content-subtle space-y-tighter">
-    <p className="flex items-center gap-tight">
-      <IconWarning width={16} height={16} className="text-warning-content flex-shrink-0" />A new annotation will be
-      created and marked as ground truth.
-    </p>
-    <div className="flex items-center gap-tight">
-      <span className="font-semibold text-neutral-content">Annotator:</span>
-      <span>{reviewerName}</span>
+const DialogBody = ({ reviewerName }: DialogBodyProps) => {
+  const { t } = useI18n();
+  return (
+    <div className="text-label-small text-neutral-content-subtle space-y-tighter">
+      <p className="flex items-center gap-tight">
+        <IconWarning width={16} height={16} className="text-warning-content flex-shrink-0" />A new annotation will be
+        created and marked as ground truth.
+      </p>
+      <div className="flex items-center gap-tight">
+        <span className="font-semibold text-neutral-content">{t("editor.task_summary.annotator")}:</span>
+        <span>{reviewerName}</span>
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 // ---------------------------------------------------------------------------
 // The confirmation, rendered by the caller with ConfirmDialog
@@ -198,7 +202,7 @@ export function commitGroundTruthConfirmation({
   });
 
   return {
-    title: "Create Ground Truth",
+    title: t("editor.task_summary.create_ground_truth"),
     children: <DialogBody reviewerName={reviewerName} />,
     okText: "Confirm",
     cancelText: "Cancel",

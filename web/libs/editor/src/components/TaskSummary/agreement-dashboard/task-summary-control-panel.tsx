@@ -7,6 +7,7 @@
  * - "saved": Auto-Review button only
  */
 
+import { useI18n } from "../../../i18n";
 import { cnm, Tooltip } from "@humansignal/ui";
 
 // ---------------------------------------------------------------------------
@@ -50,6 +51,7 @@ export const TaskSummaryControlPanel = ({
   onCancel,
   onAutoReview,
 }: TaskSummaryControlPanelProps) => {
+  const { t } = useI18n();
   if (!groundTruthStatus) {
     return null;
   }
@@ -141,7 +143,7 @@ export const TaskSummaryControlPanel = ({
                 : "bg-neutral-surface border-neutral-border text-neutral-content-subtlest cursor-not-allowed",
             )}
           >
-            Create Ground Truth
+            {t("editor.task_summary.create_ground_truth")}
           </button>
         </Tooltip>
       </div>

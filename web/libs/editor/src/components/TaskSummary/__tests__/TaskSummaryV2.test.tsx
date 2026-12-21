@@ -2,6 +2,7 @@ import type { ReactElement } from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { MSTAnnotation, MSTStore } from "../../../stores/types";
+import { getLocale, setLocale } from "../../../i18n";
 import TaskSummaryV2 from "../TaskSummaryV2";
 
 const createTestQueryClient = () =>
@@ -73,7 +74,10 @@ const installFetchMock = (responses: Record<string, unknown>) => {
 describe("TaskSummaryV2 — fallback when agreement is unavailable", () => {
   let restoreFetch: () => void;
 
+  let previousLocale: ReturnType<typeof getLocale>;
   beforeEach(() => {
+    previousLocale = getLocale();
+    setLocale("en-US");
     restoreFetch = installFetchMock({
       "/summary/": {
         task: { id: 1, agreement: null },
@@ -88,6 +92,7 @@ describe("TaskSummaryV2 — fallback when agreement is unavailable", () => {
   });
 
   afterEach(() => {
+    setLocale(previousLocale);
     restoreFetch();
   });
 

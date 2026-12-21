@@ -1,6 +1,8 @@
+import { strictEqual } from "node:assert";
 import { act, fireEvent, render } from "@testing-library/react";
 import { observable, runInAction } from "mobx";
 import { Provider } from "mobx-react";
+import { getLocale, setLocale } from "../../../i18n";
 import { AnnotationHistory } from "../AnnotationHistory";
 
 // BROS-1302: indicator must use the `history-item` BEM block the CSS styles.
@@ -52,6 +54,23 @@ function renderHistory(options: MockAnnotationOptions) {
     </Provider>,
   );
 }
+
+it("updates the draft reason and unsaved indicator in place", () => {
+  const previous = getLocale();
+  try {
+    setLocale("en-US");
+    const { container } = renderHistory({ needsDraftSave: true });
+    const reason = container.querySelector("[data-reason]");
+    const dot = container.querySelector(".ls-history-item__dot");
+    strictEqual(reason?.getAttribute("data-reason"), "Draft");
+    strictEqual(dot?.getAttribute("aria-label"), "unsaved changes");
+    act(() => setLocale("zh-CN"));
+    strictEqual(reason?.getAttribute("data-reason"), "草稿");
+    strictEqual(dot?.getAttribute("aria-label"), "有未保存的修改");
+  } finally {
+    act(() => setLocale(previous));
+  }
+});
 
 describe("AnnotationHistory draft indicator (BROS-1302)", () => {
   it("renders the saving spinner under the history-item block", () => {

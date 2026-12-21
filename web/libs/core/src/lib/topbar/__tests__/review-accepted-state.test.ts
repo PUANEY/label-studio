@@ -1,3 +1,4 @@
+import { deepStrictEqual, strictEqual } from "node:assert";
 import {
   isEnterpriseEdition,
   normalizeReviewAcceptedState,
@@ -151,6 +152,15 @@ describe("resolveClassicEntityReviewState", () => {
 });
 
 describe("resolveReviewBarCopy", () => {
+  it("uses the supplied translator for built-in review labels", () => {
+    const translate = (key: string) => `translated:${key}`;
+    deepStrictEqual(resolveReviewBarCopy(null, false, translate), {
+      rejectLabel: "translated:editor.bottombar.reject",
+      acceptLabel: "translated:editor.bottombar.accept",
+    });
+    strictEqual(resolveReviewBarCopy(null, true, translate).acceptLabel, "translated:editor.bottombar.fix_and_accept");
+  });
+
   it.each([
     null,
     "accepted",

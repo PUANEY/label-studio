@@ -11,6 +11,7 @@ import { getActualZoomingPosition, getTransformedImageData } from "../utils/imag
 import { drawMask } from "../utils/magic-wand";
 import { guidGenerator } from "../core/Helpers";
 import { IconMagicWandTool } from "@humansignal/icons";
+import { useI18n } from "../i18n";
 import { Tool } from "../components/Toolbar/Tool";
 
 /**
@@ -66,9 +67,11 @@ import { Tool } from "../components/Toolbar/Tool";
  */
 
 const ToolView = observer(({ item }) => {
+  const { t } = useI18n();
+
   return (
     <Tool
-      label="Magic Wand"
+      label={t("editor.tools.magic_wand")}
       ariaLabel="magicwand"
       shortcut="tool:magic-wand"
       active={item.selected}

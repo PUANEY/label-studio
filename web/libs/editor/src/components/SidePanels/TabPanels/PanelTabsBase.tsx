@@ -20,7 +20,8 @@ import { useDrag } from "../../../hooks/useDrag";
 import { clamp, isDefined } from "../../../utils/utilities";
 import { DEFAULT_PANEL_HEIGHT, DEFAULT_PANEL_MIN_HEIGHT, DEFAULT_PANEL_WIDTH, PANEL_HEADER_HEIGHT } from "../constants";
 import { type BaseProps as OrigBaseProps, Side } from "./types";
-import { resizers } from "./utils";
+import { useI18n } from "../../../i18n";
+import { resizers, tabLabel } from "./utils";
 import "./PanelTabsBase.prefix.css";
 import React from "react";
 import { emitLabelSidebarToggled } from "../../../utils/labelingTelemetry";
@@ -76,6 +77,7 @@ export const PanelTabsBase: FC<BasePropsWithChildren> = ({
   currentEntity,
   ...props
 }) => {
+  const { t } = useI18n();
   const headerRef = useRef<HTMLDivElement>();
   const panelRef = useRef<HTMLDivElement>();
   const resizerRef = useRef<HTMLDivElement>();
@@ -431,7 +433,7 @@ export const PanelTabsBase: FC<BasePropsWithChildren> = ({
                 )}
                 {!visible && !collapsed && (
                   <div className={cn("tabs-panel").elem("title").toClassName()}>
-                    {panelViews.map((view) => view.title).join(" ")}
+                    {panelViews.map((view) => tabLabel(view.name, view.title, t)).join(" ")}
                   </div>
                 )}
               </div>

@@ -4,6 +4,7 @@ import { inject, observer } from "mobx-react";
 import { useWindowSize } from "../../common/Utils/useWindowSize";
 import { cn } from "../../utils/bem";
 import { isDefined } from "../../utils/utilities";
+import { useI18n } from "../../i18n";
 import { Tool } from "./Tool";
 import { ToolbarProvider } from "./ToolbarContext";
 
@@ -69,6 +70,7 @@ export const Toolbar = inject("store")(
 );
 
 const SmartTools = observer(({ tools }) => {
+  const { t } = useI18n();
   const [selectedIndex, setSelectedIndex] = useState(
     Math.max(
       tools.findIndex((t) => t.selected),
@@ -85,7 +87,7 @@ const SmartTools = observer(({ tools }) => {
       <div className={cn("toolbar").elem("group").toClassName()}>
         <Tool
           smart
-          label="Auto-Detect"
+          label={t("editor.tools.auto_detect")}
           active={hasSelected}
           icon={selected.iconClass}
           shortcut="tool:auto-detect"

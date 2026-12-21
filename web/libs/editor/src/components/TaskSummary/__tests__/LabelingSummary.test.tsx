@@ -2,6 +2,7 @@ import type { ReactElement } from "react";
 import { render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { MSTAnnotation } from "../../../stores/types";
+import { getLocale, setLocale } from "../../../i18n";
 import { LabelingSummary } from "../LabelingSummary";
 import type { ControlTag, AnnotationSummary } from "../types";
 
@@ -65,7 +66,12 @@ const createAnnotation = (id: string): MSTAnnotation =>
   }) as MSTAnnotation;
 
 describe("LabelingSummary – horizontal scroll regression", () => {
+  let previousLocale: ReturnType<typeof getLocale>;
+  afterEach(() => setLocale(previousLocale));
+
   beforeEach(() => {
+    previousLocale = getLocale();
+    setLocale("en-US");
     window.APP_SETTINGS.feature_flags = {};
   });
 
