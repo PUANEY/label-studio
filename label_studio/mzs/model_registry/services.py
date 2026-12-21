@@ -72,19 +72,18 @@ def available(endpoint):
 
 def mark_stale_bindings(endpoint):
     """Flag bindings whose validated revision, model version or capabilities no longer match."""
-    stale = (
-        Q()
-        if endpoint.health_status != Health.HEALTHY or endpoint.health_revision != endpoint.endpoint_revision
-        else Q(pk__in=[])
-    )
-    # The persisted revision differs after settings change, and every failed/unknown health
-    # observation requires an explicit revalidation even when the version string is unchanged.
-    ProjectModelBinding.objects.filter(model_endpoint=endpoint, requires_revalidation=False).filter(
-        stale
-        | ~Q(validated_endpoint_revision=endpoint.endpoint_revision)
-        | ~Q(model_version=endpoint.observed_version)
-        | ~Q(capabilities_digest=capabilities_digest(endpoint.capabilities))
-    ).update(requires_revalidation=True, version=F('version') + 1, updated_at=timezone.now())
+    bindings = ProjectModelBinding.objects.filter(model_endpoint=endpoint, requires_revalidation=False)
+    # Every failed/unknown health observation requires an explicit revalidation even when the
+    # version string is unchanged. Otherwise flag revision/version/capability drift only.
+    if endpoint.health_status != Health.HEALTHY or endpoint.health_revision != endpoint.endpoint_revision:
+        bindings = bindings
+    else:
+        bindings = bindings.filter(
+            ~Q(validated_endpoint_revision=endpoint.endpoint_revision)
+            | ~Q(model_version=endpoint.observed_version)
+            | ~Q(capabilities_digest=capabilities_digest(endpoint.capabilities))
+        )
+    bindings.update(requires_revalidation=True, version=F('version') + 1, updated_at=timezone.now())
 
 
 def apply_probe(endpoint, probe):

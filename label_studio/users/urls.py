@@ -4,7 +4,8 @@ from re import escape
 
 from django.conf import settings
 from django.conf.urls import include
-from django.urls import path, re_path
+from django.contrib.auth import views as auth_views
+from django.urls import path, re_path, reverse_lazy
 from rest_framework import routers
 from users import api, views
 from users.product_tours import api as product_tours_api
@@ -19,6 +20,14 @@ urlpatterns = [
     path('user/signup/', views.user_signup, name='user-signup'),
     path('user/account/', views.user_account, name='user-account'),
     path('user/reauthenticate/', views.user_reauthenticate, name='user-reauthenticate'),
+    path(
+        'user/reset/<uidb64>/<token>/',
+        auth_views.PasswordResetConfirmView.as_view(
+            template_name='registration/password_reset_confirm.html',
+            success_url=reverse_lazy('user-login'),
+        ),
+        name='password_reset_confirm',
+    ),
     path('user/account/<sub_path>', views.user_account, name='user-account-anything'),
     re_path(r'^logout/?$', views.logout, name='logout'),
     # Token

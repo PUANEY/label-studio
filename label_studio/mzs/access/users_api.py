@@ -93,7 +93,19 @@ class Users(AccessView):
                 # remains unusable until the recipient follows the native reset link.
                 from django.contrib.auth.forms import PasswordResetForm
 
-                PasswordResetForm({'email': email}).save(request=request, use_https=request.is_secure())
+                class InvitePasswordResetForm(PasswordResetForm):
+                    # Invited accounts deliberately start without a usable password; the native
+                    # form skips those users, so include them while keeping the standard token flow.
+                    def get_users(self, email):
+                        user_model = get_user_model()
+                        field = user_model.get_email_field_name()
+                        return user_model._default_manager.filter(
+                            **{f'{field}__iexact': email, 'is_active': True}
+                        )
+
+                form = InvitePasswordResetForm({'email': email})
+                if form.is_valid():
+                    form.save(request=request, use_https=request.is_secure())
             after = self.save_access(member, data, roles)
             self.audit('member.create', member.pk, None, after)
             return Response(after, status=201)
