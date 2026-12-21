@@ -66,12 +66,17 @@ def project_in_org(org_id, project_id):
     return project_id is None or Project.objects.filter(pk=project_id, organization_id=org_id).exists()
 
 
+def execution_codes(kind):
+    visibility = 'projects.view' if kind == Kind.DELIVERY else VIEW_CODES[kind]
+    return {SUBMIT_CODES[kind], visibility}
+
+
 def actor_authorized(job):
     member = live_member(job.org_id, job.actor_member_id)
     codes = permission_codes(member)
     return (
         job.capability == SUBMIT_CODES.get(job.kind)
-        and {job.capability, VIEW_CODES[job.kind]} <= codes
+        and execution_codes(job.kind) <= codes
         and project_in_org(job.org_id, job.project_id)
     )
 
@@ -144,7 +149,7 @@ def _submit(member, project, kind, title, key, items, config, source):
         raise PermissionDenied()
     project_id = project.pk if project is not None else None
     codes = permission_codes(live_member(org_id, member.pk))
-    if not {SUBMIT_CODES[kind], VIEW_CODES[kind]} <= codes:
+    if not execution_codes(kind) <= codes:
         raise PermissionDenied()
     if (project is not None and project_id is None) or not project_in_org(org_id, project_id):
         raise Http404()

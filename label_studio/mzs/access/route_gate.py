@@ -66,6 +66,10 @@ api/mzs/v1/system/menus/?$ | mzs.access.menus_api.Menus | GET POST OPTIONS
 api/mzs/v1/system/menus/(?P<pk>[0-9]{1,19})/?$ | mzs.access.menus_api.MenuDetail | PATCH DELETE OPTIONS
 
 # MZS jobs API
+api/mzs/v1/projects/(?P<pk>[0-9]{1,19})/delivery-formats/?$ | mzs.delivery.api.DeliveryFormats | GET OPTIONS
+api/mzs/v1/deliveries/?$ | mzs.delivery.api.DeliveryList | GET POST OPTIONS
+api/mzs/v1/deliveries/(?P<pk>[0-9a-fA-F-]{36})/?$ | mzs.delivery.api.DeliveryDetail | GET DELETE OPTIONS
+api/mzs/v1/deliveries/(?P<pk>[0-9a-fA-F-]{36})/files/(?P<kind>[^/]+)/?$ | mzs.delivery.api.DeliveryDownload | GET OPTIONS
 api/mzs/v1/jobs/?$ | mzs.jobs.api.JobList | GET OPTIONS
 api/mzs/v1/jobs/dismiss-terminal/?$ | mzs.jobs.api.DismissTerminal | POST OPTIONS
 api/mzs/v1/jobs/(?P<pk>[0-9a-fA-F-]{36})/?$ | mzs.jobs.api.JobDetail | GET OPTIONS

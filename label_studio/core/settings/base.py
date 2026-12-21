@@ -408,6 +408,7 @@ MZS_PURGE_CHUNK_SIZE = int(os.environ.get('MZS_PURGE_CHUNK_SIZE', '500'))
 MZS_JOB_HANDLERS = {
     'maintenance': 'mzs.project_ops.maintenance.run',
     'prelabel': 'mzs.prelabel.handler.run',
+    'delivery': 'mzs.delivery.worker.run',
 }
 
 # OSS version does not support Redis

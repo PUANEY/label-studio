@@ -135,6 +135,7 @@ def publish(
     irreversible=None,
     commit=None,
     complete=False,
+    complete_pending=False,
 ):
     """Publish at a fenced boundary. `commit` performs only transactional domain writes and live resource checks.
 
@@ -163,6 +164,13 @@ def publish(
     if commit is not None:
         commit()
     fields = []
+    if complete_pending:
+        if job.kind != 'delivery' or not complete or item is not None:
+            raise ValueError('Bulk completion is only available when publishing a delivery')
+        count = job.items.filter(state=ItemState.PENDING).update(state=ItemState.SUCCEEDED)
+        job.succeeded += count
+        job.processed += count
+        fields.extend(['processed', 'succeeded'])
     if item is not None:
         item.state, item.terminal_reason, item.result_ref = outcome, reason, result_ref
         item.save(update_fields=['state', 'terminal_reason', 'result_ref'])

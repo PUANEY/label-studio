@@ -5,6 +5,7 @@ from uuid import UUID
 from django.db import OperationalError, transaction
 from django.db.models import Q
 from django.http import Http404
+from django.utils import timezone
 from mzs.access.api_base import AccessError, AccessView, StrictInput, validated
 from organizations.models import Organization
 from projects.models import Project
@@ -26,8 +27,20 @@ CANCEL = {
 PAUSE = {State.QUEUED: State.PAUSED, State.RUNNING: State.PAUSING}
 
 
+def delivery_state(job):
+    delivery = getattr(job, 'delivery', None) if job.kind == Kind.DELIVERY else None
+    if delivery and delivery.deleted_at:
+        return 'withdrawn'
+    if job.snapshot_status == 'available' and delivery and delivery.snapshot_expires_at <= timezone.now():
+        return 'expired'
+    return job.snapshot_status
+
+
 def retry_error(job):
-    if job.snapshot_status == 'expired':
+    status = delivery_state(job)
+    if status == 'withdrawn':
+        return 'INVALID_JOB_STATE'
+    if status == 'expired' or job.error_code == 'SNAPSHOT_EXPIRED':
         return 'SNAPSHOT_EXPIRED'
     if job.error_code in ('SOURCE_CHANGED', 'ACCESS_REVOKED', 'HANDLER_UNAVAILABLE', 'INCOMPATIBLE_CONFIG'):
         return job.error_code
@@ -67,9 +80,14 @@ def serialize(job, codes):
         'updated_at': job.updated_at.isoformat(),
         'allowed_actions': actions(job, codes),
     }
-    for name in ('result_ref', 'error_code', 'snapshot_status'):
+    for name in ('result_ref', 'error_code'):
         if getattr(job, name):
             data[name] = getattr(job, name)
+    if job.kind == Kind.DELIVERY:
+        status = delivery_state(job)
+        data['snapshot_status'] = (
+            ('expired' if job.snapshot_status == 'available' else 'not_captured') if status == 'withdrawn' else status
+        )
     return data
 
 
@@ -140,7 +158,7 @@ class JobList(JobView):
                 raise serializers.ValidationError({'project_id': 'Invalid project ID.'})
             jobs = jobs.filter(project_id=int(value))
         dismissed = JobDismissal.objects.filter(user=request.user).values('job_id')
-        jobs = jobs.exclude(pk__in=dismissed).order_by('-updated_at', '-id')
+        jobs = jobs.exclude(pk__in=dismissed).select_related('delivery').order_by('-updated_at', '-id')
         return self.page(jobs, lambda job: serialize(job, self.codes))
 
 
