@@ -25,3 +25,19 @@ class DemoSeedRow(models.Model):
     class Meta:
         db_table = 'mzs_demo_seed_row'
         constraints = [models.UniqueConstraint(fields=['table_name', 'object_id'], name='mzs_demo_seed_row_identity')]
+
+
+class DemoGapLedger(models.Model):
+    """Ownership ledger for the optional demo gap-fill command, scoped to one organization."""
+
+    organization = models.OneToOneField('organizations.Organization', on_delete=models.CASCADE, related_name='+')
+    role_id = models.PositiveBigIntegerField(null=True, blank=True)
+    model_endpoint_id = models.PositiveBigIntegerField(null=True, blank=True)
+    projects = models.JSONField(default=dict)
+    approved_members = models.JSONField(default=dict)
+    assigned_members = models.JSONField(default=list)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'mzs_demo_gap_ledger'
