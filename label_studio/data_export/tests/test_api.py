@@ -34,13 +34,24 @@ class TestSyncExportEmptySelection(APITestCase):
     def test_empty_project_downloads_empty_json(self):
         assert json.loads(self.download('JSON')) == []
 
-    def test_unannotated_tasks_download_empty_results_by_default(self):
-        task = Task.objects.create(project=self.project, data={'text': 'Unannotated'})
-        assert json.loads(self.download('JSON')) == []
+    def assert_no_csv_rows(self):
         rows = csv.DictReader(self.download('CSV').splitlines())
         assert 'annotation_id' in rows.fieldnames
         assert list(rows) == []
 
+    def test_empty_project_downloads_header_only_csv(self):
+        self.assert_no_csv_rows()
+
+    def test_unannotated_tasks_download_empty_json_by_default(self):
+        Task.objects.create(project=self.project, data={'text': 'Unannotated'})
+        assert json.loads(self.download('JSON')) == []
+
+    def test_unannotated_tasks_download_header_only_csv_by_default(self):
+        Task.objects.create(project=self.project, data={'text': 'Unannotated'})
+        self.assert_no_csv_rows()
+
+    def test_unannotated_tasks_are_included_when_requested(self):
+        task = Task.objects.create(project=self.project, data={'text': 'Unannotated'})
         (item,) = json.loads(self.download('JSON', download_all_tasks='true'))
         assert item['id'] == task.pk
         assert item['annotations'] == []

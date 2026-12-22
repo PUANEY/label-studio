@@ -5,6 +5,7 @@ import pathlib
 import shutil
 from datetime import datetime
 from functools import reduce
+from inspect import Parameter, signature
 
 from core.redis import redis_connected, start_job_async_or_sync
 from core.utils.common import batch
@@ -32,6 +33,14 @@ EXCLUDE = 'exclude'
 
 
 logger = logging.getLogger(__name__)
+
+
+def create_export_converter(**kwargs):
+    # Some SDK versions do not expose a configurable media download size limit.
+    limit = signature(Converter).parameters.get('max_download_size')
+    if limit is not None and limit.kind in (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY):
+        kwargs['max_download_size'] = settings.EXPORT_MEDIA_MAX_DOWNLOAD_SIZE
+    return Converter(**kwargs)
 
 
 def _with_state(queryset):
@@ -437,7 +446,7 @@ class ExportMixin:
             out_dir = pathlib.Path(tmp_dir) / OUT
             out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
 
-            converter = Converter(
+            converter = create_export_converter(
                 config=self.project.get_parsed_config(),
                 project_dir=None,
                 upload_dir=out_dir,
@@ -446,7 +455,6 @@ class ExportMixin:
                 hostname=hostname,
                 local_files_resolver=project_local_files_resolver(self.project),
                 http_session=converter_http_session(hostname, user),
-                max_download_size=settings.EXPORT_MEDIA_MAX_DOWNLOAD_SIZE,
             )
             input_name = pathlib.Path(self.file.name).name
             input_file_path = pathlib.Path(tmp_dir) / input_name
