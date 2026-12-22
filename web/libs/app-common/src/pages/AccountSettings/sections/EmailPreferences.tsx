@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from "react";
 import { Checkbox, Spinner } from "@humansignal/ui";
 import { useAuth } from "@humansignal/core/providers/AuthProvider";
 import { useAPI } from "@humansignal/core";
+import { useAccountSettingsI18n } from "../accountSettingsI18n";
 
 type NotificationCheckboxProps = {
   id: string;
@@ -24,7 +25,20 @@ const NotificationCheckbox = ({ id, label, checked, onToggle }: NotificationChec
 };
 
 export const EmailPreferences = () => {
-  const isEnterpriseEmailNotificationsEnabled = window.APP_SETTINGS?.billing?.enterprise;
+  const { t } = useAccountSettingsI18n();
+
+  return (
+    <div id="email-preferences" className="flex flex-col gap-base">
+      {window.APP_SETTINGS?.billing?.enterprise ? (
+        <EnterpriseEmailPreferences />
+      ) : (
+        <p>{t("account.emailPreferencesUnavailable")}</p>
+      )}
+    </div>
+  );
+};
+
+const EnterpriseEmailPreferences = () => {
   const { user, refetch } = useAuth();
   const api = useAPI();
   const [emailNotificationSettings, setEmailNotificationSettings] = useState(
@@ -55,39 +69,29 @@ export const EmailPreferences = () => {
   );
 
   return (
-    <div id="email-preferences" className="flex flex-col gap-base">
-      {isEnterpriseEmailNotificationsEnabled && (
-        <>
-          {Object.entries(emailNotificationSettings).map(([id, { value, label }]: [string, any]) => {
-            const notificationToggleHandler = (
-              e: React.ChangeEvent<HTMLInputElement>,
-              id: string,
-              setIsLoading: (isLoading: boolean) => void,
-            ) => {
-              const newEmailNotificationSettings: Record<string, any> = {};
-              Object.entries(emailNotificationSettingsRef.current).forEach(([key, { value }]: [string, any]) => {
-                if (key === id) {
-                  newEmailNotificationSettings[key] = e.target.checked;
-                } else {
-                  newEmailNotificationSettings[key] = value;
-                }
-              });
-              toggleHandler(setIsLoading, {
-                email_notification_settings: newEmailNotificationSettings,
-              });
-            };
-            return (
-              <NotificationCheckbox
-                key={id}
-                id={id}
-                label={label}
-                checked={value}
-                onToggle={notificationToggleHandler}
-              />
-            );
-          })}
-        </>
-      )}
-    </div>
+    <>
+      {Object.entries(emailNotificationSettings).map(([id, { value, label }]: [string, any]) => {
+        const notificationToggleHandler = (
+          e: React.ChangeEvent<HTMLInputElement>,
+          id: string,
+          setIsLoading: (isLoading: boolean) => void,
+        ) => {
+          const newEmailNotificationSettings: Record<string, any> = {};
+          Object.entries(emailNotificationSettingsRef.current).forEach(([key, { value }]: [string, any]) => {
+            if (key === id) {
+              newEmailNotificationSettings[key] = e.target.checked;
+            } else {
+              newEmailNotificationSettings[key] = value;
+            }
+          });
+          toggleHandler(setIsLoading, {
+            email_notification_settings: newEmailNotificationSettings,
+          });
+        };
+        return (
+          <NotificationCheckbox key={id} id={id} label={label} checked={value} onToggle={notificationToggleHandler} />
+        );
+      })}
+    </>
   );
 };

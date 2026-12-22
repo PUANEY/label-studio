@@ -56,6 +56,23 @@ describe("accountSettingsSections", () => {
     expect(ids).not.toContain("legacy-token");
   });
 
+  it("includes Email Preferences on community installations", () => {
+    const originalAppSettings = window.APP_SETTINGS;
+    try {
+      window.APP_SETTINGS = { ...originalAppSettings, billing: undefined };
+      const sections = accountSettingsSections(settings, permissions);
+
+      expect(sections.map(({ id }) => id)).toEqual([
+        "personal-info",
+        "hotkeys",
+        "email-preferences",
+        "membership-info",
+      ]);
+    } finally {
+      window.APP_SETTINGS = originalAppSettings;
+    }
+  });
+
   it("includes Hotkeys section for standard users", () => {
     const sections = accountSettingsSections(settings, permissions, []);
     const ids = sections.map((section) => section.id);
