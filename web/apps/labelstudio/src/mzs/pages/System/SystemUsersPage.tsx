@@ -3,6 +3,7 @@ import { useAuth } from "@humansignal/core/providers/AuthProvider";
 import {
   Alert,
   Button,
+  Card,
   Checkbox,
   Flex,
   Form,
@@ -263,6 +264,54 @@ export const SystemUsersPage = () => {
   const formTitle = t(form?.original ? "system.users.editTitle" : "system.users.createTitle");
   const saveButtonProps = { disabled: saving, "data-testid": "mzs-user-save" };
 
+  const filters = (
+    <FilterBar label={title}>
+      <Input.Search
+        allowClear
+        value={query}
+        aria-label={t("system.users.search")}
+        placeholder={t("system.users.search")}
+        style={{ width: "min(200px, 100%)" }}
+        onChange={(event) => {
+          setQuery(event.target.value);
+          setPage(1);
+        }}
+        data-testid="mzs-user-search"
+      />
+      <Select
+        value={enabledFilter}
+        options={[
+          { value: "", label: t("common.allStatus") },
+          { value: "true", label: t("common.enabled") },
+          { value: "false", label: t("common.disabled") },
+        ]}
+        onChange={(value) => {
+          setEnabledFilter(value);
+          setPage(1);
+        }}
+        aria-label={t("common.status")}
+        data-testid="mzs-user-status-filter"
+        style={{ minWidth: 140 }}
+      />
+      {canAssignRoles && (
+        <Select
+          value={roleFilter}
+          options={[
+            { value: "" as const, label: t("common.allRoles") },
+            ...roles.map((role) => ({ value: role.id, label: role.name })),
+          ]}
+          onChange={(value) => {
+            setRoleFilter(value);
+            setPage(1);
+          }}
+          aria-label={t("system.users.column.roles")}
+          data-testid="mzs-user-role-filter"
+          style={{ minWidth: 140 }}
+        />
+      )}
+    </FilterBar>
+  );
+
   return (
     <PageLayout
       data-testid="mzs-system-page"
@@ -274,106 +323,64 @@ export const SystemUsersPage = () => {
           </Button>
         )
       }
-      filters={
-        <FilterBar label={title}>
-          <Input.Search
-            allowClear
-            value={query}
-            aria-label={t("system.users.search")}
-            placeholder={t("system.users.search")}
-            style={{ width: "min(200px, 100%)" }}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setPage(1);
-            }}
-            data-testid="mzs-user-search"
-          />
-          <Select
-            value={enabledFilter}
-            options={[
-              { value: "", label: t("common.allStatus") },
-              { value: "true", label: t("common.enabled") },
-              { value: "false", label: t("common.disabled") },
-            ]}
-            onChange={(value) => {
-              setEnabledFilter(value);
-              setPage(1);
-            }}
-            aria-label={t("common.status")}
-            data-testid="mzs-user-status-filter"
-            style={{ minWidth: 140 }}
-          />
-          {canAssignRoles && (
-            <Select
-              value={roleFilter}
-              options={[
-                { value: "" as const, label: t("common.allRoles") },
-                ...roles.map((role) => ({ value: role.id, label: role.name })),
-              ]}
-              onChange={(value) => {
-                setRoleFilter(value);
-                setPage(1);
-              }}
-              aria-label={t("system.users.column.roles")}
-              data-testid="mzs-user-role-filter"
-              style={{ minWidth: 140 }}
-            />
-          )}
-        </FilterBar>
-      }
     >
-      {noticeHolder}
-      {usersQuery.isError ? (
-        <div data-testid="mzs-error-state">
-          <Alert
-            type="error"
-            showIcon
-            message={t("state.error.title")}
-            description={
-              <>
-                {errorMessage(listError)}
-                <br />
-                {t("state.error.description")}
-              </>
-            }
-            action={<Button onClick={() => usersQuery.refetch()}>{t("common.retry")}</Button>}
-          />
-        </div>
-      ) : (
-        <div data-testid={data ? "mzs-users-table" : undefined}>
-          <DataTable
-            rowKey="member_id"
-            dataSource={data?.results ?? []}
-            columns={columns}
-            loading={usersQuery.isFetching}
-            scroll={{ x: 951 }}
-            locale={{
-              emptyText: usersQuery.isLoading ? null : (
-                <EmptyState
-                  description={
-                    <Flex vertical>
-                      <Typography.Text>{t("state.empty.title")}</Typography.Text>
-                      <Typography.Text type="secondary">{t("state.empty.description")}</Typography.Text>
-                    </Flex>
-                  }
-                />
-              ),
-            }}
-            pagination={{
-              current: page,
-              pageSize,
-              total: data?.count ?? 0,
-              showTotal: (total) => t("common.total", { n: total }),
-              showSizeChanger: true,
-              pageSizeOptions: [10, 20, 30, 50, 100],
-              onChange: (nextPage, nextSize) => {
-                setPage(nextSize === pageSize ? nextPage : 1);
-                setPageSize(nextSize);
-              },
-            }}
-          />
-        </div>
-      )}
+      <Card>
+        <Flex vertical gap={12}>
+          {filters}
+          {noticeHolder}
+          {usersQuery.isError ? (
+            <div data-testid="mzs-error-state">
+              <Alert
+                type="error"
+                showIcon
+                message={t("state.error.title")}
+                description={
+                  <>
+                    {errorMessage(listError)}
+                    <br />
+                    {t("state.error.description")}
+                  </>
+                }
+                action={<Button onClick={() => usersQuery.refetch()}>{t("common.retry")}</Button>}
+              />
+            </div>
+          ) : (
+            <div data-testid={data ? "mzs-users-table" : undefined}>
+              <DataTable
+                rowKey="member_id"
+                dataSource={data?.results ?? []}
+                columns={columns}
+                loading={usersQuery.isFetching}
+                scroll={{ x: 951 }}
+                locale={{
+                  emptyText: usersQuery.isLoading ? null : (
+                    <EmptyState
+                      description={
+                        <Flex vertical>
+                          <Typography.Text>{t("state.empty.title")}</Typography.Text>
+                          <Typography.Text type="secondary">{t("state.empty.description")}</Typography.Text>
+                        </Flex>
+                      }
+                    />
+                  ),
+                }}
+                pagination={{
+                  current: page,
+                  pageSize,
+                  total: data?.count ?? 0,
+                  showTotal: (total) => t("common.total", { n: total }),
+                  showSizeChanger: true,
+                  pageSizeOptions: [10, 20, 30, 50, 100],
+                  onChange: (nextPage, nextSize) => {
+                    setPage(nextSize === pageSize ? nextPage : 1);
+                    setPageSize(nextSize);
+                  },
+                }}
+              />
+            </div>
+          )}
+        </Flex>
+      </Card>
 
       {canManageUsers && form && (
         <Modal

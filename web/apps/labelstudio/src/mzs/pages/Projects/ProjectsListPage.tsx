@@ -8,6 +8,7 @@ import { MzsApiError } from "../../api/client";
 import { invalidateProject, useMzsMode, usePermissions, useProjects, useStartWorkbench } from "../../api/hooks";
 import { ErrorState, LoadingState, NoPermissionState, useErrorMessage } from "../../components/StateViews";
 import { ProgressCell, StatusBadge } from "../../components/ProjectBits";
+import { ProjectColorDot } from "../../components/ProjectColor/ProjectColorPicker";
 import { formatDateTime, formatNumber, useI18n } from "../../i18n";
 import { mzsRoutes, readProjectSettingsQuery, writeProjectSettingsQuery } from "../../routes";
 import type { ProjectStatus, ProjectSummary } from "../../types";
@@ -137,15 +138,18 @@ export const ProjectsListPage = () => {
       width: 190,
       ellipsis: true,
       render: (title, project) => (
-        <Link
-          to={mzsRoutes.projectData(project.id)}
-          data-external
-          title={title}
-          onClick={() => recordEntry(project)}
-          data-testid={`mzs-project-open-${project.id}`}
-        >
-          {title}
-        </Link>
+        <div className="flex items-center gap-2 min-w-0">
+          <ProjectColorDot color={project.color} />
+          <Link
+            to={mzsRoutes.projectData(project.id)}
+            data-external
+            title={title}
+            onClick={() => recordEntry(project)}
+            data-testid={`mzs-project-open-${project.id}`}
+          >
+            {title}
+          </Link>
+        </div>
       ),
     },
     {
@@ -239,36 +243,34 @@ export const ProjectsListPage = () => {
           </Button>
         )
       }
-      filters={
-        <FilterBar label={t("projects.title")}>
-          <Input
-            allowClear
-            style={{ width: 200 }}
-            aria-label={t("projects.search")}
-            value={query}
-            placeholder={t("projects.search")}
-            onChange={(event) => updateSearch({ q: event.target.value, page: undefined })}
-            data-testid="mzs-projects-search"
-          />
-          <Select
-            aria-label={t("home.table.status")}
-            value={status}
-            options={[
-              { value: "", label: t("common.allStatus") },
-              ...(["pending", "in_progress", "completed"] as const).map((value) => ({
-                value,
-                label: t(`project.status.${value}`),
-              })),
-            ]}
-            onChange={(value) => updateSearch({ status: value, page: undefined })}
-            data-testid="mzs-projects-status-filter"
-            style={{ minWidth: 130 }}
-          />
-        </FilterBar>
-      }
     >
       <Card>
         <div className="flex flex-col gap-wide" data-testid="mzs-projects-table">
+          <FilterBar label={t("projects.title")}>
+            <Input
+              allowClear
+              style={{ width: 200 }}
+              aria-label={t("projects.search")}
+              value={query}
+              placeholder={t("projects.search")}
+              onChange={(event) => updateSearch({ q: event.target.value, page: undefined })}
+              data-testid="mzs-projects-search"
+            />
+            <Select
+              aria-label={t("home.table.status")}
+              value={status}
+              options={[
+                { value: "", label: t("common.allStatus") },
+                ...(["pending", "in_progress", "completed"] as const).map((value) => ({
+                  value,
+                  label: t(`project.status.${value}`),
+                })),
+              ]}
+              onChange={(value) => updateSearch({ status: value, page: undefined })}
+              data-testid="mzs-projects-status-filter"
+              style={{ minWidth: 130 }}
+            />
+          </FilterBar>
           {projectsQuery.isError ? (
             <ErrorState error={projectsQuery.error} onRetry={() => projectsQuery.refetch()} />
           ) : (

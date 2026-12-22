@@ -21,9 +21,10 @@ export const SystemPageLayout = ({
 }) => {
   useUpdatePageTitle(title);
   return (
-    <PageLayout title={title} actions={actions} filters={filters} data-testid="mzs-system-page">
+    <PageLayout title={title} actions={actions} data-testid="mzs-system-page">
       <Card>
         <Flex vertical gap={16}>
+          {filters}
           {children}
           {footer}
         </Flex>

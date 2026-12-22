@@ -3,6 +3,7 @@ import { LinkOutlined, PlusOutlined, ReloadOutlined } from "ant-design-icons5";
 import {
   Alert,
   Button,
+  Card,
   Flex,
   Form,
   Input,
@@ -381,6 +382,49 @@ export const ModelRegistryPage = () => {
     });
   }
 
+  const filters = (
+    <FilterBar label={t("models.title")}>
+      <Input.Search
+        allowClear
+        value={query}
+        aria-label={t("models.search")}
+        placeholder={t("models.search")}
+        style={{ width: "min(200px, 100%)" }}
+        onChange={(event) => {
+          setQuery(event.target.value);
+          setPage(1);
+        }}
+        data-testid="mzs-model-search"
+      />
+      <Select
+        allowClear
+        value={adapter}
+        options={adapterOptions}
+        placeholder={t("models.filter.adapter")}
+        onChange={(value) => {
+          setAdapter(value);
+          setPage(1);
+        }}
+        aria-label={t("models.column.adapter")}
+        data-testid="mzs-model-adapter-filter"
+        style={{ minWidth: 160 }}
+      />
+      <Select
+        allowClear
+        value={status}
+        options={STATUSES.map((value) => ({ value, label: healthLabel(value) }))}
+        placeholder={t("models.filter.status")}
+        onChange={(value) => {
+          setStatus(value);
+          setPage(1);
+        }}
+        aria-label={t("models.column.health")}
+        data-testid="mzs-model-status-filter"
+        style={{ minWidth: 140 }}
+      />
+    </FilterBar>
+  );
+
   return (
     <PageLayout
       title={t("models.title")}
@@ -397,91 +441,54 @@ export const ModelRegistryPage = () => {
           </Button>
         )
       }
-      filters={
-        <FilterBar label={t("models.title")}>
-          <Input.Search
-            allowClear
-            value={query}
-            aria-label={t("models.search")}
-            placeholder={t("models.search")}
-            style={{ width: "min(200px, 100%)" }}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setPage(1);
-            }}
-            data-testid="mzs-model-search"
-          />
-          <Select
-            allowClear
-            value={adapter}
-            options={adapterOptions}
-            placeholder={t("models.filter.adapter")}
-            onChange={(value) => {
-              setAdapter(value);
-              setPage(1);
-            }}
-            aria-label={t("models.column.adapter")}
-            data-testid="mzs-model-adapter-filter"
-            style={{ minWidth: 160 }}
-          />
-          <Select
-            allowClear
-            value={status}
-            options={STATUSES.map((value) => ({ value, label: healthLabel(value) }))}
-            placeholder={t("models.filter.status")}
-            onChange={(value) => {
-              setStatus(value);
-              setPage(1);
-            }}
-            aria-label={t("models.column.health")}
-            data-testid="mzs-model-status-filter"
-            style={{ minWidth: 140 }}
-          />
-        </FilterBar>
-      }
     >
-      {noticeHolder}
-      {modelsQuery.isError ? (
-        <Alert
-          showIcon
-          type="error"
-          message={errorMessage(modelsQuery.error)}
-          action={<Button onClick={() => refetchModels()}>{t("common.retry")}</Button>}
-        />
-      ) : (
-        <div data-testid={modelsQuery.data ? "mzs-models-table" : undefined}>
-          <DataTable
-            rowKey="id"
-            dataSource={models}
-            columns={columns}
-            loading={modelsQuery.isFetching}
-            scroll={{ x: 850 }}
-            locale={{
-              emptyText: modelsQuery.isLoading ? null : (
-                <EmptyState
-                  description={
-                    <Flex vertical>
-                      <Typography.Text>{t("state.empty.title")}</Typography.Text>
-                      <Typography.Text type="secondary">{t("state.empty.description")}</Typography.Text>
-                    </Flex>
-                  }
-                />
-              ),
-            }}
-            pagination={{
-              current: page,
-              pageSize,
-              total: modelsQuery.data?.count ?? 0,
-              showSizeChanger: true,
-              pageSizeOptions: [10, 20, 50, 100],
-              onChange: (nextPage, nextSize) => {
-                setPage(nextSize === pageSize ? nextPage : 1);
-                setPageSize(nextSize);
-              },
-            }}
-          />
-        </div>
-      )}
+      <Card>
+        <Flex vertical gap={12}>
+          {filters}
+          {noticeHolder}
+          {modelsQuery.isError ? (
+            <Alert
+              showIcon
+              type="error"
+              message={errorMessage(modelsQuery.error)}
+              action={<Button onClick={() => refetchModels()}>{t("common.retry")}</Button>}
+            />
+          ) : (
+            <div data-testid={modelsQuery.data ? "mzs-models-table" : undefined}>
+              <DataTable
+                rowKey="id"
+                dataSource={models}
+                columns={columns}
+                loading={modelsQuery.isFetching}
+                scroll={{ x: 850 }}
+                locale={{
+                  emptyText: modelsQuery.isLoading ? null : (
+                    <EmptyState
+                      description={
+                        <Flex vertical>
+                          <Typography.Text>{t("state.empty.title")}</Typography.Text>
+                          <Typography.Text type="secondary">{t("state.empty.description")}</Typography.Text>
+                        </Flex>
+                      }
+                    />
+                  ),
+                }}
+                pagination={{
+                  current: page,
+                  pageSize,
+                  total: modelsQuery.data?.count ?? 0,
+                  showSizeChanger: true,
+                  pageSizeOptions: [10, 20, 50, 100],
+                  onChange: (nextPage, nextSize) => {
+                    setPage(nextSize === pageSize ? nextPage : 1);
+                    setPageSize(nextSize);
+                  },
+                }}
+              />
+            </div>
+          )}
+        </Flex>
+      </Card>
 
       {canManage && editing !== undefined && (
         <FormModal<ModelFormValues>

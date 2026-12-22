@@ -182,7 +182,7 @@ body {
   font-size: 0.875rem;
 }
 
-.login_page_new_ui form input:not(.mzs-auth-control *),
+.login_page_new_ui form input:not(.mzs-auth-control *):not([type="checkbox"]),
 .login_page_new_ui form button:not(.mzs-auth-control *),
 .login_page_new_ui form select {
   width: 100%;

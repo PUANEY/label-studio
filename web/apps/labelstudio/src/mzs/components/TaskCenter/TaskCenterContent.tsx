@@ -314,7 +314,8 @@ export const TaskCenterContent = ({ compact = false }: { compact?: boolean }) =>
       {content}
     </Flex>
   ) : (
-    <PageLayout title={t("jobs.title")} actions={controls} filters={filters} data-testid="mzs-task-center">
+    <PageLayout title={t("jobs.title")} actions={controls} data-testid="mzs-task-center">
+      <Card>{filters}</Card>
       {content}
     </PageLayout>
   );

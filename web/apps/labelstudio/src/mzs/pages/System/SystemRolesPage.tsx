@@ -197,6 +197,37 @@ export const SystemRolesPage = () => {
   const editing = editor?.role;
   const required = [{ required: true, whitespace: true, message: t("common.required") }];
 
+  const filters = (
+    <FilterBar label={title}>
+      <Input.Search
+        allowClear
+        value={query}
+        placeholder={t("system.roles.search")}
+        style={{ width: "min(200px, 100%)" }}
+        aria-label={t("system.roles.search")}
+        onChange={(event) => {
+          setQuery(event.target.value);
+          setPage(1);
+        }}
+        data-testid="mzs-role-search"
+      />
+      <Select
+        value={enabledFilter}
+        options={[
+          { value: "", label: t("common.allStatus") },
+          { value: "true", label: t("common.enabled") },
+          { value: "false", label: t("common.disabled") },
+        ]}
+        onChange={(value) => {
+          setEnabledFilter(value);
+          setPage(1);
+        }}
+        data-testid="mzs-role-status-filter"
+        aria-label={t("common.status")}
+      />
+    </FilterBar>
+  );
+
   return (
     <PageLayout
       data-testid="mzs-system-page"
@@ -206,40 +237,11 @@ export const SystemRolesPage = () => {
           {t("system.roles.create")}
         </Button>
       }
-      filters={
-        <FilterBar label={title}>
-          <Input.Search
-            allowClear
-            value={query}
-            placeholder={t("system.roles.search")}
-            style={{ width: "min(200px, 100%)" }}
-            aria-label={t("system.roles.search")}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setPage(1);
-            }}
-            data-testid="mzs-role-search"
-          />
-          <Select
-            value={enabledFilter}
-            options={[
-              { value: "", label: t("common.allStatus") },
-              { value: "true", label: t("common.enabled") },
-              { value: "false", label: t("common.disabled") },
-            ]}
-            onChange={(value) => {
-              setEnabledFilter(value);
-              setPage(1);
-            }}
-            data-testid="mzs-role-status-filter"
-            aria-label={t("common.status")}
-          />
-        </FilterBar>
-      }
     >
       {noticeHolder}
       <Card>
         <Flex vertical gap="middle">
+          {filters}
           {rolesQuery.isLoading ? (
             <LoadingState rows={5} />
           ) : rolesQuery.isError ? (

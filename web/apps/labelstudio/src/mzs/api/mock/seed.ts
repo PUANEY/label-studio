@@ -22,13 +22,23 @@ import type {
 export const MOCK_TODAY = "2026-12-15";
 export const MOCK_TIMEZONE = "Asia/Shanghai";
 export const MOCK_ORG_ID = 1;
+const MOCK_PROJECT_COLORS = [
+  "#FDFDFC",
+  "#FF4C25",
+  "#FF750F",
+  "#ECB800",
+  "#9AC422",
+  "#34988D",
+  "#617ADA",
+  "#CC6FBE",
+] as const;
 
 export const MOCK_PROJECTS: ProjectSummary[] = [
   {
     id: 45,
     title: "新项目 #45",
     description: "",
-    color: null,
+    color: MOCK_PROJECT_COLORS[0],
     creator: { id: 3, display_name: "王十九", email: "admin@mzs.local" },
     created_at: "2026-12-15T09:12:00+08:00",
     total: 0,
@@ -40,7 +50,7 @@ export const MOCK_PROJECTS: ProjectSummary[] = [
     id: 44,
     title: "导入功能自动化测试",
     description: "",
-    color: null,
+    color: MOCK_PROJECT_COLORS[1],
     creator: { id: 3, display_name: "王十九", email: "admin@mzs.local" },
     created_at: "2026-12-14T16:40:00+08:00",
     total: 16,
@@ -52,7 +62,7 @@ export const MOCK_PROJECTS: ProjectSummary[] = [
     id: 43,
     title: "工业设备传感器时序异常检测",
     description: "",
-    color: null,
+    color: MOCK_PROJECT_COLORS[2],
     creator: { id: 3, display_name: "王十九", email: "admin@mzs.local" },
     created_at: "2026-12-12T11:05:00+08:00",
     total: 7,
@@ -64,7 +74,7 @@ export const MOCK_PROJECTS: ProjectSummary[] = [
     id: 42,
     title: "中文合同与公告结构化抽取（HTML）",
     description: "",
-    color: null,
+    color: MOCK_PROJECT_COLORS[3],
     creator: { id: 1, display_name: "王质检", email: "annotator.wang@mzs.local" },
     created_at: "2026-12-10T14:22:00+08:00",
     total: 8,
@@ -76,7 +86,7 @@ export const MOCK_PROJECTS: ProjectSummary[] = [
     id: 41,
     title: "视频目标追踪与场景标注",
     description: "",
-    color: null,
+    color: MOCK_PROJECT_COLORS[4],
     creator: { id: 2, display_name: "李标注", email: "annotator.li@mzs.local" },
     created_at: "2026-12-08T10:49:00+08:00",
     total: 5,
@@ -88,7 +98,7 @@ export const MOCK_PROJECTS: ProjectSummary[] = [
     id: 40,
     title: "中文语音转写与音频分类（ASR）",
     description: "",
-    color: null,
+    color: MOCK_PROJECT_COLORS[5],
     creator: { id: 1, display_name: "王质检", email: "annotator.wang@mzs.local" },
     created_at: "2026-12-08T09:30:00+08:00",
     total: 8,
@@ -170,7 +180,7 @@ export const MOCK_ALL_PROJECTS: ProjectSummary[] = [
     id: project.id,
     title: project.title,
     description: project.description,
-    color: null,
+    color: MOCK_PROJECT_COLORS[index % MOCK_PROJECT_COLORS.length],
     creator: { id: 3, display_name: "王十九", email: "admin@mzs.local" },
     created_at: `2026-11-${String(28 - index).padStart(2, "0")}T09:00:00+08:00`,
     total: project.total,

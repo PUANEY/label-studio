@@ -5,6 +5,7 @@ import { MzsApiError } from "../../api/client";
 import { useCheckCompatibility, useCreateProject, useModels, useMzsMode, usePermissions } from "../../api/hooks";
 import { useErrorMessage } from "../../components/StateViews";
 import { PrelabelPolicySection, type PrelabelPolicyDraft } from "../../features/prelabel";
+import { PROJECT_COLOR_PRESETS, ProjectColorPicker } from "../../components/ProjectColor/ProjectColorPicker";
 import { pickTitle, useI18n } from "../../i18n";
 import { mzsRoutes } from "../../routes";
 import { navigationPriority, useNavigationGuard } from "../../routes/navigation";
@@ -19,6 +20,7 @@ const SUBMISSION_KEY = "mzs.create-project.submission";
 const initialDraft = {
   title: "",
   description: "",
+  color: PROJECT_COLOR_PRESETS[0].value,
   templateId: PROJECT_TEMPLATES[0].id,
   labelConfig: PROJECT_TEMPLATES[0].config,
   trigger: "manual" as PrelabelTrigger,
@@ -158,6 +160,7 @@ export const CreateProjectPage = () => {
     const input: CreateProjectInput = {
       title: draft.title.trim(),
       description: draft.description.trim(),
+      color: draft.color,
       label_config: draft.labelConfig,
       prelabel,
     };
@@ -256,6 +259,13 @@ export const CreateProjectPage = () => {
                   placeholder={t("create.field.descriptionPlaceholder")}
                   onChange={(event) => setDraft({ ...draft, description: event.target.value })}
                   data-testid="mzs-create-description"
+                />
+              </Form.Item>
+              <Form.Item label={t("settings.general.color")} className="!mb-0">
+                <ProjectColorPicker
+                  value={draft.color}
+                  onChange={(next) => setDraft({ ...draft, color: next })}
+                  aria-label={t("settings.general.color")}
                 />
               </Form.Item>
             </Card>

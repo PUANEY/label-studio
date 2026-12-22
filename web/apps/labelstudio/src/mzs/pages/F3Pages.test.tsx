@@ -69,6 +69,10 @@ describe("mzs F3 pages", () => {
     // 健康检查过期的模型给出提示；停用的模型单独标注。
     expect(screen.getByText("检查已过期")).toBeTruthy();
     expect(screen.getByText("已停用")).toBeTruthy();
+    const filters = await screen.findByRole("group", { name: "模型仓库" });
+    const card = filters.closest('[class*="ant-card"]');
+    expect(card).not.toBeNull();
+    expect(card).toContainElement(screen.getByTestId("mzs-models-table"));
   });
 
   it("hides the model access button from a manager without models.manage", async () => {
@@ -105,6 +109,10 @@ describe("mzs F3 pages", () => {
     expect(screen.getByText("verify4-ASR_MANIFEST")).toBeTruthy();
     expect(screen.getByTestId("mzs-delivery-create")).toBeTruthy();
     expect(screen.getByTestId("mzs-delivery-detail-DL-032")).toBeTruthy();
+    const filters = await screen.findByRole("group", { name: "搜索编号 / 名称 …" });
+    const card = filters.closest('[class*="ant-card"]');
+    expect(card).not.toBeNull();
+    expect(card).toContainElement(screen.getByTestId("mzs-deliveries-table"));
   });
 
   it("blocks the delivery center for an annotator", async () => {
@@ -117,6 +125,16 @@ describe("mzs F3 pages", () => {
     queryClient.invalidateQueries({ queryKey: ["mzs"] });
 
     expect(await screen.findByTestId("mzs-no-permission")).toBeTruthy();
+  });
+
+  it("renders the standalone task center filters in a card above the jobs", async () => {
+    const { TaskCenterPage } = await import("./Tasks");
+    await renderPage(<TaskCenterPage />);
+    expect(await screen.findByTestId("mzs-task-center")).toBeTruthy();
+    const filters = await screen.findByRole("group", { name: "状态" });
+    const card = filters.closest('[class*="ant-card"]');
+    expect(card).not.toBeNull();
+    expect(card).toContainElement(filters);
   });
 
   it("shows the job list with the allowed actions only", async () => {

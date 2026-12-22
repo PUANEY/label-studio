@@ -22,8 +22,9 @@ import {
   type useUpdatePrelabelPolicy,
 } from "../../api/hooks";
 import { ErrorState, LoadingState, NoPermissionState, useErrorMessage } from "../../components/StateViews";
+import { ProjectColorPicker } from "../../components/ProjectColor/ProjectColorPicker";
 import { ShellOverlay, StatusTag, useMzsAntApp } from "../../ui";
-import { Alert, Button, Card, ColorPicker, Form, Input, Radio, Spin, Switch, Tabs } from "../../ui/antd";
+import { Alert, Button, Card, Form, Input, Radio, Spin, Switch, Tabs } from "../../ui/antd";
 import { PrelabelPolicySection, type PrelabelPolicyDraft } from "../../features/prelabel";
 import styles from "./settings.module.css";
 import { useI18n, type I18nKey } from "../../i18n";
@@ -138,13 +139,9 @@ const GeneralTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) =>
             <span id="mzs-settings-color-label" className="text-sm">
               {t("settings.general.color")}
             </span>
-            <ColorPicker
-              value={color || "transparent"}
-              allowClear
-              className="self-start"
-              format="hex"
-              onChange={(value) => change({ color: value.toHexString() })}
-              onClear={() => change({ color: "" })}
+            <ProjectColorPicker
+              value={color}
+              onChange={(next) => change({ color: next })}
               aria-labelledby="mzs-settings-color-label"
             />
           </div>

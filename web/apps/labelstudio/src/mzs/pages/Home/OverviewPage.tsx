@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import { useOverview, usePermissions } from "../../api/hooks";
 import { ProgressBar, ProgressCell, StatusBadge } from "../../components/ProjectBits";
+import { ProjectColorDot } from "../../components/ProjectColor/ProjectColorPicker";
 import { ErrorState, LoadingState, NoPermissionState } from "../../components/StateViews";
 import { TrendChart } from "../../components/TrendChart";
 import { formatBytes, formatNumber, useI18n } from "../../i18n";
@@ -36,7 +37,12 @@ export const OverviewPage = ({ onCreateProject }: { onCreateProject: () => void 
       title: t("home.table.name"),
       dataIndex: "title",
       ellipsis: true,
-      render: (title, project) => enterLink(project, title),
+      render: (title, project) => (
+        <div className="flex items-center gap-2 min-w-0">
+          <ProjectColorDot color={project.color} />
+          {enterLink(project, title)}
+        </div>
+      ),
     },
     { title: t("home.table.total"), dataIndex: "total", width: 88, render: formatNumber },
     {

@@ -103,6 +103,9 @@ describe("mzs pages", () => {
     expect(await screen.findByTestId("mzs-users-table")).toBeTruthy();
     expect(screen.getByText("annotator.wang@mzs.local")).toBeTruthy();
     expect(screen.getByTestId("mzs-user-create")).toBeTruthy();
+    const userFilters = await screen.findByRole("group", { name: "用户管理" });
+    expect(userFilters.closest('[class*="ant-card"]')).not.toBeNull();
+    expect(userFilters.closest('[class*="ant-card"]')).toContainElement(screen.getByTestId("mzs-users-table"));
 
     setMockScenario("annotator");
     queryClient.invalidateQueries({ queryKey: ["mzs"] });
@@ -117,10 +120,16 @@ describe("mzs pages", () => {
     const roles = await renderPage(<SystemRolesPage />);
     expect(await screen.findByTestId("mzs-roles-table")).toBeTruthy();
     expect(screen.getByText("任务管理员")).toBeTruthy();
+    const roleFilters = await screen.findByRole("group", { name: "角色管理" });
+    expect(roleFilters.closest('[class*="ant-card"]')).not.toBeNull();
+    expect(roleFilters.closest('[class*="ant-card"]')).toContainElement(screen.getByTestId("mzs-roles-table"));
     roles.unmount();
 
     await renderPage(<SystemMenusPage />);
     expect(await screen.findByTestId("mzs-menus-table")).toBeTruthy();
     expect(screen.getByText("数据接入")).toBeTruthy();
+    const menuFilters = await screen.findByRole("group", { name: "菜单管理" });
+    expect(menuFilters.closest('[class*="ant-card"]')).not.toBeNull();
+    expect(menuFilters.closest('[class*="ant-card"]')).toContainElement(screen.getByTestId("mzs-menus-table"));
   });
 });

@@ -1,6 +1,6 @@
 import { useUpdatePageTitle } from "@humansignal/core";
 import { ArrowClockwiseIcon } from "@phosphor-icons/react";
-import { Alert, Button, Input, Select, Space, type TableColumnsType } from "antd5";
+import { Alert, Button, Card, Flex, Input, Select, Space, type TableColumnsType } from "antd5";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { useHistory, useLocation } from "react-router";
@@ -169,6 +169,51 @@ export function DeliveryCenterPage() {
       </div>
     );
 
+  const filters = (
+    <FilterBar label={t("deliveries.search")}>
+      <Input
+        className={styles.search}
+        value={query.get("q") ?? ""}
+        maxLength={255}
+        allowClear
+        placeholder={t("deliveries.search")}
+        aria-label={t("deliveries.search")}
+        onChange={(e) => updateList({ q: e.target.value, page: undefined })}
+        data-testid="mzs-delivery-search"
+      />
+      <Select
+        className={styles.filter}
+        value={scope.project_id}
+        allowClear
+        placeholder={t("deliveries.filter.project")}
+        aria-label={t("deliveries.column.project")}
+        options={projectRows.map(({ id, title }) => ({ value: id, label: title }))}
+        onChange={(project) => updateList({ project, page: undefined })}
+        data-testid="mzs-delivery-project-filter"
+      />
+      <Select
+        className={styles.filter}
+        value={scope.format}
+        allowClear
+        placeholder={t("deliveries.filter.format")}
+        aria-label={t("deliveries.column.format")}
+        options={FORMATS.map((format) => ({ value: format, label: format }))}
+        onChange={(format) => updateList({ format, page: undefined })}
+        data-testid="mzs-delivery-format-filter"
+      />
+      <Select
+        className={styles.filter}
+        value={scope.status}
+        allowClear
+        placeholder={t("deliveries.filter.status")}
+        aria-label={t("common.status")}
+        options={Object.entries(STATE_LABEL).map(([value, label]) => ({ value, label: t(label) }))}
+        onChange={(status) => updateList({ status, page: undefined })}
+        data-testid="mzs-delivery-status-filter"
+      />
+    </FilterBar>
+  );
+
   return (
     <PageLayout
       as="main"
@@ -190,80 +235,42 @@ export function DeliveryCenterPage() {
           />
         </>
       }
-      filters={
-        <FilterBar label={t("deliveries.search")}>
-          <Input
-            className={styles.search}
-            value={query.get("q") ?? ""}
-            maxLength={255}
-            allowClear
-            placeholder={t("deliveries.search")}
-            aria-label={t("deliveries.search")}
-            onChange={(e) => updateList({ q: e.target.value, page: undefined })}
-            data-testid="mzs-delivery-search"
-          />
-          <Select
-            className={styles.filter}
-            value={scope.project_id}
-            allowClear
-            placeholder={t("deliveries.filter.project")}
-            aria-label={t("deliveries.column.project")}
-            options={projectRows.map(({ id, title }) => ({ value: id, label: title }))}
-            onChange={(project) => updateList({ project, page: undefined })}
-            data-testid="mzs-delivery-project-filter"
-          />
-          <Select
-            className={styles.filter}
-            value={scope.format}
-            allowClear
-            placeholder={t("deliveries.filter.format")}
-            aria-label={t("deliveries.column.format")}
-            options={FORMATS.map((format) => ({ value: format, label: format }))}
-            onChange={(format) => updateList({ format, page: undefined })}
-            data-testid="mzs-delivery-format-filter"
-          />
-          <Select
-            className={styles.filter}
-            value={scope.status}
-            allowClear
-            placeholder={t("deliveries.filter.status")}
-            aria-label={t("common.status")}
-            options={Object.entries(STATE_LABEL).map(([value, label]) => ({ value, label: t(label) }))}
-            onChange={(status) => updateList({ status, page: undefined })}
-            data-testid="mzs-delivery-status-filter"
-          />
-        </FilterBar>
-      }
     >
-      {notice && (
-        <Alert type={notice.type} message={notice.message} showIcon closable onClose={() => setNotice(undefined)} />
-      )}
-      {deliveries.isError ? (
-        <Alert
-          type="error"
-          showIcon
-          message={errorMessage(deliveries.error)}
-          action={<Button onClick={() => deliveries.refetch()}>{t("common.retry")}</Button>}
-        />
-      ) : (
-        <div data-testid={deliveries.isLoading ? undefined : "mzs-deliveries-table"}>
-          <DataTable
-            columns={columns}
-            dataSource={deliveries.data?.results ?? []}
-            loading={deliveries.isLoading}
-            rowKey="id"
-            scroll={{ x: 1120 }}
-            locale={{ emptyText: <EmptyState description={t("state.empty.title")} /> }}
-            pagination={{
-              current: scope.page,
-              pageSize: scope.page_size,
-              total: deliveries.data?.count,
-              showSizeChanger: true,
-              onChange: (page, pageSize) => updateList({ page: pageSize === scope.page_size ? page : 1, pageSize }),
-            }}
-          />
-        </div>
-      )}
+      <Card>
+        <Flex vertical gap={12}>
+          {filters}
+          {notice && (
+            <Alert type={notice.type} message={notice.message} showIcon closable onClose={() => setNotice(undefined)} />
+          )}
+          {deliveries.isError ? (
+            <Alert
+              type="error"
+              showIcon
+              message={errorMessage(deliveries.error)}
+              action={<Button onClick={() => deliveries.refetch()}>{t("common.retry")}</Button>}
+            />
+          ) : (
+            <div data-testid={deliveries.isLoading ? undefined : "mzs-deliveries-table"}>
+              <DataTable
+                columns={columns}
+                dataSource={deliveries.data?.results ?? []}
+                loading={deliveries.isLoading}
+                rowKey="id"
+                scroll={{ x: 1120 }}
+                locale={{ emptyText: <EmptyState description={t("state.empty.title")} /> }}
+                pagination={{
+                  current: scope.page,
+                  pageSize: scope.page_size,
+                  total: deliveries.data?.count,
+                  showSizeChanger: true,
+                  onChange: (page, pageSize) => updateList({ page: pageSize === scope.page_size ? page : 1, pageSize }),
+                }}
+              />
+            </div>
+          )}
+        </Flex>
+      </Card>
+
       {canCreate && creating && (
         <DeliveryCreateModal
           projects={projectRows}

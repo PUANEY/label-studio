@@ -457,6 +457,7 @@ describe("mzs project pages", () => {
         });
       });
       await waitFor(() => expect(screen.getByRole("switch", { name: "开启智能预标注" })).toBeEnabled());
+      fireEvent.click(screen.getByRole("radio", { name: "红色" }));
       fireEvent.click(screen.getByTestId("mzs-create-next"));
       await screen.findByTestId("mzs-create-config");
       const config = '<View><Text name="text" value="$text" /></View>';
@@ -472,6 +473,7 @@ describe("mzs project pages", () => {
           {
             title: "Project",
             description: "",
+            color: "#FF4C25",
             label_config: config,
             prelabel: {
               enabled: true,
@@ -489,6 +491,35 @@ describe("mzs project pages", () => {
     } finally {
       globalThis.fetch = original;
     }
+  });
+
+  it("saves the selected project colour and shows it in the list", async () => {
+    await renderPage(await productionProjectRoutes(), "/projects");
+    await screen.findByTestId("mzs-projects-table");
+
+    const openDots = await screen.findAllByTestId("mzs-project-color-dot", {}, { timeout: 2500 });
+    expect(openDots.length).toBeGreaterThan(0);
+
+    await userEvent.click(await screen.findByTestId("mzs-project-settings-44"));
+    expect(await screen.findByTestId("mzs-settings-general")).toBeTruthy();
+    await userEvent.click(screen.getByRole("radio", { name: "绿色" }));
+    await userEvent.click(screen.getByTestId("mzs-settings-general-save"));
+    await waitFor(() => expect(screen.getByTestId("mzs-settings-general")).toBeTruthy());
+    await userEvent.click(screen.getByTestId("mzs-settings-close"));
+
+    await waitFor(() => {
+      const dots = screen.getAllByTestId("mzs-project-color-dot");
+      expect(dots.some((dot) => dot.getAttribute("data-color") === "#9AC422")).toBe(true);
+    });
+  });
+
+  it("keeps the project filters inside the table card", async () => {
+    await renderPage(await productionProjectRoutes(), "/projects");
+    await screen.findByTestId("mzs-projects-table");
+    const filters = await screen.findByRole("group", { name: "项目" });
+    const card = filters.closest('[class*="ant-card"]');
+    expect(card).not.toBeNull();
+    expect(card).toContainElement(screen.getByTestId("mzs-projects-table"));
   });
 
   it("keeps the two-step form input and guards unsaved navigation", async () => {
