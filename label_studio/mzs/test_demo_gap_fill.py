@@ -885,6 +885,10 @@ def test_reconcile_keeps_manifest_for_different_instance_on_shared_root(instance
         'host': 'db-a.internal',
         'port': 5432,
         'system_id': 'cluster-a',
+        'complete': True,
+        'in_recovery': False,
+        'recovery_generation': 'cluster-a:1',
+        'timeline_id': 1,
     }
     identity_b = {
         'vendor': 'postgresql',
@@ -892,6 +896,10 @@ def test_reconcile_keeps_manifest_for_different_instance_on_shared_root(instance
         'host': 'db-b.internal',
         'port': 5432,
         'system_id': 'cluster-b',
+        'complete': True,
+        'in_recovery': False,
+        'recovery_generation': 'cluster-b:1',
+        'timeline_id': 1,
     }
     manifest = GapFillManifest.start(
         organization_id=org.pk,
@@ -1326,6 +1334,133 @@ def test_first_run_records_task_primary_key_map(instance):
         assert len(set(row['task_ids'].values())) == len(row['task_ids'])
 
 
+def test_snapshot_content_digest_is_verified(instance):
+    org, admin, existing = instance
+    fill(org)
+    project = Project.objects.get(organization=org, title=GAP_CORPORA[0].title)
+    delivery = Delivery.objects.filter(project_id=project.pk).first()
+    snapshot_file = artifact_path(delivery.snapshot_key) / 'tasks.json'
+    snapshot_file.write_bytes(snapshot_file.read_bytes() + b' ')
+    before = state_snapshot()
+    with pytest.raises(Exception, match='snapshot content digest'):
+        fill(org)
+    assert state_snapshot() == before
+
+
+def test_legacy_r3_ledger_without_task_map_has_actionable_diagnostic(instance):
+    org, admin, existing = instance
+    fill(org)
+    AccessAudit.objects.filter(organization=org, action='demo_gap_fill.task_map').delete()
+    before = state_snapshot()
+    with pytest.raises(Exception, match=r'legacy R3.*task-map backfill'):
+        fill(org)
+    assert state_snapshot() == before
+
+
+def test_legacy_demo_conflict_explains_backfill_requirement(instance):
+    org, admin, existing = instance
+    Role.objects.create(
+        organization=org,
+        key='reviewer',
+        name='旧审核员',
+        description='legacy',
+        enabled=True,
+        system=False,
+        permission_codes=['projects.view'],
+    )
+    before = state_snapshot()
+    with pytest.raises(Exception, match=r'legacy demo data.*backfill plan'):
+        fill(org)
+    assert state_snapshot() == before
+
+
+def test_memory_database_identity_is_per_connection():
+    class MemoryConnection:
+        vendor = 'sqlite'
+
+        def __init__(self, name):
+            self.settings_dict = {'NAME': name}
+
+        def ensure_connection(self):
+            return None
+
+    first = database_instance_identity(MemoryConnection('file:memdb_r5?mode=memory&cache=shared'))
+    second = database_instance_identity(MemoryConnection('file:memdb_r5?mode=memory&cache=shared'))
+    assert first['memory'] is True and second['memory'] is True
+    assert first['connection_token'] != second['connection_token']
+    assert not instance_identity_matches(first, second)
+
+
+def test_commit_unknown_manifest_is_kept(instance):
+    org, admin, existing = instance
+    identity = manifest_database_instance()
+    manifest = GapFillManifest.start(
+        organization_id=org.pk,
+        database_name=manifest_database_name(),
+        database_vendor=connection.vendor,
+        database_instance=identity,
+    )
+    key = f'{uuid.uuid4().hex}/snapshot-{uuid.uuid4().hex}/snapshot.json'
+    path = artifact_path(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = b'{"unknown": true}\n'
+    path.write_bytes(content)
+    manifest.register({key: hashlib.sha256(content).hexdigest()})
+    manifest.mark_commit_unknown(RuntimeError('injected unknown result'))
+    result = reconcile_command(org)
+    assert manifest.data['run_id'] in result['reconciled']['kept']
+    assert result['reconciled']['warnings']
+    assert path.exists()
+    assert manifest.path.exists()
+
+
+def test_reconcile_keeps_manifest_when_root_marker_is_lost_but_db_marker_exists(instance):
+    from django.conf import settings
+
+    org, _, _ = instance
+    fill(org)
+    root_marker_file = Path(settings.MZS_DELIVERY_ROOT) / '.root-owner'
+    assert root_marker_file.exists()
+    root_marker_file.unlink()
+    with pytest.raises(Exception, match='owner marker is missing'):
+        fill(org)
+    assert not root_marker_file.exists()
+    manifest = GapFillManifest.start(
+        organization_id=org.pk,
+        database_name=manifest_database_name(),
+        database_vendor=connection.vendor,
+        database_instance=manifest_database_instance(),
+    )
+    result = reconcile_manifests(organization_id=org.pk)
+    assert manifest.path.exists()
+    assert manifest.data['run_id'] in result['kept']
+
+
+def test_root_owner_marker_blocks_other_database_instance(instance, tmp_path):
+    from mzs.demo_gap_manifest import validate_root_ownership, write_root_owner
+
+    org, admin, existing = instance
+    root_path = tmp_path / 'shared-root'
+    root_path.mkdir(mode=0o700)
+    identity_a = {
+        'vendor': 'sqlite',
+        'database': str(tmp_path / 'a.sqlite3'),
+        'file_id': '1:2',
+        'complete': True,
+    }
+    identity_b = {
+        'vendor': 'sqlite',
+        'database': str(tmp_path / 'b.sqlite3'),
+        'file_id': '3:4',
+        'complete': True,
+    }
+    write_root_owner(root_path, identity=identity_a, generation='gen-a')
+    assert not validate_root_ownership(
+        org.pk, root_path, identity_b, for_write=True
+    )['ok']
+    assert validate_root_ownership(org.pk, root_path, identity_a, for_write=True)['ok']
+
+
 def test_0018_migration_name_dependency_and_operations_are_stable():
     import importlib.util
 
@@ -1339,9 +1474,14 @@ def test_0018_migration_name_dependency_and_operations_are_stable():
     assert migration.dependencies == [('mzs', '0017_menu_directories')]
     assert len(migration.operations) == 1
     operation = migration.operations[0]
-    assert operation.__class__.__name__ == 'CreateModel'
-    assert operation.name == 'DemoGapLedger'
-    assert operation.options['db_table'] == 'mzs_demo_gap_ledger'
+    assert operation.__class__.__name__ == 'SeparateDatabaseAndState'
+    assert len(operation.state_operations) == 1
+    create_model = operation.state_operations[0]
+    assert create_model.__class__.__name__ == 'CreateModel'
+    assert create_model.name == 'DemoGapLedger'
+    assert create_model.options['db_table'] == 'mzs_demo_gap_ledger'
+    assert len(operation.database_operations) == 1
+    assert operation.database_operations[0].__class__.__name__ == 'EnsureDemoGapLedgerTable'
 
 
 def test_merge_0020_plan_keeps_0018_as_history_without_rebuild(settings, tmp_path, monkeypatch):
@@ -1432,7 +1572,7 @@ def test_0018_upgrade_and_empty_merge_preserve_ledger_row(tmp_path):
             assert before[0][0] == 1
             assert before[0][2] == '{"1": {"inner_ids": [1]}}'
         # An empty merge migration performs no schema or data operation.
-        assert module.Migration.operations[0].__class__.__name__ == 'CreateModel'
+        assert module.Migration.operations[0].__class__.__name__ == 'SeparateDatabaseAndState'
         with wrapper.cursor() as cursor:
             cursor.execute('SELECT id, organization_id, projects, approved_members, assigned_members FROM mzs_demo_gap_ledger')
             after = cursor.fetchall()
@@ -1457,3 +1597,4 @@ def test_migration_history_empty_old17_and_old18_upgrade():
     assert 'OK empty' in result.stdout
     assert 'OK old17' in result.stdout
     assert 'OK old18' in result.stdout
+    assert 'OK old0020' in result.stdout

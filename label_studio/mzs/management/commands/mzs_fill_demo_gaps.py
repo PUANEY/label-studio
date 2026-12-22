@@ -2,11 +2,12 @@
 
 import json
 import logging
+import time
 from pathlib import Path
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
-from django.db import connection, transaction
+from django.db import DatabaseError, connection, transaction
 from mzs.demo_gap_builder import APPROVED_ORGANIZATION_ID, DemoGapBuilder
 from mzs.demo_gap_lock import (
     GapLockTimeout,
@@ -16,10 +17,20 @@ from mzs.demo_gap_lock import (
 )
 from mzs.demo_gap_manifest import (
     GapFillManifest,
+    cleanup_root_owner_if_unowned,
     database_instance_identity,
+    ensure_db_root_owner,
+    instance_reconcile_ready,
+    mark_root_owner_committed,
+    mark_root_owner_prepared,
+    read_root_owner,
+    restore_root_owner,
     probe_manifest_commit,
     reconcile_manifests,
     record_run_marker,
+    refresh_connection_identity,
+    validate_root_ownership,
+    write_root_owner,
 )
 from mzs.demo_models import DemoGapLedger
 from mzs.delivery.storage import root
@@ -90,11 +101,24 @@ class Command(BaseCommand):
             'database_instance': instance,
         }
 
-    def _organization(self, options):
+    def _organization(self, options, *, deadline=None):
+        if connection.vendor == 'postgresql' and deadline is not None:
+            remaining = max(0.001, deadline - time.monotonic())
+            with connection.cursor() as cursor:
+                cursor.execute('SET LOCAL lock_timeout = %s', [f'{max(1, int(remaining * 1000))}ms'])
         try:
             org = Organization.objects.select_for_update().get(pk=options['organization'])
         except Organization.DoesNotExist as exc:
             raise CommandError('The demo organization does not exist.') from exc
+        except DatabaseError as exc:
+            message = str(exc).lower()
+            if connection.vendor == 'postgresql' and (
+                'lock timeout' in message or 'canceling statement due to lock timeout' in message
+            ):
+                raise GapLockTimeout(
+                    'Could not acquire gap-fill organization row lock within the configured timeout.'
+                ) from exc
+            raise
         if org.pk != APPROVED_ORGANIZATION_ID:
             raise CommandError(
                 f'Gap-fill is only approved for organization {APPROVED_ORGANIZATION_ID}; '
@@ -105,29 +129,54 @@ class Command(BaseCommand):
     def _lock_timeout(self):
         return getattr(settings, 'MZS_DEMO_GAP_LOCK_TIMEOUT_SECONDS', 5)
 
+    @staticmethod
+    def _remaining(deadline):
+        return max(0.001, deadline - time.monotonic())
+
     def handle(self, *args, **options):
         if not transaction.get_autocommit():
             raise CommandError('Demo gap fill requires database autocommit.')
-        target = self.verify_target(options)
         timeout = self._lock_timeout()
+        deadline = time.monotonic() + timeout
         root_path = root()
 
         try:
             with gap_fill_lock(root_path, timeout=timeout):
+                remaining = self._remaining(deadline)
+                identity, refresh_error = refresh_connection_identity(connection)
+                if identity is None:
+                    raise CommandError(
+                        f'Gap-fill refused: could not open a verified database connection: {refresh_error}'
+                    )
+                target = self.verify_target(options)
+                target['database_instance'] = identity
                 if options['reconcile']:
+                    extra_warnings = []
+                    if refresh_error:
+                        extra_warnings.append(refresh_error)
+                    if not instance_reconcile_ready(identity):
+                        detail = identity.get('identity_error') if isinstance(identity, dict) else None
+                        extra_warnings.append(
+                            'Database instance identity is incomplete or points at a recovery '
+                            f'replica; keeping all gap-fill artifacts. {detail or ""}'.strip()
+                        )
                     with transaction.atomic(durable=True):
-                        org = self._organization(options)
+                        remaining = self._remaining(deadline)
+                        org = self._organization(options, deadline=deadline)
                         if connection.vendor == 'postgresql':
                             acquire_pg_transaction_lock(
                                 connection,
                                 gap_advisory_key(target['database_instance'], org.pk),
-                                timeout=timeout,
+                                timeout=remaining,
                             )
                         reconciled = reconcile_manifests(
                             organization_id=org.pk,
                             database_name=target['database_name'],
                             database_vendor=target['database_vendor'],
                             database_instance=target['database_instance'],
+                            timeout=remaining,
+                            connection_refreshed=True,
+                            extra_warnings=extra_warnings,
                         )
                     self.stdout.write(
                         json.dumps(
@@ -142,6 +191,15 @@ class Command(BaseCommand):
                     )
                     return
 
+                if refresh_error:
+                    raise CommandError(f'Gap-fill refused: {refresh_error}')
+                if not instance_reconcile_ready(identity):
+                    detail = identity.get('identity_error') or 'missing writer/recovery generation evidence'
+                    raise CommandError(
+                        'Gap-fill refused: could not verify the writer database instance '
+                        f'identity ({detail}); refusing to write.'
+                    )
+
                 manifest = None
                 committed = False
                 body_completed = False
@@ -151,14 +209,17 @@ class Command(BaseCommand):
                 caught = None
                 result = None
                 result_warnings = []
+                root_marker_written = False
+                previous_root_owner = None
                 try:
                     with transaction.atomic(durable=True):
-                        org = self._organization(options)
+                        remaining = self._remaining(deadline)
+                        org = self._organization(options, deadline=deadline)
                         if connection.vendor == 'postgresql':
                             acquire_pg_transaction_lock(
                                 connection,
                                 gap_advisory_key(target['database_instance'], org.pk),
-                                timeout=timeout,
+                                timeout=remaining,
                             )
                         ledger, ledger_is_new = DemoGapLedger.objects.get_or_create(organization=org)
                         reconciled = reconcile_manifests(
@@ -166,6 +227,35 @@ class Command(BaseCommand):
                             database_name=target['database_name'],
                             database_vendor=target['database_vendor'],
                             database_instance=target['database_instance'],
+                            timeout=remaining,
+                            connection_refreshed=True,
+                        )
+                        if reconciled.get('warnings'):
+                            raise CommandError(
+                                'Gap-fill refused: existing gap-fill manifests require attention '
+                                'before writing: ' + '; '.join(reconciled['warnings'])
+                            )
+                        ownership = validate_root_ownership(
+                            org.pk, root_path, target['database_instance'], for_write=True
+                        )
+                        if not ownership['ok']:
+                            raise CommandError(
+                                'Gap-fill refused: delivery root ownership could not be verified: '
+                                + str(ownership.get('reason') or 'unknown evidence.')
+                            )
+                        root_generation = ownership['generation']
+                        previous_root_owner = read_root_owner(root_path)
+                        if ownership.get('write_root_marker'):
+                            write_root_owner(
+                                root_path,
+                                identity=target['database_instance'],
+                                generation=root_generation,
+                            )
+                            root_marker_written = True
+                        else:
+                            mark_root_owner_prepared(root_path)
+                        ensure_db_root_owner(
+                            org.pk, target['database_instance'], root_generation
                         )
                         manifest = GapFillManifest.start(
                             organization_id=org.pk,
@@ -174,11 +264,18 @@ class Command(BaseCommand):
                             database_host=target['database_host'],
                             database_port=target['database_port'],
                             database_instance=target['database_instance'],
+                            root_generation=root_generation,
                         )
 
                         def mark_committed():
                             nonlocal committed
                             committed = True
+                            try:
+                                mark_root_owner_committed(root_path)
+                            except Exception:
+                                logger.exception(
+                                    'Could not mark delivery-root owner marker committed.'
+                                )
                             manifest.mark_committed()
 
                         transaction.on_commit(mark_committed)
@@ -189,6 +286,7 @@ class Command(BaseCommand):
                             org.pk,
                             manifest.data['run_id'],
                             manifest_path=manifest.path,
+                            root_generation=root_generation,
                         )
                         result['database'] = 'default'
                         result['reconciled_manifests'] = reconciled
@@ -201,6 +299,7 @@ class Command(BaseCommand):
                     if manifest is not None:
                         if committed:
                             try:
+                                mark_root_owner_committed(root_path)
                                 manifest.remove()
                             except Exception as exc:
                                 result_warnings.append(f'Could not remove committed manifest: {exc}')
@@ -209,13 +308,27 @@ class Command(BaseCommand):
                                 )
                         elif body_completed:
                             # The transaction body finished; the exception happened while
-                            # committing or receiving the commit receipt. Probe under the
-                            # shared lock and use the persistent run marker.
+                            # committing or receiving the commit receipt. Restore the prior
+                            # root marker before probing so a failed commit cannot leave a
+                            # false in-progress ownership state behind.
+                            try:
+                                restore_root_owner(root_path, previous_root_owner)
+                            except Exception:
+                                logger.exception(
+                                    'Could not restore delivery-root owner marker after commit failure.'
+                                )
                             probe_state = probe_manifest_commit(
-                                manifest, target['database_instance'], timeout=timeout
+                                manifest, target['database_instance'], timeout=self._remaining(deadline)
                             )
                             if probe_state == 'committed':
                                 try:
+                                    if read_root_owner(root_path) is None:
+                                        write_root_owner(
+                                            root_path,
+                                            identity=target['database_instance'],
+                                            generation=root_generation,
+                                        )
+                                    mark_root_owner_committed(root_path)
                                     manifest.mark_committed()
                                     logger.warning(
                                         'Gap-fill commit succeeded but its receipt failed; '
@@ -259,6 +372,7 @@ class Command(BaseCommand):
                                 )
                         elif interrupted:
                             try:
+                                restore_root_owner(root_path, previous_root_owner)
                                 manifest.cleanup(keep_manifest=True)
                             except Exception as exc:
                                 result_warnings.append(
@@ -270,6 +384,7 @@ class Command(BaseCommand):
                                 )
                         else:
                             try:
+                                restore_root_owner(root_path, previous_root_owner)
                                 manifest.cleanup(keep_manifest=False)
                             except Exception as exc:
                                 result_warnings.append(
@@ -279,6 +394,11 @@ class Command(BaseCommand):
                                     'Could not clean rolled-back gap-fill artifacts; manifest %s requires reconciliation.',
                                     manifest.path,
                                 )
+                    elif root_marker_written and not committed and probe_state != 'committed':
+                        # Failure occurred after writing the root marker but before a
+                        # manifest existed; restore prior ownership evidence.
+                        restore_root_owner(root_path, previous_root_owner)
+                        cleanup_root_owner_if_unowned(root_path, options['organization'])
                     if caught is not None and (committed or probe_state == 'committed'):
                         message = (
                             'Gap-fill transaction committed but its receipt/manifest step failed; '

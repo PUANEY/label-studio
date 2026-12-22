@@ -26,7 +26,7 @@ from mzs.delivery.storage import artifact_path, stage_immutable, staging
 from mzs.demo_artifacts import remember_files
 from mzs.demo_gap_corpus import GAP_CORPORA, GapCorpus
 from mzs.demo_gap_manifest import load_task_maps, record_task_map
-from mzs.demo_models import DemoGapLedger
+from mzs.demo_models import DemoGapLedger, DemoSeed
 from mzs.jobs.models import DEMO_SOURCE, DispatchState, IdempotencyRecord, ItemState, JobAudit, Kind, State
 from mzs.jobs.service import audit, submit, transition
 from mzs.model_registry.compatibility import config_digest
@@ -81,6 +81,23 @@ TIMELINE_FIXES = {
 }
 
 
+SNAPSHOT_DIGEST_ACTION = 'demo_gap_fill.snapshot_digest'
+SNAPSHOT_FILES = ('snapshot.json', 'tasks.json')
+
+
+def snapshot_content_digest(directory):
+    """Digest the persisted snapshot content, including file names and lengths."""
+    digest = hashlib.sha256()
+    directory = Path(directory)
+    for name in SNAPSHOT_FILES:
+        path = directory / name
+        data = path.read_bytes()
+        digest.update(name.encode('utf-8'))
+        digest.update(len(data).to_bytes(8, 'big'))
+        digest.update(hashlib.sha256(data).digest())
+    return digest.hexdigest()
+
+
 def backdate(obj, when):
     fields = {field.name for field in obj._meta.concrete_fields}
     dates = {name: when for name in ('created_at', 'updated_at', 'date_joined') if name in fields}
@@ -120,6 +137,7 @@ class DemoGapBuilder:
         self._role_created_this_run = False
         self._task_maps = {}
         self._task_maps_loaded = False
+        self._snapshot_digests = None
 
     def _ensure_ledger(self):
         if self._ledger is None:
@@ -133,6 +151,23 @@ class DemoGapBuilder:
             self._task_maps = load_task_maps(self.org.pk)
             self._task_maps_loaded = True
         return self._task_maps
+
+    def _load_snapshot_digests(self):
+        if self._snapshot_digests is None:
+            digests = {}
+            rows = AccessAudit.objects.filter(
+                organization=self.org, action=SNAPSHOT_DIGEST_ACTION
+            ).values_list('after', flat=True)
+            for after in rows:
+                if not isinstance(after, dict):
+                    continue
+                delivery_id = after.get('delivery_id')
+                snapshot_key = after.get('snapshot_key')
+                digest = after.get('digest')
+                if delivery_id and snapshot_key and digest:
+                    digests[(str(delivery_id), str(snapshot_key))] = str(digest)
+            self._snapshot_digests = digests
+        return self._snapshot_digests
 
     def _remember_files(self, source):
         def on_prepublish(files):
@@ -228,21 +263,38 @@ class DemoGapBuilder:
     def preflight(self):
         ledger = self._ensure_ledger()
         if self._ledger_is_new:
+            conflicts = []
             if Role.objects.filter(organization=self.org, key=REVIEWER_KEY).exists():
-                raise CommandError(
-                    'Gap-fill refused: reviewer role already exists without a gap-fill ownership record.'
-                )
+                conflicts.append('reviewer role')
             if ModelEndpoint.objects.filter(organization=self.org, name=MODEL_NAME).exists():
-                raise CommandError(
-                    'Gap-fill refused: demo model name already exists without a gap-fill ownership record.'
-                )
+                conflicts.append('demo model')
             titles = [corpus.title for corpus in GAP_CORPORA]
-            conflicts = list(
+            project_conflicts = list(
                 Project.objects.filter(organization=self.org, title__in=titles).values_list('title', flat=True)
             )
+            conflicts.extend(project_conflicts)
             if conflicts:
+                has_legacy_demo = (
+                    DemoSeed.objects.filter(organization=self.org).exists()
+                    or OrganizationMember.objects.filter(
+                        organization=self.org,
+                        user__email__startswith=f'mzs-demo-{self.org.pk}-',
+                    ).exists()
+                )
+                if has_legacy_demo:
+                    raise CommandError(
+                        'Gap-fill refused: legacy demo data without a gap-fill ownership '
+                        'record was found (existing demo data has no gap ledger). '
+                        'Refusing to adopt or modify legacy 8082 demo data; a separately '
+                        f'approved backfill plan is required. Conflicts: {conflicts}.'
+                    )
+                if any(item in ('reviewer role', 'demo model') for item in conflicts):
+                    kind = 'reviewer role' if 'reviewer role' in conflicts else 'demo model'
+                    raise CommandError(
+                        f'Gap-fill refused: {kind} already exists without a gap-fill ownership record.'
+                    )
                 raise CommandError(
-                    f'Gap-fill refused: project title(s) {conflicts} already exist '
+                    f'Gap-fill refused: project title(s) {project_conflicts} already exist '
                     'without a gap-fill ownership record.'
                 )
             return
@@ -284,8 +336,10 @@ class DemoGapBuilder:
         task_map = task_maps.get(corpus.key)
         if not isinstance(task_map, dict) or task_map.get('project_id') != project.pk:
             raise CommandError(
-                f'Gap-fill ownership state is incomplete for project {project.pk}: '
-                    'task primary-key mapping is missing or changed.'
+                f'Gap-fill ownership state for project {project.pk} appears to be legacy R3 '
+                'data: the gap ledger exists but the R4 task primary-key map marker is '
+                'missing or changed. Refusing to guess task ownership; a separately '
+                'approved task-map backfill plan is required.'
             )
         try:
             mapped_task_ids = {
@@ -295,14 +349,16 @@ class DemoGapBuilder:
         except (TypeError, ValueError) as exc:
             raise CommandError(
                 f'Gap-fill ownership state is incomplete for project {project.pk}: '
-                'task primary-key mapping is malformed.'
+                'task primary-key mapping is malformed; a separately approved task-map '
+                'backfill plan is required.'
             ) from exc
         if set(mapped_task_ids) != set(expected_tasks) or len(set(mapped_task_ids.values())) != len(
             expected_tasks
         ):
             raise CommandError(
                 f'Gap-fill ownership state is incomplete for project {project.pk}: '
-                'task primary-key mapping does not match the approved corpus.'
+                'task primary-key mapping does not match the approved corpus; a separately '
+                'approved task-map backfill plan is required.'
             )
         task_rows = list(
             Task.objects.filter(project=project).values_list('pk', 'inner_id', 'data', 'meta')
@@ -416,6 +472,30 @@ class DemoGapBuilder:
                 raise CommandError(
                     f'Gap-fill ownership state is incomplete for project {project.pk}: '
                     'snapshot files are missing before expiry.'
+                )
+            expected_digest = self._load_snapshot_digests().get(
+                (str(delivery.pk), str(delivery.snapshot_key))
+            )
+            if not expected_digest:
+                if snapshot_expired or withdrawn:
+                    self.expired_artifacts.append(delivery.snapshot_key)
+                    continue
+                raise CommandError(
+                    f'Gap-fill ownership state is incomplete for project {project.pk}: '
+                    'snapshot content digest marker is missing before expiry; a separately '
+                    'approved snapshot verification/backfill plan is required.'
+                )
+            try:
+                actual_digest = snapshot_content_digest(snapshot_dir)
+            except OSError as exc:
+                raise CommandError(
+                    f'Gap-fill ownership state is incomplete for project {project.pk}: '
+                    f'snapshot content could not be read: {exc}.'
+                ) from exc
+            if actual_digest != expected_digest:
+                raise CommandError(
+                    f'Gap-fill ownership state is incomplete for project {project.pk}: '
+                    'snapshot content digest does not match the persisted digest.'
                 )
 
     def _owned_delivery_job(self, project, spec):
@@ -1013,6 +1093,20 @@ class DemoGapBuilder:
             seconds=int(getattr(settings, 'MZS_DELIVERY_SNAPSHOT_TTL_SECONDS', 604800))
         )
         delivery.save(update_fields=['captured_at', 'snapshot_key', 'snapshot_expires_at'])
+        snapshot_digest = snapshot_content_digest(artifact_path(key))
+        AccessAudit.objects.create(
+            organization=self.org,
+            actor=None,
+            action=SNAPSHOT_DIGEST_ACTION,
+            object_id=0,
+            before=None,
+            after={
+                'delivery_id': str(delivery.pk),
+                'snapshot_key': key,
+                'digest': snapshot_digest,
+            },
+            access_version=0,
+        )
         job.snapshot_status = 'available'
         job.save(update_fields=['snapshot_status'])
         audit(job, 'delivery.snapshot')

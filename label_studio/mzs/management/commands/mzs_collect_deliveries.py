@@ -2,7 +2,7 @@ import re
 import shutil
 from datetime import timedelta
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 from mzs.delivery.models import Delivery
 from mzs.delivery.storage import root
@@ -15,6 +15,32 @@ class Command(BaseCommand):
 
     def handle(self, **options):
         now = timezone.now()
+        # Ordinary collection is not gap-manifest aware. If a gap-fill root owner
+        # marker is present, refuse to collect from a root owned by another DB
+        # instance; deployment must use one delivery root per DB instance (or a
+        # verifiable per-instance directory).
+        from django.db import connection
+        from mzs.demo_gap_manifest import (
+            database_instance_identity,
+            instance_identity_matches,
+            instance_reconcile_ready,
+            read_root_owner,
+        )
+
+        try:
+            owner_marker = read_root_owner(root())
+        except Exception as exc:
+            raise CommandError(f"Cannot verify delivery root ownership: {exc}") from exc
+        if owner_marker is not None:
+            current_identity = database_instance_identity(connection)
+            if not instance_reconcile_ready(current_identity) or not instance_identity_matches(
+                owner_marker.get("database_instance"), current_identity
+            ):
+                raise CommandError(
+                    "Delivery root is owned by another database instance or its ownership "
+                    "cannot be verified; refusing ordinary collection. Configure a "
+                    "dedicated delivery root per database instance."
+                )
         cutoff = (now - timedelta(days=1)).timestamp()
         count = 0
         for directory in root().iterdir():
