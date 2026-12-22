@@ -564,6 +564,13 @@ export const zhCN = {
 
   /* 任务中心 */
   "jobs.title": "任务进度中心",
+  "jobs.maintenanceTitle": "项目「{project}」：{action}",
+  "jobs.prelabelTitle.single": "预标注项目「{project}」中的任务 #{taskId}",
+  "jobs.prelabelTitle.selected": "预标注项目「{project}」中选中的任务",
+  "jobs.prelabelTitle.unlabeled_without_prediction": "预标注项目「{project}」中未标注且无预测的任务",
+  "jobs.prelabelTitle.unlabeled": "预标注项目「{project}」中全部未标注任务",
+  "jobs.prelabelTitle.all": "预标注项目「{project}」中全部任务",
+  "jobs.prelabelTitle.imported": "预标注项目「{project}」中的 {count} 个导入任务",
   "jobs.empty": "当前没有运行中的后台任务。",
   "jobs.filter.all": "全部",
   "jobs.filter.active": "进行中",
@@ -1190,6 +1197,13 @@ export const enUS: Record<I18nKey, string> = {
 
   /* Task center */
   "jobs.title": "Task progress center",
+  "jobs.maintenanceTitle": "{action} in {project}",
+  "jobs.prelabelTitle.single": "Prelabel task {taskId} in {project}",
+  "jobs.prelabelTitle.selected": "Prelabel selected tasks in {project}",
+  "jobs.prelabelTitle.unlabeled_without_prediction": "Prelabel unlabeled_without_prediction tasks in {project}",
+  "jobs.prelabelTitle.unlabeled": "Prelabel unlabeled tasks in {project}",
+  "jobs.prelabelTitle.all": "Prelabel all tasks in {project}",
+  "jobs.prelabelTitle.imported": "Prelabel {count} imported tasks in {project}",
   "jobs.empty": "No background jobs are running.",
   "jobs.filter.all": "All",
   "jobs.filter.active": "Active",

@@ -34,6 +34,35 @@ const stateTones: Record<JobState, StatusTone> = {
 };
 const pageSize = 50;
 
+const batchPrelabelTitleKeys: ReadonlyMap<string, I18nKey> = new Map([
+  ["selected", "jobs.prelabelTitle.selected"],
+  ["unlabeled_without_prediction", "jobs.prelabelTitle.unlabeled_without_prediction"],
+  ["unlabeled", "jobs.prelabelTitle.unlabeled"],
+  ["all", "jobs.prelabelTitle.all"],
+]);
+
+const prelabelTitle = (title: string, t: ReturnType<typeof useI18n>["t"]) => {
+  // Match the stored formats from mzs/prelabel/service.py. The project name is verbatim.
+  const single = /^Prelabel task ([1-9]\d*) in ([\s\S]+)$/.exec(title);
+  if (single) return t("jobs.prelabelTitle.single", { taskId: single[1], project: single[2] });
+
+  const imported = /^Prelabel ([1-9]\d*) imported tasks in ([\s\S]+)$/.exec(title);
+  if (imported) return t("jobs.prelabelTitle.imported", { count: imported[1], project: imported[2] });
+
+  const batch = /^Prelabel ([a-z_]+) tasks in ([\s\S]+)$/.exec(title);
+  const batchKey = batch && batchPrelabelTitleKeys.get(batch[1]);
+  return batch && batchKey ? t(batchKey, { project: batch[2] }) : title;
+};
+
+const localizedJobTitle = ({ kind, title }: Job, t: ReturnType<typeof useI18n>["t"]) => {
+  if (kind === "prelabel") return prelabelTitle(title, t);
+  if (kind !== "maintenance") return title;
+  const purge = /^Purge (tasks|annotations|predictions) in ([\s\S]+)$/.exec(title);
+  if (!purge) return title;
+  const action = `danger.${purge[1]}` as "danger.tasks" | "danger.annotations" | "danger.predictions";
+  return t("jobs.maintenanceTitle", { project: purge[2], action: t(action) });
+};
+
 const numericId = (value: unknown) => {
   if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return String(value);
   if (typeof value === "string" && /^[1-9]\d{0,18}$/.test(value)) return value;
@@ -70,7 +99,7 @@ export const jobResult = (job: Pick<Job, "result_ref" | "kind" | "project_id">) 
 };
 
 export const TaskCenterContent = ({ compact = false }: { compact?: boolean }) => {
-  const { t } = useI18n();
+  const { isZh, t } = useI18n();
   const [notices, noticeHolder] = notification.useNotification();
   const errorMessage = useErrorMessage();
   const { has } = usePermissions();
@@ -220,7 +249,7 @@ export const TaskCenterContent = ({ compact = false }: { compact?: boolean }) =>
                     <Typography.Text type="secondary">{job.number}</Typography.Text>
                     <StatusTag tone={stateTones[job.state]}>{t(`jobs.state.${job.state}`)}</StatusTag>
                   </Flex>
-                  <Typography.Text strong>{job.title}</Typography.Text>
+                  <Typography.Text strong>{isZh ? localizedJobTitle(job, t) : job.title}</Typography.Text>
                   {job.project_id && <Typography.Text type="secondary">#{job.project_id}</Typography.Text>}
                   <Flex align="center" gap={8}>
                     <Progress

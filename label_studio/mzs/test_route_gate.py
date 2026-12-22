@@ -86,7 +86,8 @@ from django.urls import resolve
         ('PUT', '/api/users/123/', False),
         ('POST', '/api/users/123/avatar.json', True),
         ('GET', '/api/users/123/avatar/', False),
-        ('GET', '/api/jwt/settings', False),
+        ('GET', '/api/jwt/settings', True),
+        ('POST', '/api/jwt/settings', False),
         ('GET', '/api/labels/', False),
         ('GET', '/data/avatars/some-file', True),
         ('POST', '/api/webhooks/info/', False),
@@ -138,6 +139,7 @@ def _representative_path(route):
     ('method', 'path'),
     [
         ('POST', '/api/token/rotate/'),
+        ('GET', '/api/jwt/settings'),
         ('GET', '/password-reset/'),
         ('GET', '/password-reset/done/'),
         ('POST', '/user/reset/example/set-password/'),
@@ -192,6 +194,58 @@ def test_spa_refresh_and_role_scoped_apis(client, settings, django_user_model, r
     assert client.get('/api/label_links/').status_code == (200 if role else 403)
     assert client.get('/api/labels/').status_code == 403
     assert client.post('/api/label_links/').status_code == 403
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ('section', 'account_api', 'role', 'api_status'),
+    [
+        ('personal-info', '/api/current-user/whoami', 'annotator', 200),
+        ('hotkeys', '/api/current-user/hotkeys/', 'annotator', 200),
+        ('email-preferences', None, 'annotator', None),
+        ('membership-info', '/api/organizations/{org}/memberships/{user}/', 'admin', 200),
+        ('membership-info', '/api/organizations/{org}/memberships/{user}/', 'annotator', 403),
+        ('personal-access-token', '/api/token/', 'annotator', 200),
+    ],
+)
+def test_account_deep_link_and_read_dependencies(
+    client, settings, django_user_model, section, account_api, role, api_status
+):
+    from mzs.access.models import MemberAccess, Role
+    from mzs.access.services import seed_organization
+    from organizations.models import Organization, OrganizationMember
+
+    settings.MZS_ACCESS_ENFORCED = True
+    organization = Organization.objects.create(title='Account route gate')
+    user = django_user_model.objects.create_user(
+        email='account@example.test', password='account-test-password', active_organization=organization
+    )
+    member = OrganizationMember.objects.create(organization=organization, user=user)
+    seed_organization(organization.pk)
+    access, _ = MemberAccess.objects.get_or_create(member=member)
+    access.roles.add(Role.objects.get(organization=organization, key=role))
+
+    path = f'/user/account/{section}'
+    anonymous = client.get(path)
+    assert anonymous.status_code == 302
+    assert anonymous.url.startswith('/user/login/')
+    assert client.get('/api/jwt/settings').status_code == 401
+    login = client.post('/user/login/', {'email': user.email, 'password': 'account-test-password'})
+    assert login.status_code == 302
+
+    response = client.get(path)
+    assert response.status_code == 200
+    assert response['Content-Type'].startswith('text/html')
+    if account_api:
+        response = client.get(account_api.format(org=organization.pk, user=user.pk))
+        assert response.status_code == api_status
+    response = client.get('/api/jwt/settings')
+    assert response.status_code == 200
+    assert response.json()['api_tokens_enabled'] is True
+    response = client.post('/api/jwt/settings', {'api_tokens_enabled': False})
+    assert response.status_code == 403
+    assert response.json()['detail'] == 'This route or method is not permitted.'
+    assert organization.jwt.api_tokens_enabled is True
 
 
 @pytest.mark.django_db

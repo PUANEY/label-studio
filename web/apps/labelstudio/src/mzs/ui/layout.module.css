@@ -5,7 +5,8 @@
   pointer-events: none;
 }
 
-.overlayRoot > * {
+/* Ant drawers enable pointer events on their mask and panel, not on the full-screen wrapper. */
+.overlayRoot > :not(:global(.mzs-ant-drawer)) {
   pointer-events: auto;
 }
 
