@@ -179,28 +179,78 @@ def _restore_target_from_evidence(evidence):
     return {field: evidence.get(field) for field in RESTORABLE_FIELDS}
 
 
-def _builtin_spec_for_evidence(evidence):
-    """Resolve a pre-0017 row to a built-in using the same key/route rules as 0017."""
+def _builtin_spec_for_evidence(evidence, *, rows=None):
+    """Resolve a pre-0017 row using the same key/route/title rules as 0017.
+
+    Exact key matches retain the historical restoration path for a
+    customer-owned row that uses a built-in key.  For ``system=True`` rows,
+    pages fall back to their immutable route and directories fall back to the
+    default bilingual title, mirroring ``_resolve_builtin_identities`` so a
+    renamed directory is handled the same way as a renamed page.
+    """
     key = evidence.get('key')
     spec = BUILTIN_SPECS_BY_KEY.get(key)
     if spec is not None:
         return spec
-    if evidence.get('system') is not True or evidence.get('type') != 'page':
+    if evidence.get('system') is not True:
         return None
-    route_key = evidence.get('route_key')
-    route_spec = next(
-        (
+    row_type = evidence.get('type')
+    if row_type == 'page':
+        route_key = evidence.get('route_key')
+        route_spec = next(
+            (
+                item for item in BUILTIN_MENUS
+                if item['menu_type'] == 'page' and item['route_key'] == route_key
+            ),
+            None,
+        )
+        if route_spec is None:
+            return None
+        key_spec = BUILTIN_SPECS_BY_KEY.get(key)
+        if key_spec is not None and key_spec['key'] != route_spec['key']:
+            return None
+        return route_spec
+    if row_type == 'directory' and not evidence.get('route_key'):
+        title_matches = [
             item for item in BUILTIN_MENUS
-            if item['menu_type'] == 'page' and item['route_key'] == route_key
-        ),
-        None,
-    )
-    if route_spec is None:
-        return None
-    key_spec = BUILTIN_SPECS_BY_KEY.get(key)
-    if key_spec is not None and key_spec['key'] != route_spec['key']:
-        return None
-    return route_spec
+            if item['menu_type'] == 'directory'
+            and item['title_zh'] == evidence.get('title_zh')
+            and item['title_en'] == evidence.get('title_en')
+        ]
+        if len(title_matches) == 1:
+            return title_matches[0]
+        if rows is not None:
+            # Mirror the unique-leftover-directory fallback in
+            # ``_resolve_builtin_identities`` using the same resolver, with
+            # this row's pre-0017 evidence substituted into its snapshot.
+            proposed_rows = []
+            replaced = False
+            for row in rows:
+                snapshot = snapshot_menu(row)
+                if snapshot.get('id') == evidence.get('id'):
+                    snapshot.update(
+                        {field: evidence.get(field) for field in SNAPSHOT_FIELDS}
+                    )
+                    replaced = True
+                proposed_rows.append(_proposed_row(snapshot))
+            if not replaced:
+                proposed_rows.append(
+                    _proposed_row({field: evidence.get(field) for field in SNAPSHOT_FIELDS})
+                )
+            try:
+                mapping = m0017._resolve_builtin_identities(
+                    evidence.get('organization_id', 0),
+                    proposed_rows,
+                    {},
+                )
+            except m0017.MenuIdentityConflict:
+                return None
+            for spec_key, mapped_row in mapping.items():
+                if mapped_row.pk == evidence.get('id'):
+                    resolved = BUILTIN_SPECS_BY_KEY.get(spec_key)
+                    if resolved is not None and resolved['menu_type'] == 'directory':
+                        return resolved
+    return None
 
 
 def _shape_diff(current, expected):
@@ -550,7 +600,7 @@ def evaluate_legacy_restore_candidates(
                     'reason': reason,
                 })
             continue
-        spec = _builtin_spec_for_evidence(evidence)
+        spec = _builtin_spec_for_evidence(evidence, rows=rows)
         if spec is None:
             continue
 
