@@ -627,26 +627,42 @@ def rollback_menu_repair_journals(using, journal_ids, *, dry_run=False):
                 for (org_id, row_id), group in grouped.items()
             ]
 
-            delete_ids = {
-                (plan['organization_id'], plan['row_id'])
-                for plan in plans if plan['delete']
+            plan_by_row = {
+                (plan['organization_id'], plan['row_id']): plan
+                for plan in plans
             }
-            for plan in plans:
-                if not plan['delete']:
-                    continue
-                outside_children = (
+            for organization_id in sorted({plan['organization_id'] for plan in plans if plan['delete']}):
+                org_delete_plans = [
+                    plan for plan in plans
+                    if plan['delete'] and plan['organization_id'] == organization_id
+                ]
+                final_parent = {}
+                deleted_rows = set()
+                current_rows = list(
                     Menu.objects.using(using)
-                    .filter(
-                        organization_id=plan['organization_id'],
-                        parent_id=plan['row_id'],
-                    )
-                    .exclude(pk__in=[row_id for (org_id, row_id) in delete_ids if org_id == plan['organization_id']])
-                    .exists()
+                    .filter(organization_id=organization_id)
+                    .values('pk', 'parent_id')
                 )
-                if outside_children:
-                    raise ValueError(
-                        f'journal {plan["consumed"][0].pk} row {plan["row_id"]} still has children; cannot delete'
-                    )
+                for item in current_rows:
+                    row_id = item['pk']
+                    plan = plan_by_row.get((organization_id, row_id))
+                    if plan is not None and plan['delete']:
+                        deleted_rows.add(row_id)
+                        final_parent[row_id] = None
+                    elif plan is not None:
+                        final_parent[row_id] = plan['final'].get('parent_id')
+                    else:
+                        final_parent[row_id] = item['parent_id']
+                for plan in org_delete_plans:
+                    row_id = plan['row_id']
+                    outside_children = [
+                        child_id for child_id, parent_id in final_parent.items()
+                        if parent_id == row_id and child_id not in deleted_rows
+                    ]
+                    if outside_children:
+                        raise ValueError(
+                            f'journal {plan["consumed"][0].pk} row {row_id} still has children; cannot delete'
+                        )
 
             # Apply updates first, then delete created rows deepest-first.
             for plan in plans:
