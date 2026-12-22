@@ -5,20 +5,16 @@
  * 不使用 Label Studio 原生 Settings 页面，避免英文原生页与推广元素。
  */
 
-import { useCallback } from "react";
 import { useUpdatePageTitle } from "@humansignal/core";
 import { useHistory, useParams } from "react-router-dom";
-import { Button, Typography } from "@humansignal/ui";
-import { ArrowLeftIcon } from "@phosphor-icons/react";
+import { Button, Card } from "../../ui/antd";
+import { PageHeader } from "../../ui";
+import layout from "../../ui/layout.module.css";
 import { t as translate, useI18n } from "../../i18n";
-import { LeaveBlocker, type LeaveBlockerCallbacks } from "../../../components/LeaveBlocker/LeaveBlocker";
 import { useAccess } from "../../api/hooks";
 import { ErrorState, LoadingState, NoPermissionState } from "../../components/StateViews";
-import {
-  ProjectSettingsContent,
-  ProjectSettingsUnsavedDialog,
-  useProjectSettingsController,
-} from "./ProjectSettingsModal";
+import { ProjectSettingsContent, ProjectSettingsUnsavedDialog } from "./ProjectSettingsModal";
+import { useProjectSettingsController } from "./useProjectSettingsController";
 
 export const ProjectSettingsAccess = ({
   children,
@@ -47,8 +43,7 @@ const ProjectSettingsPageBody = ({ projectId }: { projectId: number }) => {
   const history = useHistory();
   const { t } = useI18n();
   const controller = useProjectSettingsController({ projectId });
-  const { detail, tab, save, saving, policySaving, dirty, requestNavigation } = controller;
-  const onBlock = useCallback((callbacks: LeaveBlockerCallbacks) => requestNavigation(callbacks), [requestNavigation]);
+  const { detail, tab, save, saving } = controller;
   const title = detail ? t("settings.title", { name: detail.project.title }) : t("projects.settings");
   useUpdatePageTitle(title);
 
@@ -64,40 +59,30 @@ const ProjectSettingsPageBody = ({ projectId }: { projectId: number }) => {
   };
 
   return (
-    <div
-      className="mzs-project-settings-page mx-auto flex w-full max-w-[920px] flex-col gap-wide p-wide"
-      data-testid="mzs-project-settings"
-    >
-      <LeaveBlocker active={dirty} onBlock={onBlock} />
-      <div className="flex flex-wrap items-center justify-between gap-tight">
-        <div className="flex min-w-0 items-center gap-tight">
-          <Button
-            look="ghost"
-            variant="neutral"
-            size="small"
-            aria-label={t("common.back")}
-            onClick={goBack}
-            leading={<ArrowLeftIcon />}
-            data-testid="mzs-settings-back"
-          />
-          <Typography variant="headline" size="small" className="truncate text-xl font-semibold">
-            {title}
-          </Typography>
-        </div>
-        {tab !== "danger" && detail && (
-          <Button
-            onClick={save}
-            waiting={tab === "prelabel" ? policySaving : saving}
-            data-testid={`mzs-settings-${tab}-save`}
-          >
-            {t("common.save")}
-          </Button>
-        )}
-      </div>
-
-      <div className="mzs-content-card overflow-hidden">
+    <div className={`${layout.pageStack} mx-auto w-full max-w-[968px]`} data-testid="mzs-project-settings">
+      <PageHeader
+        title={title}
+        actions={
+          <>
+            <Button onClick={goBack} disabled={saving} data-testid="mzs-settings-back">
+              {t("common.back")}
+            </Button>
+            {tab !== "danger" && detail && (
+              <Button
+                type="primary"
+                onClick={() => void save()}
+                loading={saving}
+                data-testid={`mzs-settings-${tab}-save`}
+              >
+                {t("common.save")}
+              </Button>
+            )}
+          </>
+        }
+      />
+      <Card>
         <ProjectSettingsContent controller={controller} />
-      </div>
+      </Card>
 
       <ProjectSettingsUnsavedDialog controller={controller} />
     </div>

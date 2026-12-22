@@ -2,23 +2,24 @@
  * 项目列表、两步新建与设置弹窗的渲染冒烟（mock 模式）。
  */
 
-import { StyleProvider } from "@ant-design/cssinjs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Router } from "react-router-dom";
 import { createMemoryHistory } from "history";
-import { ToastProvider } from "@humansignal/ui";
+import { MzsAntProvider } from "../../ui/theme";
 
 // AsyncPage 在模块加载时读裸 `location`，本仓测试环境未定义。
 globalThis.location ??= window.location;
+globalThis.ShadowRoot ??= window.ShadowRoot;
+globalThis.HTMLBodyElement ??= window.HTMLBodyElement;
+globalThis.HTMLHtmlElement ??= window.HTMLHtmlElement;
 
 const AuthProviderModule = await import("@humansignal/core/providers/AuthProvider");
 const I18nModule = await import("../../i18n");
 /** 共享进程里跑多个测试文件：用完恢复初始 locale，避免污染原生英文断言。 */
 const initialLocale = I18nModule.getLocale();
 const ApiProviderModule = await import("../../../providers/ApiProvider");
-const UIModule = await import("@humansignal/ui");
 const { LEAVE_BLOCKER_KEY, leaveBlockerCallback } = await import("../../../components/LeaveBlocker/LeaveBlocker");
 
 const productionProjectRoutes = async () => {
@@ -70,10 +71,7 @@ const renderPage = async (
     ...render(
       <QueryClientProvider client={queryClient}>
         <Router history={history}>
-          {/* Ant's focus-visible rules hit a selector bug in jsdom when Radix opens a dialog. */}
-          <StyleProvider mock="server">
-            <ToastProvider>{node}</ToastProvider>
-          </StyleProvider>
+          <MzsAntProvider>{node}</MzsAntProvider>
         </Router>
       </QueryClientProvider>,
     ),
@@ -90,19 +88,21 @@ describe("mzs project pages", () => {
 
   afterEach(() => {
     window.localStorage.removeItem("mzs.api.mode");
-    window.sessionStorage.removeItem("mzs.create-project.draft");
+    window.sessionStorage.clear();
     I18nModule.setLocale(initialLocale);
   });
 
-  it("lists projects and opens the standalone settings page with five tabs", async () => {
-    await renderPage(await productionProjectRoutes(), "/projects");
+  it("opens the five-tab dialog without leaving the project list", async () => {
+    const { history } = await renderPage(await productionProjectRoutes(), "/projects");
 
     expect(await screen.findByTestId("mzs-projects-table")).toBeTruthy();
-    expect(screen.getByText("导入功能自动化测试")).toBeTruthy();
+    expect(await screen.findByText("导入功能自动化测试")).toBeTruthy();
     expect(screen.getByTestId("mzs-projects-create")).toBeTruthy();
 
     await userEvent.click(screen.getByTestId("mzs-project-settings-44"));
 
+    expect(history.location.pathname).toBe("/projects");
+    expect(new URLSearchParams(history.location.search).get("settingsProjectId")).toBe("44");
     expect(await screen.findByTestId("mzs-project-settings")).toBeTruthy();
     for (const tab of ["general", "config", "interface", "prelabel", "danger"]) {
       expect(screen.getByTestId(`mzs-settings-tab-${tab}`)).toBeTruthy();
@@ -111,18 +111,48 @@ describe("mzs project pages", () => {
     expect(screen.getByText("标注配置")).toBeTruthy();
     expect(screen.getByText("危险操作")).toBeTruthy();
     expect(screen.getByTestId("mzs-settings-general")).toBeTruthy();
-    await userEvent.click(screen.getByTestId("mzs-settings-tab-prelabel"));
-    expect(await screen.findByTestId("mzs-prelabel-policy-section")).toBeTruthy();
   });
 
   it("returns to the filtered project list using the previous history entry", async () => {
     const { history } = await renderPage(await productionProjectRoutes(), "/projects?q=导入");
     await userEvent.click(await screen.findByTestId("mzs-project-settings-44"));
-    await userEvent.click(await screen.findByTestId("mzs-settings-back"));
+    await userEvent.click(await screen.findByTestId("mzs-settings-close"));
 
     expect(history.action).toBe("POP");
     expect(new URLSearchParams(history.location.search).get("q")).toBe("导入");
     expect(await screen.findByTestId("mzs-projects-search")).toHaveValue("导入");
+  });
+
+  it("restores a deep-linked tab and replaces only the settings search parameters on close", async () => {
+    const { history } = await renderPage(
+      await productionProjectRoutes(),
+      "/projects?q=导入&page=2&page_size=1&settingsProjectId=44&settingsTab=config#list",
+    );
+    expect(await screen.findByTestId("mzs-settings-config-editor")).toBeTruthy();
+    await userEvent.click(screen.getByTestId("mzs-settings-tab-interface"));
+    expect(new URLSearchParams(history.location.search).get("settingsTab")).toBe("interface");
+    await userEvent.click(screen.getByTestId("mzs-settings-close"));
+    expect(history.action).toBe("REPLACE");
+    expect(history.location.hash).toBe("#list");
+    expect(Object.fromEntries(new URLSearchParams(history.location.search))).toEqual({
+      q: "导入",
+      page: "2",
+      page_size: "1",
+    });
+  });
+
+  it("resolves a settings draft before allowing Back from the list dialog", async () => {
+    const { history } = await renderPage(await productionProjectRoutes(), "/projects?q=导入");
+    await userEvent.click(await screen.findByTestId("mzs-project-settings-44", {}, { timeout: 2500 }));
+    const title = await screen.findByTestId("mzs-settings-title");
+    await userEvent.type(title, " draft");
+    history.goBack();
+    await userEvent.click(await screen.findByTestId("mzs-unsaved-keep"));
+    expect(title).toHaveValue("导入功能自动化测试 draft");
+    expect(new URLSearchParams(history.location.search).get("settingsProjectId")).toBe("44");
+    history.goBack();
+    await userEvent.click(await screen.findByTestId("mzs-unsaved-discard"));
+    await waitFor(() => expect(new URLSearchParams(history.location.search).has("settingsProjectId")).toBe(false));
   });
 
   it("returns to the previous data page and keeps its query", async () => {
@@ -213,9 +243,7 @@ describe("mzs project pages", () => {
   it("deletes a project only after the typed name matches (AC-03-09)", async () => {
     const { ProjectsListPage } = await import("./ProjectsListPage");
     await renderPage(<ProjectsListPage />, "/projects");
-    await screen.findByTestId("mzs-projects-table");
-
-    await userEvent.click(screen.getByTestId("mzs-project-delete-44"));
+    await userEvent.click(await screen.findByTestId("mzs-project-delete-44"));
     const confirm = await screen.findByTestId("mzs-project-delete-confirm");
     expect(confirm.hasAttribute("disabled")).toBe(true);
 
@@ -246,15 +274,6 @@ describe("mzs project pages", () => {
         return outcome;
       }),
     } as never);
-    // Radix Toast 在 happy-dom 里不渲染文本，直接记录 show 调用。
-    const shown: Array<{ message: string; type?: string }> = [];
-    const toastSpy = spyOn(UIModule, "useToast").mockReturnValue({
-      show: mock((toast: { message: string; type?: string }) => {
-        shown.push(toast);
-        return "toast";
-      }),
-      dismiss: mock(() => undefined),
-    } as never);
     const { ProjectsListPage } = await import("./ProjectsListPage");
     const { MOCK_ALL_PROJECTS } = await import("../../api/mock/seed");
     const { mzsKeys } = await import("../../api/hooks");
@@ -284,8 +303,7 @@ describe("mzs project pages", () => {
 
     // 后端拒绝（如弹窗打开后项目被改名）：不提示成功，弹窗保留并显示可翻译的错误。
     await userEvent.click(confirm);
-    await waitFor(() => expect(shown).toHaveLength(1));
-    expect(shown[0]).toEqual({ message: "项目名称不一致，请刷新后重新输入", type: "error" });
+    expect(await screen.findByText("项目名称不一致，请刷新后重新输入")).toBeTruthy();
     expect(screen.getByTestId("mzs-project-delete-dialog")).toBeTruthy();
     expect(calls).toEqual([
       ["deleteProject", { params: { pk: 44 }, body: { project_name: "导入功能自动化测试" }, suppressError: true }],
@@ -293,13 +311,22 @@ describe("mzs project pages", () => {
 
     outcome = { $meta: { ok: true } };
     await userEvent.click(confirm);
-    await waitFor(() => expect(screen.queryByTestId("mzs-project-delete-dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("mzs-project-delete-dialog")).not.toBeVisible(), { timeout: 2500 });
     expect(calls).toHaveLength(2);
-    expect(shown[1]).toEqual({ message: "已删除项目 导入功能自动化测试", type: "info" });
-    toastSpy.mockRestore();
+    expect(await screen.findByText("已删除项目 导入功能自动化测试")).toBeTruthy();
   });
 
-  it("saves a settings policy with its own version and leaves binding to the registry", async () => {
+  it("blocks enabling without a compatible binding and explains why", async () => {
+    const { ProjectSettingsModal } = await import("./ProjectSettingsModal");
+    await renderPage(<ProjectSettingsModal projectId={44} onClose={() => undefined} />, "/projects");
+    fireEvent.click(await screen.findByTestId("mzs-settings-tab-prelabel"));
+    expect(await screen.findByText("请先在模型仓库为此项目绑定兼容模型，再启用智能预标注。")).toBeTruthy();
+    const enable = screen.getByRole("switch", { name: "开启智能预标注" });
+    expect(enable).toBeDisabled();
+    expect(enable).toHaveAttribute("aria-checked", "false");
+  });
+
+  it("keeps the policy draft on conflict and retries using the reloaded version", async () => {
     const { ProjectSettingsModal } = await import("./ProjectSettingsModal");
     const { mzsKeys } = await import("../../api/hooks");
     const original = fetch;
@@ -311,18 +338,30 @@ describe("mzs project pages", () => {
       auto_accept: false,
       version: 7,
     };
+    let version = 7;
     const writes: Array<{ path: string; version: string | null; body: unknown }> = [];
     globalThis.fetch = (async (input, init) => {
       const path = String(input);
       if (init?.method === "PUT") {
         writes.push({ path, version: new Headers(init.headers).get("If-Match"), body: JSON.parse(String(init.body)) });
-        return Response.json({ ...policy, enabled: false, version: 8 });
+        if (version === 7) {
+          version = 8;
+          return Response.json({ error: { code: "VERSION_CONFLICT", message: "stale" } }, { status: 409 });
+        }
+        return Response.json({ ...policy, enabled: false, version: 9 });
       }
-      if (path.endsWith("/prelabel-policy")) return Response.json(policy);
+      if (path.endsWith("/prelabel-policy")) return Response.json({ ...policy, version });
+      if (path.endsWith("/compatibility"))
+        return Response.json({
+          compatible: true,
+          endpoint_revision: 17,
+          config_revision: "current",
+          capabilities: { modes: ["batch"] },
+        });
       if (path.includes("/models")) return Response.json({ results: [{ id: 11, name: "Bound model" }] });
       return Response.json({
         project: { id: 44, title: "Project", version: 92 },
-        model_binding: { model_id: 11 },
+        model_binding: { model_id: 11, endpoint_revision: 17, config_digest: "current" },
         prelabel_policy: policy,
       });
     }) as typeof fetch;
@@ -355,6 +394,16 @@ describe("mzs project pages", () => {
           },
         ]),
       );
+      const reload = await screen.findByRole("button", { name: "放弃当前修改并加载最新策略" });
+      expect(enable).toBeDisabled();
+      expect(enable).toHaveAttribute("aria-checked", "false");
+      fireEvent.click(reload);
+      await waitFor(() => expect(enable).toBeEnabled());
+      expect(enable).toHaveAttribute("aria-checked", "true");
+      fireEvent.click(enable);
+      fireEvent.click(screen.getByTestId("mzs-settings-prelabel-save"));
+      await waitFor(() => expect(writes.map((write) => write.version)).toEqual(['"7"', '"8"']));
+      expect(writes[1].body).toEqual(writes[0].body);
     } finally {
       globalThis.fetch = original;
     }
@@ -389,11 +438,14 @@ describe("mzs project pages", () => {
           permissions: ["projects.create", "prelabel.manage", "models.view", "models.bind"],
         });
       });
-      expect(screen.getByRole("switch", { name: "开启智能预标注" })).toBeEnabled();
+      await waitFor(() => expect(screen.getByRole("switch", { name: "开启智能预标注" })).toBeEnabled());
       fireEvent.click(screen.getByTestId("mzs-create-next"));
+      await screen.findByTestId("mzs-create-config");
       const config = '<View><Text name="text" value="$text" /></View>';
       fireEvent.change(screen.getByTestId("mzs-create-config"), { target: { value: config } });
-      fireEvent.click(screen.getByTestId("mzs-create-submit"));
+      const submit = screen.getByTestId("mzs-create-submit");
+      fireEvent.click(submit);
+      fireEvent.click(submit);
       await waitFor(() => expect(history.location.pathname).toBe("/projects/55/data"));
       expect(requests).toEqual([
         [expect.stringMatching(/\/models\/11\/compatibility$/), { label_config: config }],
@@ -427,7 +479,7 @@ describe("mzs project pages", () => {
 
     // 第 1 步：未填名称不能进入下一步，错误可见且输入不丢。
     await userEvent.click(screen.getByTestId("mzs-create-next"));
-    expect(screen.getByText("请填写项目名称")).toBeTruthy();
+    expect(await screen.findByText("请填写项目名称")).toBeTruthy();
 
     await userEvent.type(screen.getByTestId("mzs-create-title"), "两步新建冒烟");
     await userEvent.click(screen.getByTestId("mzs-create-next"));
@@ -440,7 +492,6 @@ describe("mzs project pages", () => {
 
     // M1：预标注开关锁定为关闭。
     await userEvent.click(screen.getByTestId("mzs-create-prev"));
-    expect(screen.getByTestId("mzs-prelabel-policy-section")).toBeTruthy();
     const toggle = screen.getByLabelText("开启智能预标注");
     expect(toggle.hasAttribute("disabled")).toBe(true);
 

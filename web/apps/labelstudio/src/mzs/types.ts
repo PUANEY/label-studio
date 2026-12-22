@@ -131,6 +131,8 @@ export interface ModelBinding {
   config_digest: string;
   endpoint_revision: number;
   model_version: string;
+  label_map?: Record<string, string>;
+  requires_revalidation?: boolean;
 }
 
 export interface ProjectDetail {

@@ -2,53 +2,41 @@
  * 项目设置弹窗（对照截图 05、06）：常规 / 标注配置 / 标注界面 / 智能标注 / 危险操作。
  *
  * - 常规、标注配置、标注界面：契约里仍走原生项目 PATCH；mock 模式走定开 mock 的同名扩展端点。
- * - 智能标注：GET/PUT /projects/{id}/prelabel-policy；模型绑定由模型仓库管理。
+ * - 智能标注：GET/PUT /projects/{id}/prelabel-policy；启用时校验现有模型绑定。
  * - 危险操作：预览 → 输入项目名确认 → 维护 Job，Job 进度轮询到终态。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
+import { MzsApiError } from "../../api/client";
 import {
-  Button,
-  Card,
-  ColorSwatchGroup,
-  Input,
-  ModalWindow,
-  Radio,
-  RadioGroup,
-  Spinner,
-  TextArea,
-  Toggle,
-  Typography,
-  useToast,
-  ToastType,
-} from "@humansignal/ui";
-import { useAPI } from "../../../providers/ApiProvider";
-import {
-  invalidateProject,
   mzsKeys,
+  useCheckCompatibility,
   useJob,
   useModels,
-  useMzsMode,
   usePermissions,
   usePrelabelPolicy,
-  useProject,
   usePurgePreview,
   useSubmitPurge,
-  useUpdatePrelabelPolicy,
-  useUpdateProject,
+  type useUpdatePrelabelPolicy,
 } from "../../api/hooks";
-import { ErrorState, LoadingState, useErrorMessage } from "../../components/StateViews";
+import { ErrorState, LoadingState, NoPermissionState, useErrorMessage } from "../../components/StateViews";
+import { ShellOverlay, StatusTag, useMzsAntApp } from "../../ui";
+import { Alert, Button, Card, ColorPicker, Form, Input, Radio, Spin, Switch, Tabs } from "../../ui/antd";
 import { PrelabelPolicySection, type PrelabelPolicyDraft } from "../../features/prelabel";
-import { Alert, Button as AntButton } from "antd5";
-import { MzsApiError } from "../../api/client";
+import styles from "./settings.module.css";
 import { useI18n, type I18nKey } from "../../i18n";
-import type { Job, ProjectDetail, ProjectNativeFields, PurgeKind, PurgePreview } from "../../types";
+import type { Compatibility, Job, ModelBinding, ProjectDetail, PurgeKind, PurgePreview } from "../../types";
 import { parseLabels, validateLabelConfig } from "./templates";
 
-type TabKey = "general" | "config" | "interface" | "prelabel" | "danger";
+import {
+  SETTINGS_TABS,
+  useProjectSettingsController,
+  type ProjectSettingsController,
+  type SettingsTab,
+} from "./useProjectSettingsController";
 
-const TABS: TabKey[] = ["general", "config", "interface", "prelabel", "danger"];
 const PURGE_KINDS: PurgeKind[] = ["tasks", "annotations", "predictions"];
 
 const jobStateKey = (state: Job["state"]) =>
@@ -112,11 +100,8 @@ const GeneralTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) =>
   });
 
   return (
-    <div className="mzs-general-settings" data-testid="mzs-settings-general">
-      <Typography variant="title" size="small">
-        {t("settings.general.title")}
-      </Typography>
-      <div className="mzs-settings-fields">
+    <div className={styles.fields} data-testid="mzs-settings-general">
+      <div className={styles.columns}>
         <div className="flex flex-col gap-wide">
           <label className="flex flex-col gap-tightest text-sm">
             <span>
@@ -124,7 +109,7 @@ const GeneralTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) =>
             </span>
             <Input
               value={title}
-              invalid={!!titleError}
+              status={titleError ? "error" : undefined}
               onChange={(event) => change({ title: event.target.value })}
               data-testid="mzs-settings-title"
             />
@@ -137,7 +122,7 @@ const GeneralTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) =>
 
           <label className="flex flex-col gap-tightest text-sm">
             <span>{t("create.field.description")}</span>
-            <TextArea
+            <Input.TextArea
               value={description}
               rows={4}
               placeholder={t("create.field.descriptionPlaceholder")}
@@ -148,28 +133,40 @@ const GeneralTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) =>
         </div>
         <div className="flex flex-col gap-wide">
           <div className="flex flex-col gap-tight">
-            <span className="text-sm">{t("settings.general.color")}</span>
-            <ColorSwatchGroup value={color || null} onValueChange={(value) => change({ color: value })} />
+            <span id="mzs-settings-color-label" className="text-sm">
+              {t("settings.general.color")}
+            </span>
+            <ColorPicker
+              value={color || "transparent"}
+              allowClear
+              className="self-start"
+              format="hex"
+              onChange={(value) => change({ color: value.toHexString() })}
+              onClear={() => change({ color: "" })}
+              aria-labelledby="mzs-settings-color-label"
+            />
           </div>
 
           <div className="flex flex-col gap-tightest">
-            <span className="text-sm">{t("settings.general.sampling")}</span>
-            <RadioGroup
+            <span id="mzs-settings-sampling-label" className="text-sm">
+              {t("settings.general.sampling")}
+            </span>
+            <Radio.Group
               name="mzs-settings-sampling"
+              aria-labelledby="mzs-settings-sampling-label"
               value={sampling}
-              onValueChange={(value) => change({ sampling: value })}
+              onChange={(event) => change({ sampling: event.target.value })}
+              className="flex flex-col gap-tight"
             >
-              <Radio
-                value="Sequential sampling"
-                label={t("settings.general.sampling.sequential")}
-                description={t("settings.general.sampling.sequential.hint")}
-              />
-              <Radio
-                value="Uniform sampling"
-                label={t("settings.general.sampling.uniform")}
-                description={t("settings.general.sampling.uniform.hint")}
-              />
-            </RadioGroup>
+              <Radio value="Sequential sampling">
+                {t("settings.general.sampling.sequential")}
+                <small className={styles.radioHelp}>{t("settings.general.sampling.sequential.hint")}</small>
+              </Radio>
+              <Radio value="Uniform sampling">
+                {t("settings.general.sampling.uniform")}
+                <small className={styles.radioHelp}>{t("settings.general.sampling.uniform.hint")}</small>
+              </Radio>
+            </Radio.Group>
           </div>
         </div>
       </div>
@@ -215,12 +212,12 @@ const ConfigTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) => 
 
   return (
     <div className="flex flex-col gap-wide" data-testid="mzs-settings-config">
-      <Typography variant="title" size="small">
-        {t("settings.tab.config")}
-      </Typography>
       <div className="flex flex-col gap-base">
-        <p className="text-sm text-neutral-content-subtler">{t("settings.config.hint")}</p>
-        <TextArea
+        <p className="text-sm text-neutral-content-subtler" id="mzs-settings-config-hint">
+          {t("settings.config.hint")}
+        </p>
+        <Input.TextArea
+          aria-labelledby="mzs-settings-config-hint"
           value={config}
           rows={10}
           className="font-mono text-sm"
@@ -231,13 +228,7 @@ const ConfigTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) => 
           data-testid="mzs-settings-config-editor"
         />
         <div className="flex flex-wrap items-center gap-tight">
-          <Button
-            look="outlined"
-            variant="neutral"
-            size="small"
-            onClick={validate}
-            data-testid="mzs-settings-config-validate"
-          >
+          <Button size="small" onClick={validate} data-testid="mzs-settings-config-validate">
             {t("settings.config.validate")}
           </Button>
           {message && (
@@ -251,9 +242,7 @@ const ConfigTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) => 
         </div>
         <div className="flex flex-wrap gap-tightest">
           {labels.map((label) => (
-            <span key={label} className="rounded-small bg-neutral-surface-inset px-tight py-tightest text-xs">
-              {label}
-            </span>
+            <StatusTag key={label}>{label}</StatusTag>
           ))}
         </div>
       </div>
@@ -291,21 +280,21 @@ const InterfaceTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) 
 
   return (
     <div className="flex flex-col gap-wide" data-testid="mzs-settings-interface">
-      <Typography variant="title" size="small">
-        {t("settings.interface.title")}
-      </Typography>
       <div className="flex flex-col gap-wide">
-        <Toggle
-          checked={showInstruction}
-          onChange={(event) => {
-            setShowInstruction(event.target.checked);
-            onDirty(true);
-          }}
-          label={t("settings.interface.showInstruction")}
-        />
+        <label className={styles.switchRow}>
+          {t("settings.interface.showInstruction")}
+          <Switch
+            checked={showInstruction}
+            aria-label={t("settings.interface.showInstruction")}
+            onChange={(checked) => {
+              setShowInstruction(checked);
+              onDirty(true);
+            }}
+          />
+        </label>
         <label className="flex flex-col gap-tightest text-sm">
           <span>{t("settings.interface.expertInstruction")}</span>
-          <TextArea
+          <Input.TextArea
             value={expertInstruction}
             rows={4}
             placeholder={t("settings.interface.expertInstructionPlaceholder")}
@@ -315,14 +304,17 @@ const InterfaceTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) 
             }}
           />
         </label>
-        <Toggle
-          checked={collabPredictions}
-          onChange={(event) => {
-            setCollabPredictions(event.target.checked);
-            onDirty(true);
-          }}
-          label={t("settings.interface.collabPredictions")}
-        />
+        <label className={styles.switchRow}>
+          {t("settings.interface.collabPredictions")}
+          <Switch
+            checked={collabPredictions}
+            aria-label={t("settings.interface.collabPredictions")}
+            onChange={(checked) => {
+              setCollabPredictions(checked);
+              onDirty(true);
+            }}
+          />
+        </label>
       </div>
     </div>
   );
@@ -338,73 +330,103 @@ const PrelabelTab = ({
 }: {
   updatePolicy: ReturnType<typeof useUpdatePrelabelPolicy>;
   detail: ProjectDetail;
-  onDirty: (dirty: boolean) => void;
-  registerSave: (save: (() => Promise<boolean>) | null) => void;
+  onDirty: TabProps["onDirty"];
+  registerSave: TabProps["registerSave"];
 }) => {
   const { t } = useI18n();
-  const toast = useToast();
-  const errorMessage = useErrorMessage();
-  const queryClient = useQueryClient();
   const { has } = usePermissions();
+  const queryClient = useQueryClient();
   const canViewModels = has("models.view");
-  const canEdit = has("projects.change") && has("prelabel.manage");
-  const canAutoAccept = has("prelabel.auto_accept");
+  const canConfigure = has("projects.change") && has("prelabel.manage");
+  const canAutoAccept = canConfigure && has("prelabel.auto_accept");
   const projectId = detail.project.id;
   const policyQuery = usePrelabelPolicy(projectId);
   const modelsQuery = useModels({ page_size: 100 }, { enabled: canViewModels });
+  const { mutateAsync: checkCompatibility } = useCheckCompatibility();
+  const binding = canViewModels ? detail.model_binding : null;
+  const labelConfig = detail.project.label_config;
   const [edit, setEdit] = useState<{ version: number; value: PrelabelPolicyDraft }>();
   const [versionConflict, setVersionConflict] = useState(false);
+  const [check, setCheck] = useState<{
+    binding: ModelBinding;
+    labelConfig: string | undefined;
+    result: Compatibility | null;
+  }>();
+  const [checkAttempt, retryCheck] = useState(0);
   const policy = policyQuery.data ?? detail.prelabel_policy;
-  const modelId = canViewModels ? (detail.model_binding?.model_id ?? null) : null;
-  const value = { ...(edit?.value ?? policy), model_id: modelId };
-  const disabled = !canEdit || !policyQuery.data || updatePolicy.isLoading || versionConflict;
-
-  const save = async (): Promise<boolean> => {
-    if (disabled || !edit) return false;
-    const { enabled, trigger, display_threshold, auto_accept, accept_threshold } = edit.value;
-    if (display_threshold < 0 || display_threshold > accept_threshold || accept_threshold > 1) return false;
-    if (auto_accept && !canAutoAccept) {
-      toast?.show({ message: t("error.PERMISSION_DENIED"), type: ToastType.error });
-      return false;
-    }
-    try {
-      const saved = await updatePolicy.mutateAsync({
-        id: projectId,
-        version: edit.version,
-        policy: { enabled, trigger, display_threshold, auto_accept, accept_threshold },
-      });
-      queryClient.setQueryData(mzsKeys.policy(projectId), saved);
-      setEdit(undefined);
-      toast?.show({ message: t("settings.saved"), type: ToastType.info });
-      onDirty(false);
-      return true;
-    } catch (error) {
-      if (error instanceof MzsApiError && error.code === "VERSION_CONFLICT") setVersionConflict(true);
-      toast?.show({ message: errorMessage(error), type: ToastType.error });
-      return false;
-    }
-  };
+  const value = { ...(edit?.value ?? policy), model_id: binding?.model_id ?? null };
+  const disabled = !canConfigure || !policyQuery.data || updatePolicy.isLoading || versionConflict;
+  const currentCheck = check?.binding === binding && check?.labelConfig === labelConfig ? check : undefined;
 
   useEffect(() => {
-    registerSave(save);
+    if (!canConfigure || !binding || binding.requires_revalidation) return;
+    let current = true;
+    void checkCompatibility({ id: binding.model_id, projectId, labelMap: binding.label_map }).then(
+      (result) => {
+        if (current) setCheck({ binding, labelConfig, result });
+      },
+      () => {
+        if (current) setCheck({ binding, labelConfig, result: null });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [binding, canConfigure, checkCompatibility, labelConfig, projectId, checkAttempt]);
+
+  const enableBlockedReason = (() => {
+    if (!canConfigure) return;
+    if (!canViewModels) return t("settings.prelabel.modelAccessRequired");
+    if (!binding) return t("settings.prelabel.bindingRequired");
+    if (binding.requires_revalidation) return t("error.MODEL_REVISION_CHANGED");
+    if (!currentCheck) return t("settings.prelabel.checkingBinding");
+    const result = currentCheck.result;
+    if (!result) return t("settings.prelabel.checkBindingFailed");
+    if (result.endpoint_revision !== binding.endpoint_revision) return t("error.MODEL_REVISION_CHANGED");
+    if (
+      !result.compatible ||
+      result.config_revision !== binding.config_digest ||
+      !result.capabilities.modes.includes(value.trigger === "on_open" ? "interactive" : "batch")
+    ) {
+      return t("models.bindIncompatible", { reason: result.issues?.[0]?.message ?? t("error.INCOMPATIBLE_CONFIG") });
+    }
+  })();
+
+  useEffect(() => {
+    registerSave(async () => {
+      if (disabled || !edit) return false;
+      const { enabled, trigger, display_threshold, auto_accept, accept_threshold } = edit.value;
+      if (display_threshold < 0 || display_threshold > accept_threshold || accept_threshold > 1) return false;
+      if (enabled && enableBlockedReason) throw new Error(enableBlockedReason);
+      if (auto_accept && !canAutoAccept)
+        throw new MzsApiError({ status: 403, code: "PERMISSION_DENIED", message: t("error.PERMISSION_DENIED") });
+      try {
+        const saved = await updatePolicy.mutateAsync({
+          id: projectId,
+          version: edit.version,
+          policy: { enabled, trigger, display_threshold, auto_accept, accept_threshold },
+        });
+        queryClient.setQueryData(mzsKeys.policy(projectId), saved);
+        setEdit(undefined);
+        return true;
+      } catch (error) {
+        if (error instanceof MzsApiError && error.code === "VERSION_CONFLICT") setVersionConflict(true);
+        throw error;
+      }
+    });
     return () => registerSave(null);
   });
 
   return (
-    <div className="mzs-policy" data-testid="mzs-settings-prelabel">
-      <div className="flex flex-col gap-tightest">
-        <Typography variant="title" size="small">
-          {t("settings.prelabel.title")}
-        </Typography>
-        <span className="text-sm text-neutral-content-subtler">{t("settings.prelabel.hint")}</span>
-      </div>
-      {policyQuery.isError && <ErrorState error={policyQuery.error} onRetry={() => policyQuery.refetch()} />}
+    <div className={styles.fields} data-testid="mzs-settings-prelabel">
+      {policyQuery.isError && <ErrorState error={policyQuery.error} onRetry={policyQuery.refetch} />}
       {versionConflict && (
         <Alert
           type="warning"
+          showIcon
           message={t("error.VERSION_CONFLICT")}
           action={
-            <AntButton
+            <Button
               loading={policyQuery.isFetching}
               onClick={async () => {
                 const latest = await policyQuery.refetch();
@@ -415,14 +437,14 @@ const PrelabelTab = ({
               }}
             >
               {t("settings.prelabel.reloadPolicy")}
-            </AntButton>
+            </Button>
           }
         />
       )}
       <PrelabelPolicySection
         value={value}
         onChange={(next) => {
-          if (disabled) return;
+          if (disabled || (next.enabled && !value.enabled && enableBlockedReason)) return;
           setEdit({ version: edit?.version ?? policy.version, value: next });
           onDirty(true);
         }}
@@ -431,11 +453,22 @@ const PrelabelTab = ({
         disabled={disabled}
         canBindModel={false}
         canAutoAccept={canAutoAccept}
+        enableBlockedReason={enableBlockedReason}
       />
+      {currentCheck?.result === null && (
+        <Button
+          onClick={() => {
+            setCheck(undefined);
+            retryCheck((attempt) => attempt + 1);
+          }}
+        >
+          {t("common.retry")}
+        </Button>
+      )}
       {canViewModels && (
-        <a href="/models" className="text-sm text-primary-content hover:underline" data-external>
+        <Link to="/models" data-external>
           {t("settings.prelabel.gotoRegistry")}
-        </a>
+        </Link>
       )}
     </div>
   );
@@ -451,7 +484,7 @@ const DangerTab = ({
   registerSave: (save: (() => Promise<boolean>) | null) => void;
 }) => {
   const { t } = useI18n();
-  const toast = useToast();
+  const { message } = useMzsAntApp();
   const errorMessage = useErrorMessage();
   const { has } = usePermissions();
   const canPurge = has("projects.purge");
@@ -490,16 +523,16 @@ const DangerTab = ({
     } catch (error) {
       if (seq !== requestSeq.current) return;
       setPending(null);
-      toast?.show({ message: errorMessage(error), type: ToastType.error });
+      message.error(errorMessage(error));
     }
   };
 
   const confirm = async () => {
     const current = pending;
-    if (!current?.ticket) return;
+    if (!current?.ticket || !canPurge || submitPurge.isLoading || nameInput.trim() !== project.title) return;
     if (current.version !== project.version) {
       // 项目在预览之后被改过：凭证失效，要求重新预览。
-      toast?.show({ message: t("danger.stalePreview"), type: ToastType.error });
+      message.error(t("danger.stalePreview"));
       closeDialog();
       return;
     }
@@ -512,9 +545,9 @@ const DangerTab = ({
       });
       setJobId(job.id);
       closeDialog();
-      toast?.show({ message: t("danger.job", { number: job.number }), type: ToastType.info });
+      message.success(t("danger.job", { number: job.number }));
     } catch (error) {
-      toast?.show({ message: errorMessage(error), type: ToastType.error });
+      message.error(errorMessage(error));
     }
   };
 
@@ -522,25 +555,24 @@ const DangerTab = ({
 
   useEffect(() => {
     registerSave(null);
+    return () => {
+      requestSeq.current += 1;
+    };
   }, [registerSave]);
 
   return (
     <div className="flex flex-col gap-wide" data-testid="mzs-settings-danger">
-      <Typography variant="title" size="small">
-        {t("danger.title")}
-      </Typography>
-      <p className="text-sm text-neutral-content-subtler">{t("danger.hint")}</p>
+      <Alert type="warning" showIcon message={t("danger.hint")} />
 
       {PURGE_KINDS.map((item) => (
-        <Card key={item} size="compact" variant="negative" className="p-base">
+        <Card key={item} size="small">
           <div className="flex flex-wrap items-center justify-between gap-wide">
             <div className="flex flex-col gap-tightest">
               <span className="font-medium">{t(`danger.${item}` as I18nKey)}</span>
               <span className="text-sm text-neutral-content-subtler">{t(`danger.${item}.hint` as I18nKey)}</span>
             </div>
             <Button
-              look="outlined"
-              variant="negative"
+              danger
               disabled={!canPurge}
               onClick={() => openPreview(item)}
               data-testid={`mzs-danger-preview-${item}`}
@@ -552,7 +584,7 @@ const DangerTab = ({
       ))}
 
       {job && (
-        <Card size="compact" data-testid="mzs-danger-job">
+        <Card size="small" data-testid="mzs-danger-job">
           <div className="flex items-center justify-between gap-wide">
             <div className="flex flex-col gap-tightest">
               <span className="font-medium">{job.title}</span>
@@ -561,367 +593,214 @@ const DangerTab = ({
                 {t("danger.jobProgress", { processed: job.progress.processed, total: job.progress.total })}
               </span>
             </div>
-            {["queued", "running"].includes(job.state) && <Spinner size="small" />}
+            {["queued", "running"].includes(job.state) && <Spin size="small" />}
           </div>
           {job.state === "succeeded" && <p className="mt-tight text-sm text-positive-content">{t("danger.done")}</p>}
         </Card>
       )}
 
-      <ModalWindow
+      <ShellOverlay
         open={pending !== null}
-        onOpenChange={(open) => {
-          if (!open) closeDialog();
-        }}
+        width={460}
+        onCancel={submitPurge.isLoading ? undefined : closeDialog}
+        closable={!submitPurge.isLoading}
+        keyboard={!submitPurge.isLoading}
+        maskClosable={false}
         title={t("danger.previewTitle")}
-        size="small"
-        dataTestId="mzs-danger-dialog"
         footer={
-          <div className="flex justify-end gap-tight">
-            <Button look="outlined" variant="neutral" onClick={closeDialog}>
+          <>
+            <Button disabled={submitPurge.isLoading} onClick={closeDialog}>
               {t("common.cancel")}
             </Button>
             <Button
-              variant="negative"
+              type="primary"
+              danger
               disabled={!pending?.ticket || nameInput.trim() !== project.title}
               onClick={confirm}
-              waiting={submitPurge.isPending}
+              loading={submitPurge.isLoading}
               data-testid="mzs-danger-submit"
             >
               {t("danger.submit")}
             </Button>
-          </div>
+          </>
         }
       >
-        {pending?.ticket ? (
-          <div className="flex flex-col gap-wide">
-            <p className="text-sm">
-              {t("danger.previewCount", { n: pending.ticket.counts[pending.kind] ?? 0 })} ·{" "}
-              {t(`danger.${pending.kind}` as I18nKey)}
-            </p>
-            <label className="flex flex-col gap-tightest text-sm">
-              <span>
-                {t("danger.confirmLabel")}：<strong>{project.title}</strong>
-              </span>
-              <Input
-                value={nameInput}
-                onChange={(event) => setNameInput(event.target.value)}
-                data-testid="mzs-danger-name"
-              />
-              {nameInput.trim() !== "" && nameInput.trim() !== project.title && (
-                <span className="text-xs text-negative-content">{t("danger.confirmMismatch")}</span>
-              )}
-            </label>
-          </div>
-        ) : (
-          <LoadingState rows={2} />
-        )}
-      </ModalWindow>
+        <div data-testid="mzs-danger-dialog">
+          {pending?.ticket ? (
+            <div className="flex flex-col gap-wide">
+              <p className="text-sm">
+                {t("danger.previewCount", { n: pending.ticket.counts[pending.kind] ?? 0 })} ·{" "}
+                {t(`danger.${pending.kind}` as I18nKey)}
+              </p>
+              <label className="flex flex-col gap-tightest text-sm">
+                <span>
+                  {t("danger.confirmLabel")}：<strong>{project.title}</strong>
+                </span>
+                <Input
+                  value={nameInput}
+                  onChange={(event) => setNameInput(event.target.value)}
+                  data-testid="mzs-danger-name"
+                />
+                {nameInput.trim() !== "" && nameInput.trim() !== project.title && (
+                  <span className="text-xs text-negative-content">{t("danger.confirmMismatch")}</span>
+                )}
+              </label>
+            </div>
+          ) : (
+            <LoadingState rows={2} />
+          )}
+        </div>
+      </ShellOverlay>
     </div>
   );
 };
 
-/* ------------------------------------------------------------------ 页面主体 */
-
-type SettingsAction =
-  | { kind: "tab"; tab: TabKey }
-  | { kind: "close" }
-  | { kind: "navigate"; continueCallback?: () => void; cancelCallback?: () => void };
-
-interface ProjectSettingsControllerOptions {
-  projectId: number;
-  onClose?: () => void;
-  onProjectSaved?: () => void;
-}
-
-const useProjectSettingsController = ({ projectId, onClose, onProjectSaved }: ProjectSettingsControllerOptions) => {
+export const ProjectSettingsContent = ({ controller }: { controller: ProjectSettingsController }) => {
   const { t } = useI18n();
-  const toast = useToast();
-  const errorMessage = useErrorMessage();
-  const api = useAPI();
-  const queryClient = useQueryClient();
-  const { isMock } = useMzsMode();
-  const detailQuery = useProject(projectId);
-  const updateProject = useUpdateProject();
-
-  const updatePolicy = useUpdatePrelabelPolicy();
-  const [tab, setTab] = useState<TabKey>("general");
-  const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [pendingAction, setPendingAction] = useState<SettingsAction | null>(null);
-  const [resolving, setResolving] = useState(false);
-  const resolvingRef = useRef(false);
-  const saveRef = useRef<(() => Promise<boolean>) | null>(null);
-
-  const requestNavigation = useCallback((callbacks: Omit<Extract<SettingsAction, { kind: "navigate" }>, "kind">) => {
-    setPendingAction({ kind: "navigate", ...callbacks });
-  }, []);
-
-  const registerSave = useCallback((save: (() => Promise<boolean>) | null) => {
-    saveRef.current = save;
-  }, []);
-
-  // The MZS detail endpoint supplies a summary, not the native editable settings.
-  const nativeQuery = useQuery({
-    queryKey: [...mzsKeys.project(projectId), "settings"],
-    enabled: !isMock && !!detailQuery.data,
-    retry: false,
-    queryFn: async () => {
-      const response = await api.callApi<ProjectNativeFields>("project", { params: { pk: projectId } });
-      if (!response?.$meta?.ok) throw response;
-      const { label_config, sampling, show_instruction, expert_instruction, show_collab_predictions } = response;
-      return { label_config, sampling, show_instruction, expert_instruction, show_collab_predictions };
-    },
-  });
-  const detail = useMemo(() => {
-    if (isMock) return detailQuery.data;
-    if (!detailQuery.data || !nativeQuery.data) return undefined;
-    return { ...detailQuery.data, project: { ...detailQuery.data.project, ...nativeQuery.data } };
-  }, [detailQuery.data, nativeQuery.data, isMock]);
-
-  const saveProject = async (patch: Record<string, unknown>) => {
-    if (!detail) return false;
-    setSaving(true);
-    try {
-      if (isMock) {
-        await updateProject.mutateAsync({ id: projectId, version: detail.project.version, patch });
-      } else {
-        // 契约：常规/标注配置/标注界面仍走原生项目 PATCH。
-        const response = await api.callApi("updateProject", { params: { pk: projectId }, body: patch });
-        if (!response?.$meta?.ok) throw response;
-        await Promise.all([onProjectSaved?.(), invalidateProject(queryClient, projectId)]);
-      }
-      toast?.show({ message: t("settings.saved"), type: ToastType.info });
-      setDirty(false);
-      return true;
-    } catch (error) {
-      toast?.show({ message: errorMessage(error), type: ToastType.error });
-      return false;
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const proceed = (action: SettingsAction) => {
-    setPendingAction(null);
-    setDirty(false);
-    if (action.kind === "tab") setTab(action.tab);
-    else if (action.kind === "navigate") action.continueCallback?.();
-    else onClose?.();
-  };
-
-  const cancelPending = () => {
-    if (resolvingRef.current) return;
-    if (pendingAction?.kind === "navigate") pendingAction.cancelCallback?.();
-    setPendingAction(null);
-  };
-
-  const requestTab = (next: TabKey) => {
-    if (next === tab) return;
-    if (dirty) setPendingAction({ kind: "tab", tab: next });
-    else setTab(next);
-  };
-
-  const requestClose = () => {
-    if (dirty) setPendingAction({ kind: "close" });
-    else onClose?.();
-  };
-
-  const save = useCallback(() => {
-    void saveRef.current?.();
-  }, []);
-
-  const saveAndProceed = async () => {
-    if (!pendingAction || resolvingRef.current || saving || updatePolicy.isLoading) return;
-    resolvingRef.current = true;
-    setResolving(true);
-    try {
-      const ok = await saveRef.current?.();
-      if (ok) proceed(pendingAction);
-    } finally {
-      resolvingRef.current = false;
-      setResolving(false);
-    }
-  };
-
-  return {
+  const {
+    access,
+    allowed,
     detail,
     detailQuery,
     nativeQuery,
     tab,
     requestTab,
     setDirty,
-    save,
-    saving,
-    policySaving: updatePolicy.isLoading,
-    updatePolicy,
-    registerSave,
     saveProject,
-    pendingAction,
-    dirty,
-    resolving,
-    cancelPending,
-    requestNavigation,
-    requestClose,
-    proceed,
-    saveAndProceed,
-  };
-};
+    registerSave,
+    updatePolicy,
+  } = controller;
 
-type ProjectSettingsController = ReturnType<typeof useProjectSettingsController>;
-
-const ProjectSettingsContent = ({ controller }: { controller: ProjectSettingsController }) => {
-  const { t } = useI18n();
-  const { detail, detailQuery, nativeQuery, tab, requestTab, setDirty, saveProject, registerSave, updatePolicy } =
-    controller;
-
-  if (detailQuery.isLoading || !detail) {
-    return detailQuery.isError || nativeQuery.isError ? (
-      <ErrorState
-        error={detailQuery.error ?? nativeQuery.error}
-        onRetry={() => (detailQuery.isError ? detailQuery.refetch() : nativeQuery.refetch())}
-      />
-    ) : (
-      <LoadingState rows={6} />
-    );
+  if (access.isError) return <ErrorState error={access.error} onRetry={access.refetch} />;
+  if (access.isLoading) return <LoadingState rows={6} />;
+  if (!allowed) return <NoPermissionState />;
+  if (!detail) {
+    const failed = detailQuery.isError ? detailQuery : nativeQuery.isError ? nativeQuery : null;
+    return failed ? <ErrorState error={failed.error} onRetry={failed.refetch} /> : <LoadingState rows={6} />;
   }
 
+  const tabProps = { detail, onDirty: setDirty, saveProject, registerSave };
+  const panels = {
+    general: <GeneralTab {...tabProps} />,
+    config: <ConfigTab {...tabProps} />,
+    interface: <InterfaceTab {...tabProps} />,
+    prelabel: <PrelabelTab {...tabProps} updatePolicy={updatePolicy} />,
+    danger: <DangerTab detail={detail} registerSave={registerSave} />,
+  };
   return (
-    <div className="flex flex-col">
-      <div className="flex items-center gap-tightest border-b border-neutral-border px-wide pt-tight" role="tablist">
-        {TABS.map((key) => (
-          <Button
-            key={key}
-            look="ghost"
-            variant={tab === key ? "primary" : "neutral"}
-            size="small"
-            className={`rounded-b-none border-b-2 ${tab === key ? "border-[var(--mzs-brand)]" : "border-transparent"}`}
-            role="tab"
-            aria-selected={tab === key}
-            onClick={() => requestTab(key)}
-            data-testid={`mzs-settings-tab-${key}`}
-          >
-            {t(`settings.tab.${key}` as I18nKey)}
-          </Button>
-        ))}
-      </div>
-
-      <div className={tab === "general" || tab === "prelabel" ? "p-0" : "p-8"}>
-        {tab === "general" && (
-          <GeneralTab detail={detail} onDirty={setDirty} saveProject={saveProject} registerSave={registerSave} />
-        )}
-        {tab === "config" && (
-          <ConfigTab detail={detail} onDirty={setDirty} saveProject={saveProject} registerSave={registerSave} />
-        )}
-        {tab === "interface" && (
-          <InterfaceTab detail={detail} onDirty={setDirty} saveProject={saveProject} registerSave={registerSave} />
-        )}
-        {tab === "prelabel" && (
-          <PrelabelTab
-            key={detail.project.id}
-            updatePolicy={updatePolicy}
-            detail={detail}
-            onDirty={setDirty}
-            registerSave={registerSave}
-          />
-        )}
-        {tab === "danger" && <DangerTab detail={detail} registerSave={registerSave} />}
-      </div>
-    </div>
+    <Form component={false} disabled={controller.saving || controller.pending !== null}>
+      <Tabs
+        activeKey={tab}
+        onChange={(key) => requestTab(key as SettingsTab)}
+        items={SETTINGS_TABS.map((key) => ({
+          key,
+          label: <span data-testid={`mzs-settings-tab-${key}`}>{t(`settings.tab.${key}`)}</span>,
+          children: key === tab ? <div className={styles.panel}>{panels[key]}</div> : null,
+        }))}
+      />
+      {controller.saveError && !controller.pending && <Alert type="error" showIcon message={controller.saveError} />}
+    </Form>
   );
 };
 
-const ProjectSettingsUnsavedDialog = ({ controller }: { controller: ProjectSettingsController }) => {
+export const ProjectSettingsUnsavedDialog = ({ controller }: { controller: ProjectSettingsController }) => {
   const { t } = useI18n();
-  const { pendingAction, cancelPending, proceed, saveAndProceed, resolving, saving, policySaving } = controller;
-  const busy = resolving || saving || policySaving;
-
+  const { pending, cancelPending, discard, save, saving, saveError } = controller;
   return (
-    <ModalWindow
-      open={pendingAction !== null}
-      onOpenChange={(open) => {
-        if (!open && !busy) cancelPending();
-      }}
+    <ShellOverlay
+      width={520}
+      open={pending !== null}
+      centered
+      zIndex={1100}
+      onCancel={saving ? undefined : cancelPending}
+      closable={!saving}
+      keyboard={!saving}
+      maskClosable={false}
       title={t("settings.unsavedTitle")}
-      description={t("settings.unsavedConfirm")}
-      size="small"
-      placement="center"
-      dataTestId="mzs-settings-unsaved"
       footer={
-        <div className="flex justify-end gap-tight">
-          <Button
-            look="outlined"
-            variant="neutral"
-            onClick={cancelPending}
-            disabled={busy}
-            data-testid="mzs-unsaved-keep"
-          >
+        <>
+          <Button onClick={cancelPending} disabled={saving} data-testid="mzs-unsaved-keep">
             {t("settings.unsavedKeep")}
           </Button>
-          <Button
-            look="outlined"
-            variant="negative"
-            onClick={() => pendingAction && proceed(pendingAction)}
-            disabled={busy}
-            data-testid="mzs-unsaved-discard"
-          >
+          <Button danger onClick={discard} disabled={saving} data-testid="mzs-unsaved-discard">
             {t("settings.unsavedDiscard")}
           </Button>
-          <Button onClick={saveAndProceed} waiting={busy} data-testid="mzs-unsaved-save">
+          <Button type="primary" onClick={() => void save(true)} loading={saving} data-testid="mzs-unsaved-save">
             {t("settings.unsavedSave")}
           </Button>
-        </div>
+        </>
       }
     >
-      <span className="sr-only">{t("settings.unsavedConfirm")}</span>
-    </ModalWindow>
+      {pending && (
+        <div className={styles.fields} data-testid="mzs-settings-unsaved">
+          <p>{t("settings.unsavedConfirm")}</p>
+          {saveError && <Alert type="error" showIcon message={saveError} data-testid="mzs-settings-save-error" />}
+        </div>
+      )}
+    </ShellOverlay>
   );
 };
 
-/* ------------------------------------------------------------------ 弹窗 */
-
-export const ProjectSettingsModal = ({
-  projectId,
-  onClose,
-  onProjectSaved,
-}: {
+type ModalProps = {
   projectId: number;
   onClose: () => void;
   onProjectSaved?: () => void;
-}) => {
+  tab?: string;
+  onTabChange?: (tab: SettingsTab) => void;
+  returnFocus?: () => void;
+};
+
+export const ProjectSettingsModal = (props: ModalProps) => <ProjectSettingsDialog key={props.projectId} {...props} />;
+
+const ProjectSettingsDialog = ({ returnFocus, ...options }: ModalProps) => {
   const { t } = useI18n();
-  const controller = useProjectSettingsController({ projectId, onClose, onProjectSaved });
-  const { detail, tab, save, saving, policySaving, requestClose } = controller;
+  const controller = useProjectSettingsController(options);
+  const { detail, tab, save, saving, pending, requestClose } = controller;
+  const canClose = !saving && !pending;
+  const focusOnClose = useRef(returnFocus);
+  focusOnClose.current = returnFocus;
+  useEffect(
+    () => () => {
+      requestAnimationFrame(() => focusOnClose.current?.());
+    },
+    [],
+  );
 
   return (
     <>
-      <ModalWindow
+      <ShellOverlay
         open
-        onOpenChange={(open) => {
-          if (!open) requestClose();
-        }}
+        centered
+        width={920}
+        onCancel={canClose ? requestClose : undefined}
+        keyboard={canClose}
+        maskClosable={canClose}
+        closable={canClose}
         title={detail ? t("settings.title", { name: detail.project.title }) : t("projects.settings")}
-        size="larger"
-        dataTestId="mzs-project-settings"
         footer={
-          tab !== "danger" && detail ? (
-            <Button
-              onClick={save}
-              waiting={tab === "prelabel" ? policySaving : saving}
-              data-testid={`mzs-settings-${tab}-save`}
-            >
-              {t("common.save")}
+          <>
+            <Button onClick={requestClose} disabled={!canClose} data-testid="mzs-settings-close">
+              {t("settings.close")}
             </Button>
-          ) : undefined
+            {detail && tab !== "danger" && (
+              <Button
+                type="primary"
+                onClick={() => void save()}
+                loading={saving}
+                disabled={!!pending}
+                data-testid={`mzs-settings-${tab}-save`}
+              >
+                {t("common.save")}
+              </Button>
+            )}
+          </>
         }
-        bodyClassName="p-0"
       >
-        <ProjectSettingsContent controller={controller} />
-      </ModalWindow>
-
+        <div data-testid="mzs-project-settings">
+          <ProjectSettingsContent controller={controller} />
+        </div>
+      </ShellOverlay>
       <ProjectSettingsUnsavedDialog controller={controller} />
     </>
   );
 };
-
-export { ProjectSettingsContent, ProjectSettingsUnsavedDialog, useProjectSettingsController };
-export type { ProjectSettingsController };

@@ -2,28 +2,29 @@
  * 项目域的小组件：进度条与状态徽标（首页与项目列表共用同一套口径）。
  */
 
-import { Badge } from "@humansignal/ui";
-import { useI18n, type I18nKey } from "../i18n";
+import { useI18n } from "../i18n";
+import { StatusTag, type StatusTone } from "../ui";
+import { Progress } from "../ui/antd";
 import type { ProjectStatus } from "../types";
 
-const STATUS_VARIANT: Record<ProjectStatus, "neutral" | "primary" | "positive"> = {
+const STATUS_VARIANT: Record<ProjectStatus, StatusTone> = {
   pending: "neutral",
-  in_progress: "primary",
-  completed: "positive",
+  in_progress: "processing",
+  completed: "success",
 };
 
 export const StatusBadge = ({ status }: { status: ProjectStatus }) => {
   const { t } = useI18n();
-  return <Badge variant={STATUS_VARIANT[status]}>{t(`project.status.${status}` as I18nKey)}</Badge>;
+  return <StatusTag tone={STATUS_VARIANT[status]}>{t(`project.status.${status}`)}</StatusTag>;
 };
 
 export const ProgressBar = ({ value, tone = "brand" }: { value: number; tone?: "brand" | "positive" }) => (
-  <div className="w-full h-1.5 rounded-full bg-neutral-border-subtler overflow-hidden" aria-hidden="true">
-    <div
-      className={`h-full rounded-full ${tone === "positive" ? "bg-positive-surface" : "bg-[var(--mzs-brand)]"}`}
-      style={{ width: `${Math.min(100, Math.max(0, value))}%` }}
-    />
-  </div>
+  <Progress
+    percent={Math.min(100, Math.max(0, value))}
+    showInfo={false}
+    size="small"
+    status={tone === "positive" ? "success" : "normal"}
+  />
 );
 
 /** 进度单元格：进度条 + 已完成/总数。 */

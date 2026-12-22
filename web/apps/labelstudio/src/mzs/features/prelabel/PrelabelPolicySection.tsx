@@ -1,4 +1,4 @@
-import { Alert, Flex, InputNumber, Radio, Select, Switch, Typography } from "antd5";
+import { Alert, Flex, InputNumber, Radio, Select, Switch, Typography } from "../../ui/antd";
 import { useId } from "react";
 import { useI18n } from "../../i18n";
 import type { ModelEndpoint, PrelabelPolicyWrite, PrelabelTrigger } from "../../types";
@@ -19,6 +19,7 @@ interface PrelabelPolicySectionProps {
   disabled?: boolean;
   canBindModel?: boolean;
   canAutoAccept?: boolean;
+  enableBlockedReason?: string;
 }
 
 export const PrelabelPolicySection = ({
@@ -29,9 +30,10 @@ export const PrelabelPolicySection = ({
   disabled,
   canBindModel = true,
   canAutoAccept = false,
+  enableBlockedReason,
 }: PrelabelPolicySectionProps) => {
   const { t, isZh } = useI18n();
-  const id = useId();
+  const id = `mzs-policy-${useId().replace(/[^\w-]/g, "")}`;
   const update = (patch: Partial<PrelabelPolicyDraft>) => onChange({ ...value, ...patch });
   const options = models.map((model) => ({ value: model.id, label: model.name, disabled: model.enabled === false }));
   if (value.model_id !== null && !options.some((model) => model.value === value.model_id)) {
@@ -49,11 +51,12 @@ export const PrelabelPolicySection = ({
         </Flex>
         <Switch
           aria-label={t("create.prelabel.enable")}
-          disabled={disabled}
+          disabled={disabled || (!!enableBlockedReason && !value.enabled)}
           checked={value.enabled}
           onChange={(enabled) => update({ enabled })}
         />
       </Flex>
+      {enableBlockedReason && <Alert type="warning" showIcon message={enableBlockedReason} />}
       <Flex vertical gap={8}>
         <label htmlFor={`${id}-model`}>{t("create.prelabel.model")}</label>
         <Select
