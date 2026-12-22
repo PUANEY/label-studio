@@ -1,3 +1,4 @@
+import logging
 from types import SimpleNamespace
 
 from django.db import migrations, transaction
@@ -7,6 +8,8 @@ from django.utils import timezone
 import importlib
 
 m0017 = importlib.import_module('mzs.migrations.0017_menu_directories')
+
+logger = logging.getLogger(__name__)
 
 
 BUILTIN_MENUS = m0017.BUILTIN_MENUS
@@ -73,11 +76,14 @@ def _row_audits(AccessAudit, organization_id, row_id, using):
     )
 
 
-def _has_subsequent_write(audits, cutoff):
+def _has_subsequent_write(audits, cutoff, *, ignore_audit_pks=None):
     cutoff = _as_aware(cutoff)
     if cutoff is None:
         return False
+    ignore_audit_pks = set(ignore_audit_pks or ())
     for audit in audits:
+        if audit.pk in ignore_audit_pks:
+            continue
         if (
             audit.action in NON_WRITE_ACTIONS
             or audit.action in AUTO_JOURNAL_ACTIONS
@@ -111,10 +117,11 @@ def _latest_pre_cutoff_evidence(audits, cutoff):
     return after, None
 
 
-def _expected_legacy_0017_state(rows, row, evidence):
+def _expected_legacy_0017_state(rows, row, evidence, *, spec=None):
     """Reproduce the exact field shape written by the baseline 0017 migration."""
     key = evidence.get('key')
-    spec = BUILTIN_SPECS_BY_KEY.get(key)
+    if spec is None:
+        spec = BUILTIN_SPECS_BY_KEY.get(key)
     if spec is None:
         return None
     parent_id = None
@@ -153,7 +160,7 @@ def _expected_legacy_0017_state(rows, row, evidence):
             'permission': (
                 evidence.get('permission')
                 if evidence.get('permission') is not None
-                else LEGACY_0017_DEFAULTS[key]['permission']
+                else LEGACY_0017_DEFAULTS[spec['key']]['permission']
             ),
             'order': spec['order'],
             'enabled': evidence.get('enabled'),
@@ -170,6 +177,30 @@ def _expected_legacy_0017_state(rows, row, evidence):
 
 def _restore_target_from_evidence(evidence):
     return {field: evidence.get(field) for field in RESTORABLE_FIELDS}
+
+
+def _builtin_spec_for_evidence(evidence):
+    """Resolve a pre-0017 row to a built-in using the same key/route rules as 0017."""
+    key = evidence.get('key')
+    spec = BUILTIN_SPECS_BY_KEY.get(key)
+    if spec is not None:
+        return spec
+    if evidence.get('system') is not True or evidence.get('type') != 'page':
+        return None
+    route_key = evidence.get('route_key')
+    route_spec = next(
+        (
+            item for item in BUILTIN_MENUS
+            if item['menu_type'] == 'page' and item['route_key'] == route_key
+        ),
+        None,
+    )
+    if route_spec is None:
+        return None
+    key_spec = BUILTIN_SPECS_BY_KEY.get(key)
+    if key_spec is not None and key_spec['key'] != route_spec['key']:
+        return None
+    return route_spec
 
 
 def _shape_diff(current, expected):
@@ -216,10 +247,18 @@ def _post_cutoff_non_permission_write(audits, cutoff, r1_at):
             continue
         before = audit.before if isinstance(audit.before, dict) else {}
         after = audit.after if isinstance(audit.after, dict) else {}
-        changed = {
-            field for field in set(before) | set(after)
-            if before.get(field) != after.get(field)
-        }
+        if before and after:
+            changed = {
+                field for field in set(before) & set(after)
+                if before.get(field) != after.get(field)
+            }
+        elif not before and after:
+            changed = set(after)
+        else:
+            changed = {
+                field for field in set(before) | set(after)
+                if before.get(field) != after.get(field)
+            }
         if changed & watched:
             return True
     return False
@@ -267,18 +306,41 @@ def _r1_model_permission_change(
         return None
     r1_at = _as_aware(r1_applied_at)
     event_at = _as_aware(event_all.created_at)
-    if r1_at is not None and event_at is not None and event_at <= r1_at:
-        baseline = r1_at
-        inclusive = True
-    else:
-        # Some test databases carry an old recorder timestamp from initial
-        # migration setup.  Treat the authoritative event as the cutoff then.
-        baseline = event_at
-        inclusive = False
-    if baseline is None:
+    if r1_at is None:
         return None
+    if event_at is None:
+        logger.warning(
+            'R1 menu permission timeline missing event time for org_id=%s row_id=%s; '
+            'manual confirmation required',
+            organization_id,
+            row.pk,
+        )
+        return (
+            'review',
+            'model permission event timestamp missing; cannot attribute R1 0018 narrowing; '
+            'manual confirmation required',
+            None,
+        )
+    if event_at > r1_at:
+        logger.warning(
+            'R1 menu permission timeline inversion for organization_id=%s row_id=%s: '
+            'latest permission event %s is later than recorded 0018 migration %s; refusing R1 restoration',
+            organization_id,
+            row.pk,
+            event_at,
+            r1_at,
+        )
+        return (
+            'review',
+            'latest model permission event is later than recorded R1 0018 migration; '
+            'cannot attribute narrowing to R1; manual confirmation required',
+            None,
+        )
+    baseline = r1_at
     later_write = False
     for audit in audits:
+        if audit.pk == event_all.pk:
+            continue
         if (
             audit.action in NON_WRITE_ACTIONS
             or audit.action in AUTO_JOURNAL_ACTIONS
@@ -288,27 +350,30 @@ def _r1_model_permission_change(
         created_at = _as_aware(audit.created_at)
         if created_at is None:
             continue
-        if (created_at >= baseline) if inclusive else (created_at > baseline):
+        if created_at >= baseline:
             later_write = True
             break
     if later_write:
         return (
             'review',
             'model permission changed by R1 migration without journal; later write detected; manual confirmation required',
+            None,
         )
     if is_default_manage:
         if _post_cutoff_non_permission_write(audits, cutoff, baseline):
             return (
                 'review',
                 'post-0017 field edits alongside R1 permission change; manual confirmation required',
+                None,
             )
-        return ('keep', None)
+        return ('keep', None, event_all.pk)
     if _post_cutoff_non_permission_write(audits, cutoff, baseline):
         return (
             'review',
             'post-0017 field edits alongside R1 permission change; manual confirmation required',
+            None,
         )
-    return ('restore', None)
+    return ('restore', None, event_all.pk)
 
 
 def evaluate_legacy_restore_candidates(
@@ -342,6 +407,7 @@ def evaluate_legacy_restore_candidates(
     trusted_pre_row_ids = set()
     prior_auto_row_ids = set()
     r1_restore_row_ids = set()
+    r1_permission_event_ids = {}
 
     for row in rows:
         audits = _row_audits(AccessAudit, organization_id, row.pk, using)
@@ -367,7 +433,7 @@ def evaluate_legacy_restore_candidates(
             using=using,
         )
         if r1_decision is not None:
-            action, reason = r1_decision
+            action, reason, trusted_event_pk = r1_decision
             if action == 'review':
                 reviews.append({'row_id': row.pk, 'reason': reason})
                 details.append({'row_id': row.pk, 'status': 'pending', 'reason': reason})
@@ -380,6 +446,8 @@ def evaluate_legacy_restore_candidates(
                 })
                 continue
             r1_restore_row_ids.add(row.pk)
+            if trusted_event_pk is not None:
+                r1_permission_event_ids[row.pk] = trusted_event_pk
             # Judge old-0017 reproducibility as if R1 had not narrowed manage to view.
             current = {**current, 'permission': LEGACY_MODEL_PERMISSION}
 
@@ -482,10 +550,14 @@ def evaluate_legacy_restore_candidates(
                     'reason': reason,
                 })
             continue
-        if evidence.get('key') not in BUILTIN_SPECS_BY_KEY:
+        spec = _builtin_spec_for_evidence(evidence)
+        if spec is None:
             continue
 
-        if _has_subsequent_write(audits, cutoff):
+        ignore_audit_pks = None
+        if row.pk in r1_restore_row_ids and row.pk in r1_permission_event_ids:
+            ignore_audit_pks = {r1_permission_event_ids[row.pk]}
+        if _has_subsequent_write(audits, cutoff, ignore_audit_pks=ignore_audit_pks):
             reviews.append({
                 'row_id': row.pk,
                 'reason': 'subsequent menu write after 0017 cutoff; pending confirmation',
@@ -501,7 +573,7 @@ def evaluate_legacy_restore_candidates(
 
         trusted_pre_row_ids.add(row.pk)
 
-        expected = _expected_legacy_0017_state(rows, row, evidence)
+        expected = _expected_legacy_0017_state(rows, row, evidence, spec=spec)
         if expected is None:
             reviews.append({
                 'row_id': row.pk,
