@@ -11,9 +11,9 @@ import { ProgressCell, StatusBadge } from "../../components/ProjectBits";
 import { formatDateTime, formatNumber, useI18n } from "../../i18n";
 import { mzsRoutes, readProjectSettingsQuery, writeProjectSettingsQuery } from "../../routes";
 import type { ProjectStatus, ProjectSummary } from "../../types";
-import { DataTable, EmptyState, FilterBar, PageHeader, ShellOverlay, useMzsAntApp } from "../../ui";
+import { DataTable, EmptyState, FilterBar, ShellOverlay, useMzsAntApp } from "../../ui";
+import { PageLayout } from "../../components/PageLayout";
 import { Button, Card, Input, PlusOutlined, Select, Space, type TableColumnsType } from "../../ui/antd";
-import layout from "../../ui/layout.module.css";
 import { ProjectSettingsModal } from "./ProjectSettingsModal";
 
 const PAGE_SIZE_DEFAULT = 30;
@@ -229,44 +229,46 @@ export const ProjectsListPage = () => {
   const create = () => history.push(mzsRoutes.projectCreate());
 
   return (
-    <div className={layout.pageStack} data-testid="mzs-projects-page">
-      <PageHeader
-        title={t("projects.title")}
-        actions={
-          canCreate && (
-            <Button type="primary" icon={<PlusOutlined />} onClick={create} data-testid="mzs-projects-create">
-              {t("projects.create")}
-            </Button>
-          )
-        }
-      />
+    <PageLayout
+      data-testid="mzs-projects-page"
+      title={t("projects.title")}
+      actions={
+        canCreate && (
+          <Button type="primary" icon={<PlusOutlined />} onClick={create} data-testid="mzs-projects-create">
+            {t("projects.create")}
+          </Button>
+        )
+      }
+      filters={
+        <FilterBar label={t("projects.title")}>
+          <Input
+            allowClear
+            style={{ width: 200 }}
+            aria-label={t("projects.search")}
+            value={query}
+            placeholder={t("projects.search")}
+            onChange={(event) => updateSearch({ q: event.target.value, page: undefined })}
+            data-testid="mzs-projects-search"
+          />
+          <Select
+            aria-label={t("home.table.status")}
+            value={status}
+            options={[
+              { value: "", label: t("common.allStatus") },
+              ...(["pending", "in_progress", "completed"] as const).map((value) => ({
+                value,
+                label: t(`project.status.${value}`),
+              })),
+            ]}
+            onChange={(value) => updateSearch({ status: value, page: undefined })}
+            data-testid="mzs-projects-status-filter"
+            style={{ minWidth: 130 }}
+          />
+        </FilterBar>
+      }
+    >
       <Card>
         <div className="flex flex-col gap-wide" data-testid="mzs-projects-table">
-          <FilterBar label={t("projects.title")}>
-            <Input
-              allowClear
-              style={{ width: "min(280px, 100%)" }}
-              aria-label={t("projects.search")}
-              value={query}
-              placeholder={t("projects.search")}
-              onChange={(event) => updateSearch({ q: event.target.value, page: undefined })}
-              data-testid="mzs-projects-search"
-            />
-            <Select
-              aria-label={t("home.table.status")}
-              value={status}
-              options={[
-                { value: "", label: t("common.allStatus") },
-                ...(["pending", "in_progress", "completed"] as const).map((value) => ({
-                  value,
-                  label: t(`project.status.${value}`),
-                })),
-              ]}
-              onChange={(value) => updateSearch({ status: value, page: undefined })}
-              data-testid="mzs-projects-status-filter"
-              style={{ minWidth: 130 }}
-            />
-          </FilterBar>
           {projectsQuery.isError ? (
             <ErrorState error={projectsQuery.error} onRetry={() => projectsQuery.refetch()} />
           ) : (
@@ -381,6 +383,6 @@ export const ProjectsListPage = () => {
           </div>
         )}
       </ShellOverlay>
-    </div>
+    </PageLayout>
   );
 };

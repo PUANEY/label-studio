@@ -6,18 +6,32 @@ export interface PageHeaderProps {
   title: ReactNode;
   description?: ReactNode;
   actions?: ReactNode;
+  filters?: ReactNode;
 }
 
-export function PageHeader({ title, description, actions }: PageHeaderProps) {
+export function PageHeader({ title, description, actions, filters }: PageHeaderProps) {
+  const hasFilters = filters != null;
   return (
-    <header className={styles.header}>
+    <header
+      className={hasFilters ? `${styles.header} ${styles.listHeader}` : styles.header}
+      data-testid={hasFilters ? "mzs-list-header" : undefined}
+    >
       <div className={styles.heading}>
         <Typography.Title level={1} className={styles.title}>
           {title}
         </Typography.Title>
         {description != null && <Typography.Text type="secondary">{description}</Typography.Text>}
       </div>
-      {actions != null && <div className={styles.actions}>{actions}</div>}
+      {hasFilters && (
+        <div className={styles.headerFilters} data-testid="mzs-list-filters">
+          {filters}
+        </div>
+      )}
+      {actions != null && actions !== false && (
+        <div className={styles.actions} data-testid={hasFilters ? "mzs-list-actions" : undefined}>
+          {actions}
+        </div>
+      )}
     </header>
   );
 }

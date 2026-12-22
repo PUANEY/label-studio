@@ -24,8 +24,8 @@ import {
 import { ErrorState, LoadingState, NoPermissionState, useErrorMessage } from "../../components/StateViews";
 import { formatDateTime, useI18n } from "../../i18n";
 import type { SystemRole } from "../../types";
-import { DangerConfirm, DataTable, EmptyState, FilterBar, FormModal, PageHeader, StatusTag } from "../../ui";
-import layout from "../../ui/layout.module.css";
+import { DangerConfirm, DataTable, EmptyState, FilterBar, FormModal, StatusTag } from "../../ui";
+import { PageLayout } from "../../components/PageLayout";
 import { RolePermissionsDrawer } from "./RolePermissionsDrawer";
 
 type RoleFields = Pick<SystemRole, "key" | "name" | "description" | "enabled">;
@@ -198,45 +198,48 @@ export const SystemRolesPage = () => {
   const required = [{ required: true, whitespace: true, message: t("common.required") }];
 
   return (
-    <div className={layout.pageStack} data-testid="mzs-system-page">
+    <PageLayout
+      data-testid="mzs-system-page"
+      title={title}
+      actions={
+        <Button type="primary" onClick={() => openEditor(null)} data-testid="mzs-role-create">
+          {t("system.roles.create")}
+        </Button>
+      }
+      filters={
+        <FilterBar label={title}>
+          <Input.Search
+            allowClear
+            value={query}
+            placeholder={t("system.roles.search")}
+            style={{ width: "min(200px, 100%)" }}
+            aria-label={t("system.roles.search")}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setPage(1);
+            }}
+            data-testid="mzs-role-search"
+          />
+          <Select
+            value={enabledFilter}
+            options={[
+              { value: "", label: t("common.allStatus") },
+              { value: "true", label: t("common.enabled") },
+              { value: "false", label: t("common.disabled") },
+            ]}
+            onChange={(value) => {
+              setEnabledFilter(value);
+              setPage(1);
+            }}
+            data-testid="mzs-role-status-filter"
+            aria-label={t("common.status")}
+          />
+        </FilterBar>
+      }
+    >
       {noticeHolder}
-      <PageHeader
-        title={title}
-        actions={
-          <Button type="primary" onClick={() => openEditor(null)} data-testid="mzs-role-create">
-            {t("system.roles.create")}
-          </Button>
-        }
-      />
       <Card>
         <Flex vertical gap="middle">
-          <FilterBar label={title}>
-            <Input.Search
-              allowClear
-              value={query}
-              placeholder={t("system.roles.search")}
-              aria-label={t("system.roles.search")}
-              onChange={(event) => {
-                setQuery(event.target.value);
-                setPage(1);
-              }}
-              data-testid="mzs-role-search"
-            />
-            <Select
-              value={enabledFilter}
-              options={[
-                { value: "", label: t("common.allStatus") },
-                { value: "true", label: t("common.enabled") },
-                { value: "false", label: t("common.disabled") },
-              ]}
-              onChange={(value) => {
-                setEnabledFilter(value);
-                setPage(1);
-              }}
-              data-testid="mzs-role-status-filter"
-              aria-label={t("common.status")}
-            />
-          </FilterBar>
           {rolesQuery.isLoading ? (
             <LoadingState rows={5} />
           ) : rolesQuery.isError ? (
@@ -326,6 +329,6 @@ export const SystemRolesPage = () => {
           if (!open) setAssigning(null);
         }}
       />
-    </div>
+    </PageLayout>
   );
 };

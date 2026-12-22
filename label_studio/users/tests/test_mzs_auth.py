@@ -75,6 +75,31 @@ def test_auth_fallback_without_manifest_entry(rf):
     assert 'type="submit"' in page
 
 
+@pytest.mark.parametrize('template', ['users/new-ui/user_login.html', 'users/user_login.html'])
+@pytest.mark.parametrize(
+    ('locale', 'prompt', 'action'),
+    [('zh-CN', '还没有账号？', '注册'), ('en-US', "Don't have an account?", 'Sign up')],
+)
+def test_login_card_offers_signup_and_one_native_remember_control(template, locale, prompt, action, rf, settings):
+    settings.DISABLE_SIGNUP_WITHOUT_LINK = False
+    request = rf.get('/user/login/?next=/projects')
+    request.COOKIES['mzs_locale'] = locale
+    page = render_to_string(template, request=request)
+    card = page.split('<div class="form-wrapper">', 1)[1]
+    assert card.count('name="persist_session"') == 1
+    assert 'class="auth-remember"' in card
+    assert 'for="persist_session"' in card
+    assert f'<a href="/user/signup/?next=%2Fprojects">{action}</a>' in card
+    assert prompt in unescape(card)
+
+
+@pytest.mark.parametrize('template', ['users/new-ui/user_login.html', 'users/user_login.html'])
+def test_invite_only_login_does_not_advertise_public_signup(template, rf, settings):
+    settings.DISABLE_SIGNUP_WITHOUT_LINK = True
+    page = render_to_string(template, request=rf.get('/user/login/'))
+    assert 'href="/user/signup/' not in page
+
+
 def test_reset_receipt_does_not_load_auth_entry(rf, auth_assets):
     auth_assets.write_text(json.dumps({'mzs-auth.js': '/react-app/mzs-auth-test.js'}), encoding='utf-8')
     page = render_to_string('users/new-ui/password_reset.html', {'done': True}, request=rf.get('/'))

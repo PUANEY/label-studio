@@ -1,0 +1,7 @@
+{% load mzs_i18n %}
+{% if not settings.DISABLE_SIGNUP_WITHOUT_LINK %}
+  <p class="text-wrapper auth-signup">
+    <span>{% mzs_t 'login.no_account_prompt' %}</span>
+    <a href="{% url 'user-signup' %}{% querystring %}">{% mzs_t 'login.sign_up_link' %}</a>
+  </p>
+{% endif %}

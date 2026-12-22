@@ -37,6 +37,7 @@ def test_unhandled_error_response_has_no_exception_text(client, no_client_debug,
     body = response.json()
     assert 'test' not in body['detail']
     assert 'error ID' in body['detail']
+    assert body['detail_code'] == 'UNHANDLED_ERROR'
     assert body['exc_info'] is None
     assert body['id']
     # The server log keeps the message under the same id, so support can find it
@@ -61,6 +62,7 @@ def test_debug_keeps_exception_text_for_local_development(settings):
 
     assert response.status_code == 500
     assert response.data['detail'] == 'database exploded'
+    assert 'detail_code' not in response.data
     assert response.data['exc_info'] is None
 
 
@@ -79,3 +81,4 @@ def test_invalid_label_config_message_still_returned(no_client_debug):
 
     assert response.status_code == 400
     assert response.data['detail'] == 'Label config is not valid'
+    assert 'detail_code' not in response.data

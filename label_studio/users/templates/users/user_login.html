@@ -17,12 +17,13 @@
         {{ error }}
       </p>
     {% endfor %}
-    <p>
-      <input type="checkbox" id="persist_session" name="persist_session" class="lsf-checkbox-ls" checked="checked" style="width: auto;" />
+    <div class="auth-remember">
+      <input type="checkbox" id="persist_session" name="persist_session" {% if not form.is_bound or form.persist_session.value %}checked{% endif %}>
       <label for="persist_session">{% mzs_t 'login.keep_logged_in' %}</label>
-    </p>
+    </div>
     <p><button type="submit" aria-label="{% mzs_t 'login.log_in_button' %}" class="lsf-button-ls lsf-button-ls_look_primary">{% mzs_t 'login.log_in_button' %}</button></p>
   </form>
+  {% include 'users/new-ui/auth_signup_link.html' %}
   </div>
 
 {% endblock %}

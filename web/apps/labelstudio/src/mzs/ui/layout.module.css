@@ -60,6 +60,45 @@
   align-items: center;
 }
 
+.listPage {
+  container: mzs-list / inline-size;
+}
+
+.listHeader {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+}
+
+.headerFilters {
+  min-inline-size: 0;
+}
+
+.headerFilters .filters > *,
+.listHeader .actions > * {
+  max-inline-size: 100%;
+}
+
+@container mzs-list (min-width: 48rem) {
+  .listHeader {
+    grid-template-columns: minmax(6rem, 1fr) minmax(0, 12fr) minmax(max-content, 1fr);
+  }
+
+  .headerFilters {
+    grid-column: 2;
+  }
+
+  .headerFilters .filterBar,
+  .headerFilters .filters {
+    justify-content: center;
+    flex: 1 1 auto;
+  }
+
+  .listHeader > .actions {
+    justify-content: flex-end;
+  }
+}
+
 .dialogTitle {
   display: inline-flex;
   align-items: baseline;

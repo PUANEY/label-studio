@@ -309,27 +309,30 @@ export const SystemMenusPage = () => {
           </Flex>
         )
       }
+      filters={
+        <FilterBar label={t("system.menus.title")}>
+          <Input
+            allowClear
+            prefix={<SearchOutlined />}
+            value={query}
+            placeholder={t("system.menus.search")}
+            style={{ width: "min(200px, 100%)" }}
+            aria-label={t("system.menus.search")}
+            onChange={(event) => setQuery(event.target.value)}
+            data-testid="mzs-menu-search"
+          />
+          <Select
+            value={typeFilter}
+            style={{ minWidth: 140 }}
+            options={[{ value: "", label: t("common.allTypes") }, ...typeOptions]}
+            onChange={setTypeFilter}
+            data-testid="mzs-menu-type-filter"
+            aria-label={t("system.menus.column.type")}
+          />
+        </FilterBar>
+      }
     >
       {notificationHolder}
-      <FilterBar label={t("system.menus.title")}>
-        <Input
-          allowClear
-          prefix={<SearchOutlined />}
-          value={query}
-          placeholder={t("system.menus.search")}
-          aria-label={t("system.menus.search")}
-          onChange={(event) => setQuery(event.target.value)}
-          data-testid="mzs-menu-search"
-        />
-        <Select
-          value={typeFilter}
-          style={{ minWidth: 140 }}
-          options={[{ value: "", label: t("common.allTypes") }, ...typeOptions]}
-          onChange={setTypeFilter}
-          data-testid="mzs-menu-type-filter"
-          aria-label={t("system.menus.column.type")}
-        />
-      </FilterBar>
       {menusQuery.isLoading ? (
         <Skeleton active aria-label={t("common.loading")} paragraph={{ rows: 6 }} />
       ) : menusQuery.isError ? (

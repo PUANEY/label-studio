@@ -5,7 +5,8 @@ import { useDismissTerminalJobs, useJobAction, useJobs, usePermissions } from ".
 import { translateErrorCode, useI18n, type I18nKey } from "../../i18n";
 import { zhCN } from "../../i18n/dictionary";
 import type { Job, JobActionCode, JobKind, JobState } from "../../types";
-import { EmptyState, FilterBar, PageHeader, StatusTag, type StatusTone } from "../../ui";
+import { EmptyState, FilterBar, StatusTag, type StatusTone } from "../../ui";
+import { PageLayout } from "../PageLayout";
 import { useErrorMessage } from "../StateViews";
 
 const stateOptions = ["all", "active", "paused", "succeeded", "terminal", "failed"] as const;
@@ -130,54 +131,48 @@ export const TaskCenterContent = ({ compact = false }: { compact?: boolean }) =>
     </Flex>
   );
 
-  return (
-    <Flex vertical gap={compact ? 12 : 24} data-testid="mzs-task-center">
-      {noticeHolder}
-      {compact ? (
-        <Flex justify="space-between" align="center" gap={8} wrap="wrap">
-          <Typography.Text strong>{t("jobs.title")}</Typography.Text>
-          {controls}
-        </Flex>
-      ) : (
-        <PageHeader title={t("jobs.title")} actions={controls} />
-      )}
-      <Flex vertical gap={8}>
-        <FilterBar label={t("common.status")}>
-          {stateOptions.map((option) => (
-            <Button
-              key={option}
-              size="small"
-              type={state === option ? "primary" : "default"}
-              aria-pressed={state === option}
-              data-testid={`mzs-jobs-state-${option}`}
-              onClick={() => {
-                setState(option);
-                setPage(1);
-              }}
-            >
-              {t(`jobs.filter.${option}`)}
-            </Button>
-          ))}
-        </FilterBar>
-        <FilterBar label={t("jobs.kind.all")}>
-          {kinds.map((option) => (
-            <Button
-              key={option}
-              size="small"
-              type={selectedKind === option ? "primary" : "default"}
-              aria-pressed={selectedKind === option}
-              data-testid={`mzs-jobs-kind-${option}`}
-              onClick={() => {
-                setKind(option);
-                setPage(1);
-              }}
-            >
-              {t(`jobs.kind.${option}`)}
-            </Button>
-          ))}
-        </FilterBar>
-      </Flex>
+  const filters = (
+    <Flex vertical={compact} justify={compact ? undefined : "center"} wrap="wrap" gap={8}>
+      <FilterBar label={t("common.status")}>
+        {stateOptions.map((option) => (
+          <Button
+            key={option}
+            size="small"
+            type={state === option ? "primary" : "default"}
+            aria-pressed={state === option}
+            data-testid={`mzs-jobs-state-${option}`}
+            onClick={() => {
+              setState(option);
+              setPage(1);
+            }}
+          >
+            {t(`jobs.filter.${option}`)}
+          </Button>
+        ))}
+      </FilterBar>
+      <FilterBar label={t("jobs.kind.all")}>
+        {kinds.map((option) => (
+          <Button
+            key={option}
+            size="small"
+            type={selectedKind === option ? "primary" : "default"}
+            aria-pressed={selectedKind === option}
+            data-testid={`mzs-jobs-kind-${option}`}
+            onClick={() => {
+              setKind(option);
+              setPage(1);
+            }}
+          >
+            {t(`jobs.kind.${option}`)}
+          </Button>
+        ))}
+      </FilterBar>
+    </Flex>
+  );
 
+  const content = (
+    <>
+      {noticeHolder}
       <Flex vertical gap={12} style={compact ? { maxHeight: 420, overflowY: "auto" } : undefined}>
         {jobs.isLoading ? (
           <Flex justify="center" align="center" gap={8} role="status">
@@ -277,6 +272,21 @@ export const TaskCenterContent = ({ compact = false }: { compact?: boolean }) =>
           onChange={setPage}
         />
       )}
+    </>
+  );
+
+  return compact ? (
+    <Flex vertical gap={12} data-testid="mzs-task-center">
+      <Flex justify="space-between" align="center" gap={8} wrap="wrap">
+        <Typography.Text strong>{t("jobs.title")}</Typography.Text>
+        {controls}
+      </Flex>
+      {filters}
+      {content}
     </Flex>
+  ) : (
+    <PageLayout title={t("jobs.title")} actions={controls} filters={filters} data-testid="mzs-task-center">
+      {content}
+    </PageLayout>
   );
 };

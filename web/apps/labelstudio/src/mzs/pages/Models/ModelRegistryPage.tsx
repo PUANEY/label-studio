@@ -31,17 +31,8 @@ import {
 import { NoPermissionState, useErrorMessage } from "../../components/StateViews";
 import { formatDateTime, useI18n } from "../../i18n";
 import type { Compatibility, ModelAdapter, ModelEndpoint, ModelStatus } from "../../types";
-import {
-  DangerConfirm,
-  DataTable,
-  EmptyState,
-  FilterBar,
-  FormModal,
-  PageHeader,
-  StatusTag,
-  type StatusTone,
-} from "../../ui";
-import layout from "../../ui/layout.module.css";
+import { DangerConfirm, DataTable, EmptyState, FilterBar, FormModal, StatusTag, type StatusTone } from "../../ui";
+import { PageLayout } from "../../components/PageLayout";
 
 const ADAPTERS = ["native_v1", "ls_ml"] as const;
 const STATUSES = ["healthy", "unhealthy", "stale", "unknown", "disabled"] as const;
@@ -391,63 +382,65 @@ export const ModelRegistryPage = () => {
   }
 
   return (
-    <div className={layout.pageStack}>
+    <PageLayout
+      title={t("models.title")}
+      description={t("models.description")}
+      actions={
+        canManage && (
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={() => openEditor(null)}
+            data-testid="mzs-model-create"
+          >
+            {t("models.create")}
+          </Button>
+        )
+      }
+      filters={
+        <FilterBar label={t("models.title")}>
+          <Input.Search
+            allowClear
+            value={query}
+            aria-label={t("models.search")}
+            placeholder={t("models.search")}
+            style={{ width: "min(200px, 100%)" }}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setPage(1);
+            }}
+            data-testid="mzs-model-search"
+          />
+          <Select
+            allowClear
+            value={adapter}
+            options={adapterOptions}
+            placeholder={t("models.filter.adapter")}
+            onChange={(value) => {
+              setAdapter(value);
+              setPage(1);
+            }}
+            aria-label={t("models.column.adapter")}
+            data-testid="mzs-model-adapter-filter"
+            style={{ minWidth: 160 }}
+          />
+          <Select
+            allowClear
+            value={status}
+            options={STATUSES.map((value) => ({ value, label: healthLabel(value) }))}
+            placeholder={t("models.filter.status")}
+            onChange={(value) => {
+              setStatus(value);
+              setPage(1);
+            }}
+            aria-label={t("models.column.health")}
+            data-testid="mzs-model-status-filter"
+            style={{ minWidth: 140 }}
+          />
+        </FilterBar>
+      }
+    >
       {noticeHolder}
-      <PageHeader
-        title={t("models.title")}
-        description={t("models.description")}
-        actions={
-          canManage && (
-            <Button
-              type="primary"
-              icon={<PlusOutlined />}
-              onClick={() => openEditor(null)}
-              data-testid="mzs-model-create"
-            >
-              {t("models.create")}
-            </Button>
-          )
-        }
-      />
-      <FilterBar label={t("models.title")}>
-        <Input.Search
-          allowClear
-          value={query}
-          aria-label={t("models.search")}
-          placeholder={t("models.search")}
-          onChange={(event) => {
-            setQuery(event.target.value);
-            setPage(1);
-          }}
-          data-testid="mzs-model-search"
-        />
-        <Select
-          allowClear
-          value={adapter}
-          options={adapterOptions}
-          placeholder={t("models.filter.adapter")}
-          onChange={(value) => {
-            setAdapter(value);
-            setPage(1);
-          }}
-          aria-label={t("models.column.adapter")}
-          data-testid="mzs-model-adapter-filter"
-          style={{ minWidth: 160 }}
-        />
-        <Select
-          allowClear
-          value={status}
-          options={STATUSES.map((value) => ({ value, label: healthLabel(value) }))}
-          placeholder={t("models.filter.status")}
-          onChange={(value) => {
-            setStatus(value);
-            setPage(1);
-          }}
-          aria-label={t("models.column.health")}
-          data-testid="mzs-model-status-filter"
-          style={{ minWidth: 140 }}
-        />
-      </FilterBar>
       {modelsQuery.isError ? (
         <Alert
           showIcon
@@ -694,6 +687,6 @@ export const ModelRegistryPage = () => {
           </Flex>
         </DangerConfirm>
       )}
-    </div>
+    </PageLayout>
   );
 };

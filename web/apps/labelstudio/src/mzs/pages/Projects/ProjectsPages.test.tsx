@@ -20,6 +20,7 @@ const I18nModule = await import("../../i18n");
 /** 共享进程里跑多个测试文件：用完恢复初始 locale，避免污染原生英文断言。 */
 const initialLocale = I18nModule.getLocale();
 const ApiProviderModule = await import("../../../providers/ApiProvider");
+const { ProjectContext } = await import("../../../providers/ProjectProvider");
 const { LEAVE_BLOCKER_KEY, leaveBlockerCallback } = await import("../../../components/LeaveBlocker/LeaveBlocker");
 
 const productionProjectRoutes = async () => {
@@ -155,7 +156,23 @@ describe("mzs project pages", () => {
     await waitFor(() => expect(new URLSearchParams(history.location.search).has("settingsProjectId")).toBe(false));
   });
 
-  it("returns to the previous data page and keeps its query", async () => {
+  it("opens settings from the Data Manager header without navigating away from the task", async () => {
+    const { DataManagerPage } = await import("../../../pages/DataManager/DataManager");
+    const openSettings = mock(() => undefined);
+    const path = "/projects/44/data?task=25&tab=2#task";
+    const { history } = await renderPage(
+      <ProjectContext.Provider value={{ project: { id: 44 } } as React.ContextType<typeof ProjectContext>}>
+        <DataManagerPage.context openSettings={openSettings} />
+      </ProjectContext.Provider>,
+      path,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "设置" }));
+    expect(openSettings).toHaveBeenCalledTimes(1);
+    expect(history.location).toMatchObject({ pathname: "/projects/44/data", search: "?task=25&tab=2", hash: "#task" });
+    expect(history.length).toBe(2);
+  });
+
+  it("opens the legacy URL as a dialog and returns to the previous data page with its query", async () => {
     const { ProjectSettingsPage } = await import("./ProjectSettingsPage");
     const { Route } = await import("react-router-dom");
     const { history } = await renderPage(
@@ -165,7 +182,8 @@ describe("mzs project pages", () => {
       undefined,
       "/projects/44/data?tab=2",
     );
-    await userEvent.click(await screen.findByTestId("mzs-settings-back"));
+    expect(await screen.findByRole("dialog")).toContainElement(await screen.findByTestId("mzs-settings-general"));
+    await userEvent.click(screen.getByTestId("mzs-settings-close"));
     expect(history.location).toMatchObject({ pathname: "/projects/44/data", search: "?tab=2" });
   });
 
@@ -178,7 +196,7 @@ describe("mzs project pages", () => {
       null,
     );
     await userEvent.type(await screen.findByTestId("mzs-settings-title"), " draft");
-    await userEvent.click(screen.getByTestId("mzs-settings-back"));
+    await userEvent.click(screen.getByTestId("mzs-settings-close"));
     await userEvent.click(await screen.findByTestId("mzs-unsaved-discard"));
 
     expect(await screen.findByTestId("mzs-projects-table")).toBeTruthy();
@@ -193,7 +211,7 @@ describe("mzs project pages", () => {
     const unload = new Event("beforeunload", { cancelable: true });
     expect(window.dispatchEvent(unload)).toBe(false);
 
-    await userEvent.click(screen.getByTestId("mzs-settings-back"));
+    history.goBack();
     await userEvent.click(await screen.findByTestId("mzs-unsaved-keep"));
     expect(history.location.pathname).toBe("/projects/44/settings");
     expect(title).toHaveValue("导入功能自动化测试 draft");

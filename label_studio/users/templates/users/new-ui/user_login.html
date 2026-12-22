@@ -37,18 +37,13 @@
           {{ error }}
         </p>
       {% endfor %}
-      <div class="form-group">
-        <input type="checkbox" id="persist_session" name="persist_session" class="lsf-checkbox-ls" checked="checked" style="width: auto;" />
+      <div class="auth-remember">
+        <input type="checkbox" id="persist_session" name="persist_session" {% if not form.is_bound or form.persist_session.value %}checked{% endif %}>
         <label for="persist_session">{% mzs_t 'login.keep_logged_in' %}</label>
       </div>
       <button type="submit" aria-label="{% mzs_t 'login.log_in_button' %}" class="login-button">{% mzs_t 'login.log_in_button' %}</button>
     </form>
     {% include 'users/new-ui/auth_assets.html' %}
+    {% include 'users/new-ui/auth_signup_link.html' %}
   </div>
-  {% if not settings.DISABLE_SIGNUP_WITHOUT_LINK %}
-  <div class="text-wrapper">
-    <p class="">{% mzs_t 'login.no_account_prompt' %}</p>
-    <a href="{% url 'user-signup' %}{% querystring %}">{% mzs_t 'login.sign_up_link' %}</a>
-  </div>
-  {% endif %}
 {% endblock %}

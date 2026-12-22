@@ -1,4 +1,4 @@
-import { Button, Checkbox, Input, Select } from "../mzs/ui/antd";
+import { Button, Input, Select } from "../mzs/ui/antd";
 import { useLayoutEffect, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -62,13 +62,6 @@ function renderControl({ native, label }: AuthControl) {
   if (native instanceof HTMLSelectElement) {
     return <ReferralSelect native={native} label={label} />;
   }
-  if (native.type === "checkbox") {
-    return (
-      <Checkbox id={id} name={name} value={native.value} defaultChecked={native.checked} disabled={disabled}>
-        {label?.textContent}
-      </Checkbox>
-    );
-  }
   return (
     <Input
       id={id}
@@ -87,7 +80,7 @@ function renderControl({ native, label }: AuthControl) {
 function AuthIsland({ controls }: { controls: AuthControl[] }) {
   useLayoutEffect(() => {
     // Swap controls only after React commits. If mounting fails, the native form is still usable.
-    const restore = controls.map(({ native, mount, label }) => {
+    const restore = controls.map(({ native, mount }) => {
       mount.hidden = false;
       if (native instanceof HTMLSelectElement) {
         const id = native.id;
@@ -99,10 +92,8 @@ function AuthIsland({ controls }: { controls: AuthControl[] }) {
         };
       }
       native.remove();
-      if (native instanceof HTMLInputElement && native.type === "checkbox") label?.remove();
       return () => {
         mount.after(native);
-        if (native instanceof HTMLInputElement && native.type === "checkbox" && label) native.after(label);
       };
     });
     return () => {
@@ -119,7 +110,9 @@ function AuthIsland({ controls }: { controls: AuthControl[] }) {
 const form = document.querySelector<HTMLFormElement>("form[data-mzs-auth]");
 if (form && !form.contains(document.activeElement)) {
   const controls = Array.from(
-    form.querySelectorAll<NativeControl>('input:not([type="hidden"]), select, button[type="submit"]'),
+    form.querySelectorAll<NativeControl>(
+      'input:not([type="hidden"], [type="checkbox"]), select, button[type="submit"]',
+    ),
   ).map((native) => {
     const mount = document.createElement("div");
     mount.className = "mzs-auth-control";

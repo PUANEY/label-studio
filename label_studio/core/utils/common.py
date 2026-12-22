@@ -156,10 +156,8 @@ def custom_exception_handler(exc, context):
         logger.debug(exc_tb)
         # The exception text can name internal resources (cloud SDK errors name the calling identity and the
         # resource), so clients get it only in debug setups. Otherwise the error id finds it in logs and Sentry.
-        if settings.DEBUG or settings.DEBUG_MODAL_EXCEPTIONS:
-            response_data['detail'] = str(exc)
-        else:
-            response_data['detail'] = UNHANDLED_ERROR_DETAIL
+        show_exception = settings.DEBUG or settings.DEBUG_MODAL_EXCEPTIONS
+        response_data['detail'] = str(exc) if show_exception else UNHANDLED_ERROR_DETAIL
         if not settings.DEBUG_MODAL_EXCEPTIONS:
             exc_tb = None
         response_data['exc_info'] = exc_tb
@@ -177,6 +175,8 @@ def custom_exception_handler(exc, context):
             )
             response = Response(status=status.HTTP_400_BAD_REQUEST, data=response_data)
         else:
+            if not show_exception:
+                response_data['detail_code'] = 'UNHANDLED_ERROR'
             response = Response(status=status.HTTP_500_INTERNAL_SERVER_ERROR, data=response_data)
 
     return response

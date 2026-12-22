@@ -4,6 +4,7 @@ import { WarningCircleIcon } from "@humansignal/icons";
 import { cn } from "../../utils/bem";
 import { copyText } from "../../utils/helpers";
 import { Button } from "@humansignal/ui";
+import { useI18n } from "../../mzs/i18n";
 import { Space } from "../Space/Space";
 import "./Error.prefix.css";
 
@@ -19,6 +20,7 @@ export const ErrorWrapper = ({
   possum = false,
   minimal = false,
 }) => {
+  const { t } = useI18n();
   const preparedStackTrace = useMemo(() => {
     return (stacktrace ?? "").trim();
   }, [stacktrace]);
@@ -76,8 +78,8 @@ export const ErrorWrapper = ({
       {!minimal && (version || errorId) && (
         <div className={cn("error-message").elem("version").toClassName()}>
           <Space>
-            {version && `Version: ${version}`}
-            {errorId && `Error ID: ${errorId}`}
+            {version && t("system.errorVersion", { version })}
+            {errorId && t("system.errorId", { id: errorId })}
           </Space>
         </div>
       )}
@@ -90,21 +92,13 @@ export const ErrorWrapper = ({
                 disabled={copied}
                 onClick={copyStacktrace}
                 className="w-[100px]"
-                aria-label="Copy error stacktrace"
+                aria-label={t("system.copyErrorStack")}
               >
-                {copied ? "Copied" : "Copy Stacktrace"}
+                {t(copied ? "system.errorStackCopied" : "system.copyErrorStack")}
               </Button>
             )}
-            {onGoBack && (
-              <Button onClick={onGoBack} aria-label="Go back">
-                Go Back
-              </Button>
-            )}
-            {onReload && (
-              <Button onClick={onReload} aria-label="Reload page">
-                Reload
-              </Button>
-            )}
+            {onGoBack && <Button onClick={onGoBack}>{t("system.errorGoBack")}</Button>}
+            {onReload && <Button onClick={onReload}>{t("system.errorReload")}</Button>}
           </Space>
         </div>
       )}

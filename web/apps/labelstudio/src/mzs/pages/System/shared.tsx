@@ -4,7 +4,7 @@ import { CaretLeftIcon, CaretRightIcon } from "@phosphor-icons/react";
 import { Button, Card, Flex, Typography } from "antd5";
 import type { ReactNode } from "react";
 import { useI18n } from "../../i18n";
-import { FilterBar, PageHeader } from "../../ui";
+import { PageLayout } from "../../components/PageLayout";
 
 export const SystemPageLayout = ({
   title,
@@ -21,16 +21,14 @@ export const SystemPageLayout = ({
 }) => {
   useUpdatePageTitle(title);
   return (
-    <Flex vertical gap={24} className="mzs-page-layout mzs-page-frame p-wide" data-testid="mzs-system-page">
-      <PageHeader title={title} actions={actions} />
+    <PageLayout title={title} actions={actions} filters={filters} data-testid="mzs-system-page">
       <Card>
         <Flex vertical gap={16}>
-          {filters && <FilterBar label={title}>{filters}</FilterBar>}
           {children}
           {footer}
         </Flex>
       </Card>
-    </Flex>
+    </PageLayout>
   );
 };
 

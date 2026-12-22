@@ -1,9 +1,9 @@
 .search {
-  width: min(100%, 260px);
+  width: min(100%, 180px);
 }
 
 .filter {
-  min-width: 152px;
+  min-width: 120px;
 }
 
 .detail {

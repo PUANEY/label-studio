@@ -12,7 +12,7 @@ import { API_CONFIG } from "../config/ApiConfig";
 import { absoluteURL, isDefined } from "../utils/helpers";
 import { ToastType, useToast } from "@humansignal/ui";
 import { statusToErrorCode, translateErrorCode } from "@humansignal/core/lib/i18n/errors";
-import { t } from "../mzs/i18n";
+import { t, useI18n } from "../mzs/i18n";
 import { captureException } from "../config/Sentry";
 
 // Duration for toast errors
@@ -38,19 +38,36 @@ export type ApiEndpoints = keyof typeof API.methods;
 
 let apiLocked = false;
 
+type ApiDialogError = {
+  details: FormattedError;
+  isRuntime: boolean;
+  isUnhandled: boolean;
+  errorId?: string;
+};
+
 /** What the error dialog shows for an API error, and whether the user can close it. */
 const apiErrorDialog = (
-  errorDetails: FormattedError | null,
+  apiError: ApiDialogError | null,
+  t: ReturnType<typeof useI18n>["t"],
 ): { error: ErrorDialogContent | null; closable: boolean } => {
-  if (!errorDetails) return { error: null, closable: true };
-  const { isShutdown, title, message, stacktrace, ...formattedError } = errorDetails;
+  if (!apiError) return { error: null, closable: true };
+  const { details, isRuntime, isUnhandled, errorId } = apiError;
+  const { isShutdown, title, message, stacktrace, ...formattedError } = details;
   if (isShutdown) {
     return {
       error: { possum: false, title: t("system.connectionRefused"), message: t("system.serverNotResponding") },
       closable: false,
     };
   }
-  return { error: { ...formattedError, title, message }, closable: true };
+  return {
+    error: {
+      ...formattedError,
+      title: isRuntime ? t("system.runtimeError") : title,
+      message: isUnhandled ? t("system.internalServerError") : message,
+      errorId,
+    },
+    closable: true,
+  };
 };
 
 /**
@@ -59,8 +76,9 @@ const apiErrorDialog = (
  */
 export const ApiProvider = forwardRef<ApiContextType, PropsWithChildren<Record<string, never>>>(({ children }, ref) => {
   const toast = useToast();
-  const [apiError, setApiError] = useState<FormattedError | null>(null);
-  const errorDialog = apiErrorDialog(apiError);
+  const { t: translate } = useI18n();
+  const [apiError, setApiError] = useState<ApiDialogError | null>(null);
+  const errorDialog = apiErrorDialog(apiError, translate);
 
   /**
    * Handles errors with Label Studio-specific logic including:
@@ -100,7 +118,17 @@ export const ApiProvider = forwardRef<ApiContextType, PropsWithChildren<Record<s
       } else {
         // Show modal for validation errors or non-4xx
         // One error dialog at a time: the first stays until the user closes it
-        setApiError((current) => current ?? errorDetails);
+        const isUnhandled = (status ?? result.status) === 500 && result.response?.detail_code === "UNHANDLED_ERROR";
+        const errorId = result.response?.id;
+        setApiError(
+          (current) =>
+            current ?? {
+              details: errorDetails,
+              isRuntime: Boolean(result.error),
+              isUnhandled,
+              errorId: isUnhandled && typeof errorId === "string" ? errorId : undefined,
+            },
+        );
       }
     },
     [toast],

@@ -29,8 +29,8 @@ import {
 import { useErrorMessage } from "../../components/StateViews";
 import { formatDateTime, useI18n } from "../../i18n";
 import type { SystemUser } from "../../types";
-import { DangerConfirm, DataTable, EmptyState, FilterBar, PageHeader, StatusTag } from "../../ui";
-import layout from "../../ui/layout.module.css";
+import { DangerConfirm, DataTable, EmptyState, FilterBar, StatusTag } from "../../ui";
+import { PageLayout } from "../../components/PageLayout";
 
 const PAGE_SIZE_DEFAULT = 20;
 
@@ -264,62 +264,65 @@ export const SystemUsersPage = () => {
   const saveButtonProps = { disabled: saving, "data-testid": "mzs-user-save" };
 
   return (
-    <div className={layout.pageStack} data-testid="mzs-system-page">
-      {noticeHolder}
-      <PageHeader
-        title={title}
-        actions={
-          canManageUsers && (
-            <Button type="primary" onClick={() => openEditor(null)} data-testid="mzs-user-create">
-              {t("system.users.create")}
-            </Button>
-          )
-        }
-      />
-      <FilterBar label={title}>
-        <Input.Search
-          allowClear
-          value={query}
-          aria-label={t("system.users.search")}
-          placeholder={t("system.users.search")}
-          onChange={(event) => {
-            setQuery(event.target.value);
-            setPage(1);
-          }}
-          data-testid="mzs-user-search"
-        />
-        <Select
-          value={enabledFilter}
-          options={[
-            { value: "", label: t("common.allStatus") },
-            { value: "true", label: t("common.enabled") },
-            { value: "false", label: t("common.disabled") },
-          ]}
-          onChange={(value) => {
-            setEnabledFilter(value);
-            setPage(1);
-          }}
-          aria-label={t("common.status")}
-          data-testid="mzs-user-status-filter"
-          style={{ minWidth: 140 }}
-        />
-        {canAssignRoles && (
-          <Select
-            value={roleFilter}
-            options={[
-              { value: "" as const, label: t("common.allRoles") },
-              ...roles.map((role) => ({ value: role.id, label: role.name })),
-            ]}
-            onChange={(value) => {
-              setRoleFilter(value);
+    <PageLayout
+      data-testid="mzs-system-page"
+      title={title}
+      actions={
+        canManageUsers && (
+          <Button type="primary" onClick={() => openEditor(null)} data-testid="mzs-user-create">
+            {t("system.users.create")}
+          </Button>
+        )
+      }
+      filters={
+        <FilterBar label={title}>
+          <Input.Search
+            allowClear
+            value={query}
+            aria-label={t("system.users.search")}
+            placeholder={t("system.users.search")}
+            style={{ width: "min(200px, 100%)" }}
+            onChange={(event) => {
+              setQuery(event.target.value);
               setPage(1);
             }}
-            aria-label={t("system.users.column.roles")}
-            data-testid="mzs-user-role-filter"
+            data-testid="mzs-user-search"
+          />
+          <Select
+            value={enabledFilter}
+            options={[
+              { value: "", label: t("common.allStatus") },
+              { value: "true", label: t("common.enabled") },
+              { value: "false", label: t("common.disabled") },
+            ]}
+            onChange={(value) => {
+              setEnabledFilter(value);
+              setPage(1);
+            }}
+            aria-label={t("common.status")}
+            data-testid="mzs-user-status-filter"
             style={{ minWidth: 140 }}
           />
-        )}
-      </FilterBar>
+          {canAssignRoles && (
+            <Select
+              value={roleFilter}
+              options={[
+                { value: "" as const, label: t("common.allRoles") },
+                ...roles.map((role) => ({ value: role.id, label: role.name })),
+              ]}
+              onChange={(value) => {
+                setRoleFilter(value);
+                setPage(1);
+              }}
+              aria-label={t("system.users.column.roles")}
+              data-testid="mzs-user-role-filter"
+              style={{ minWidth: 140 }}
+            />
+          )}
+        </FilterBar>
+      }
+    >
+      {noticeHolder}
       {usersQuery.isError ? (
         <div data-testid="mzs-error-state">
           <Alert
@@ -474,6 +477,6 @@ export const SystemUsersPage = () => {
           </span>
         </DangerConfirm>
       )}
-    </div>
+    </PageLayout>
   );
 };

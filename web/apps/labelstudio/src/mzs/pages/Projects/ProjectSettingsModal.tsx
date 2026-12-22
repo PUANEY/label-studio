@@ -27,6 +27,8 @@ import { Alert, Button, Card, ColorPicker, Form, Input, Radio, Spin, Switch, Tab
 import { PrelabelPolicySection, type PrelabelPolicyDraft } from "../../features/prelabel";
 import styles from "./settings.module.css";
 import { useI18n, type I18nKey } from "../../i18n";
+import { mzsRoutes } from "../../routes";
+import { settingsTitle } from "../../../pages/Settings/titles";
 import type { Compatibility, Job, ModelBinding, ProjectDetail, PurgeKind, PurgePreview } from "../../types";
 import { parseLabels, validateLabelConfig } from "./templates";
 
@@ -699,6 +701,24 @@ export const ProjectSettingsContent = ({ controller }: { controller: ProjectSett
         }))}
       />
       {controller.saveError && !controller.pending && <Alert type="error" showIcon message={controller.saveError} />}
+      {!controller.saving && !controller.pending && (
+        <div className="flex flex-wrap gap-base">
+          {access.data?.permissions.includes("storages.manage") && (
+            <Link
+              to={mzsRoutes.projectSettings(detail.project.id, "storage")}
+              data-testid="mzs-settings-native-storage"
+            >
+              {settingsTitle("Cloud Storage")}
+            </Link>
+          )}
+          <Link
+            to={mzsRoutes.projectSettings(detail.project.id, "webhooks")}
+            data-testid="mzs-settings-native-webhooks"
+          >
+            {settingsTitle("Webhooks")}
+          </Link>
+        </div>
+      )}
     </Form>
   );
 };

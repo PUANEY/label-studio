@@ -1,4 +1,4 @@
-import { Button, buttonVariant, ModalWindow, ToastContext, ToastType, Spinner } from "@humansignal/ui";
+import { Button, ModalWindow, ToastContext, ToastType, Spinner } from "@humansignal/ui";
 import { Button as AntButton, Layout, Modal as AntModal, Tooltip as AntTooltip } from "antd5";
 import { ArrowLeftIcon, CaretLeftIcon, CaretRightIcon } from "@phosphor-icons/react";
 import keymaster from "keymaster";
@@ -7,7 +7,6 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncE
 import { createTitleFromSegments, useUpdatePageTitle } from "@humansignal/core";
 import { useI18n as useSdkI18n } from "@humansignal/core/lib/i18n";
 import { generatePath, useHistory } from "react-router";
-import { Link, NavLink } from "react-router-dom";
 import { Space } from "../../components/Space/Space";
 import { useAPI } from "../../providers/ApiProvider";
 import { useProject } from "../../providers/ProjectProvider";
@@ -153,12 +152,20 @@ export const DataManagerPage = ({ ...props }) => {
   useUpdatePageTitle(
     createTitleFromSegments([project?.title, t(dmMode === "explorer" ? "dm.dataTitle" : "dm.labeling")]),
   );
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsProjectId, setSettingsProjectId] = useState(null);
   const [loading, setLoading] = useState(!window.DataManager || !window.LabelStudio);
   const dataManagerRef = useRef();
   /** Bumped in destroyDM so in-flight init after unmount cannot construct a detached DM. */
   const initGenerationRef = useRef(0);
   const projectId = project?.id;
+  const openSettings = useCallback(() => {
+    if (projectId != null && settingsAccess.current.canChangeSettings) setSettingsProjectId(projectId);
+  }, [projectId]);
+
+  useEffect(() => {
+    setContextProps({ dmRef: dmInstance, openSettings });
+    return () => setContextProps(null);
+  }, [dmInstance, openSettings, setContextProps]);
 
   const init = useCallback(async () => {
     if (!window.LabelStudio || accessLoading) return;
@@ -243,10 +250,7 @@ export const DataManagerPage = ({ ...props }) => {
       }
     });
 
-    // 设置入口复用统一弹窗（审计 P1-4）；旧深链 /projects/:id/settings 仍可直接访问。
-    dataManager.on("settingsClicked", () => {
-      if (settingsAccess.current.canChangeSettings) setSettingsOpen(true);
-    });
+    dataManager.on("settingsClicked", openSettings);
 
     dataManager.on("importClicked", () => {
       history.push(buildLink("/data/import", { id: params?.id ?? project?.id }));
@@ -314,9 +318,7 @@ export const DataManagerPage = ({ ...props }) => {
         });
       });
     }
-
-    setContextProps({ dmRef: dataManager });
-  }, [projectId, accessLoading]);
+  }, [projectId, accessLoading, openSettings]);
 
   const destroyDM = useCallback(() => {
     initGenerationRef.current += 1;
@@ -327,6 +329,7 @@ export const DataManagerPage = ({ ...props }) => {
     setDmInstance(null);
     setDmMode("explorer");
     setDeliverySelection(null);
+    setSettingsProjectId(null);
     // Allow re-init if the same root node is reused across projects.
     if (root.current?.dataset?.dmInitialized) {
       delete root.current.dataset.dmInitialized;
@@ -386,11 +389,11 @@ export const DataManagerPage = ({ ...props }) => {
         />
       )}
 
-      {canChangeSettings && settingsOpen && projectId !== undefined && (
+      {canChangeSettings && settingsProjectId != null && settingsProjectId === projectId && (
         <ProjectSettingsModal
           projectId={projectId}
           onProjectSaved={() => fetchProject(projectId, true)}
-          onClose={() => setSettingsOpen(false)}
+          onClose={() => setSettingsProjectId(null)}
         />
       )}
     </>
@@ -402,16 +405,12 @@ DataManagerPage.pages = {
   ExportPage,
   ImportModal,
 };
-DataManagerPage.context = ({ dmRef }) => {
+DataManagerPage.context = ({ dmRef, openSettings }) => {
   const { t } = useI18n();
   const { project } = useProject();
   const { has, isError } = usePermissions();
   const [mode, setMode] = useState(dmRef?.mode ?? "explorer");
   const [instructionsTitle, setInstructionsTitle] = useState(null);
-
-  const links = {
-    "/settings": t("dm.settings"),
-  };
 
   const updateCrumbs = (currentMode) => {
     const isExplorer = currentMode === "explorer";
@@ -459,19 +458,11 @@ DataManagerPage.context = ({ dmRef }) => {
         </Button>
       )}
 
-      {!isError &&
-        has("projects.change") &&
-        Object.entries(links).map(([path, label]) => (
-          <Link
-            key={path}
-            tag={NavLink}
-            className={buttonVariant({ size: "small", look: "outlined" })}
-            to={`/projects/${project.id}${path}`}
-            data-external
-          >
-            {label}
-          </Link>
-        ))}
+      {!isError && has("projects.change") && openSettings && (
+        <Button size="small" look="outlined" onClick={openSettings} data-testid="mzs-dm-project-settings">
+          {t("dm.settings")}
+        </Button>
+      )}
       <ModalWindow
         open={instructionsTitle !== null}
         onOpenChange={(open) => !open && setInstructionsTitle(null)}

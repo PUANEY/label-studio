@@ -9,8 +9,8 @@ import { useAccess, useDeliveries, usePermissions, useProjects } from "../../api
 import { useErrorMessage } from "../../components/StateViews";
 import { formatBytes, formatDateTime, useI18n } from "../../i18n";
 import type { Delivery, JobState } from "../../types";
-import { DangerConfirm, DataTable, EmptyState, FilterBar, PageHeader, StatusTag } from "../../ui";
-import layout from "../../ui/layout.module.css";
+import { DangerConfirm, DataTable, EmptyState, FilterBar, StatusTag } from "../../ui";
+import { PageLayout } from "../../components/PageLayout";
 import styles from "./DeliveryCenterPage.module.css";
 import { DeliveryCreateModal } from "./DeliveryCreateModal";
 import { DeliveryDetail } from "./DeliveryDetail";
@@ -170,21 +170,17 @@ export function DeliveryCenterPage() {
     );
 
   return (
-    <main className={layout.pageStack}>
-      <PageHeader
-        title={t("deliveries.title")}
-        description={t("deliveries.description")}
-        actions={
-          canCreate && (
+    <PageLayout
+      as="main"
+      title={t("deliveries.title")}
+      description={t("deliveries.description")}
+      actions={
+        <>
+          {canCreate && (
             <Button type="primary" onClick={() => setCreating(true)} data-testid="mzs-delivery-create">
               {t("deliveries.create")}
             </Button>
-          )
-        }
-      />
-      <FilterBar
-        label={t("deliveries.search")}
-        actions={
+          )}
           <Button
             icon={<ArrowClockwiseIcon />}
             aria-label={t("jobs.refresh")}
@@ -192,49 +188,53 @@ export function DeliveryCenterPage() {
             loading={deliveries.isFetching}
             data-testid="mzs-delivery-refresh"
           />
-        }
-      >
-        <Input
-          className={styles.search}
-          value={query.get("q") ?? ""}
-          maxLength={255}
-          allowClear
-          placeholder={t("deliveries.search")}
-          aria-label={t("deliveries.search")}
-          onChange={(e) => updateList({ q: e.target.value, page: undefined })}
-          data-testid="mzs-delivery-search"
-        />
-        <Select
-          className={styles.filter}
-          value={scope.project_id}
-          allowClear
-          placeholder={t("deliveries.filter.project")}
-          aria-label={t("deliveries.column.project")}
-          options={projectRows.map(({ id, title }) => ({ value: id, label: title }))}
-          onChange={(project) => updateList({ project, page: undefined })}
-          data-testid="mzs-delivery-project-filter"
-        />
-        <Select
-          className={styles.filter}
-          value={scope.format}
-          allowClear
-          placeholder={t("deliveries.filter.format")}
-          aria-label={t("deliveries.column.format")}
-          options={FORMATS.map((format) => ({ value: format, label: format }))}
-          onChange={(format) => updateList({ format, page: undefined })}
-          data-testid="mzs-delivery-format-filter"
-        />
-        <Select
-          className={styles.filter}
-          value={scope.status}
-          allowClear
-          placeholder={t("deliveries.filter.status")}
-          aria-label={t("common.status")}
-          options={Object.entries(STATE_LABEL).map(([value, label]) => ({ value, label: t(label) }))}
-          onChange={(status) => updateList({ status, page: undefined })}
-          data-testid="mzs-delivery-status-filter"
-        />
-      </FilterBar>
+        </>
+      }
+      filters={
+        <FilterBar label={t("deliveries.search")}>
+          <Input
+            className={styles.search}
+            value={query.get("q") ?? ""}
+            maxLength={255}
+            allowClear
+            placeholder={t("deliveries.search")}
+            aria-label={t("deliveries.search")}
+            onChange={(e) => updateList({ q: e.target.value, page: undefined })}
+            data-testid="mzs-delivery-search"
+          />
+          <Select
+            className={styles.filter}
+            value={scope.project_id}
+            allowClear
+            placeholder={t("deliveries.filter.project")}
+            aria-label={t("deliveries.column.project")}
+            options={projectRows.map(({ id, title }) => ({ value: id, label: title }))}
+            onChange={(project) => updateList({ project, page: undefined })}
+            data-testid="mzs-delivery-project-filter"
+          />
+          <Select
+            className={styles.filter}
+            value={scope.format}
+            allowClear
+            placeholder={t("deliveries.filter.format")}
+            aria-label={t("deliveries.column.format")}
+            options={FORMATS.map((format) => ({ value: format, label: format }))}
+            onChange={(format) => updateList({ format, page: undefined })}
+            data-testid="mzs-delivery-format-filter"
+          />
+          <Select
+            className={styles.filter}
+            value={scope.status}
+            allowClear
+            placeholder={t("deliveries.filter.status")}
+            aria-label={t("common.status")}
+            options={Object.entries(STATE_LABEL).map(([value, label]) => ({ value, label: t(label) }))}
+            onChange={(status) => updateList({ status, page: undefined })}
+            data-testid="mzs-delivery-status-filter"
+          />
+        </FilterBar>
+      }
+    >
       {notice && (
         <Alert type={notice.type} message={notice.message} showIcon closable onClose={() => setNotice(undefined)} />
       )}
@@ -300,6 +300,6 @@ export function DeliveryCenterPage() {
         {deleting && t("deliveries.deleteConfirm", { name: deleting.name })}
         {deletion.isError && notice?.type === "error" && <Alert type="error" message={notice.message} />}
       </DangerConfirm>
-    </main>
+    </PageLayout>
   );
 }

@@ -4,6 +4,9 @@ import { useStepUp } from "@humansignal/app-common/components/step-up/step-up-pr
 import * as uiModule from "@humansignal/ui";
 import type { ApiContextType } from "@humansignal/core";
 import { ApiProvider, useAPI } from "./ApiProvider";
+import { getLocale, setLocale } from "../mzs/i18n";
+
+const DEFAULT_SERVER_DETAIL = "Internal server error. Share the error ID with your administrator or support team.";
 
 const serverError = (detail: string, status = 500, response: Record<string, unknown> = {}) => {
   const result: Record<string, unknown> = { error: "Internal Server Error", response: { detail, ...response } };
@@ -53,6 +56,42 @@ describe("ApiProvider", () => {
     expect(dialog).toHaveTextContent("Runtime error");
     expect(dialog).toHaveTextContent("The database is on fire");
     expect(showToast).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["zh-CN", "运行时错误", "服务器内部错误。请将错误 ID 提供给管理员或支持团队。", "版本：fixture-1"],
+    ["en-US", "Runtime error", DEFAULT_SERVER_DETAIL, "Version: fixture-1"],
+  ] as const)("localizes structured API errors in %s", async (locale, title, detail, version) => {
+    const previous = getLocale();
+    setLocale(locale);
+    try {
+      renderProvider();
+      await fail(
+        serverError(DEFAULT_SERVER_DETAIL, 500, {
+          detail_code: "UNHANDLED_ERROR",
+          version: "fixture-1",
+          id: "sample-error-id",
+        }),
+      );
+
+      const dialog = await screen.findByTestId("api-error-dialog");
+      for (const text of [title, detail, version, "sample-error-id"]) expect(dialog).toHaveTextContent(text);
+    } finally {
+      setLocale(previous);
+    }
+  });
+
+  it("preserves unmarked response details in Chinese even when they match the default text", async () => {
+    const previous = getLocale();
+    setLocale("zh-CN");
+    try {
+      renderProvider();
+      await fail(serverError(DEFAULT_SERVER_DETAIL));
+
+      expect(await screen.findByTestId("api-error-dialog")).toHaveTextContent(DEFAULT_SERVER_DETAIL);
+    } finally {
+      setLocale(previous);
+    }
   });
 
   it("does not show the server's stack trace", async () => {

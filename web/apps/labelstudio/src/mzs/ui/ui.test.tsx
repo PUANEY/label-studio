@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { PageLayout } from "../components/PageLayout";
 import { Button, Form, Input, Select } from "./antd";
 import { MzsAntProvider } from "./theme";
 import { DangerConfirm, DataTable, EmptyState, FilterBar, FormModal, PageDrawer, PageHeader, StatusTag } from "./index";
@@ -45,6 +46,31 @@ it("renders a page heading, filter controls, an empty action and a readable stat
   expect(screen.getByText("No matches")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Reset search" })).toBeInTheDocument();
   expect(screen.getByText("Ready")).toBeInTheDocument();
+});
+
+it("keeps list filters and top actions in the same header before the list content", () => {
+  const onRefresh = mock(() => {});
+  render(
+    <PageLayout
+      title="Deliveries"
+      description="Track exports"
+      filters={
+        <FilterBar label="Delivery filters">
+          <Input aria-label="Search deliveries" />
+        </FilterBar>
+      }
+      actions={<Button onClick={onRefresh}>Refresh</Button>}
+    >
+      <div>Delivery results</div>
+    </PageLayout>,
+  );
+
+  const header = screen.getByTestId("mzs-list-header");
+  expect(within(header).getByRole("heading", { level: 1, name: "Deliveries" })).toBeInTheDocument();
+  expect(within(header).getByRole("group", { name: "Delivery filters" })).toBeInTheDocument();
+  fireEvent.click(within(header).getByRole("button", { name: "Refresh" }));
+  expect(onRefresh).toHaveBeenCalledTimes(1);
+  expect(header).not.toContainElement(screen.getByText("Delivery results"));
 });
 
 it("forwards controlled pagination and supports explicitly disabling it", () => {
