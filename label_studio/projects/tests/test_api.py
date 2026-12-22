@@ -319,7 +319,7 @@ class TestProjectColorAPI(APITestCase):
         assert self.project.color is None
 
     def test_rejects_invalid_color_formats_without_changing_stored_color(self):
-        for color in ('#FFF', '#FF750F8', '#GG750F', 'red', ''):
+        for color in ('#FFF', '#FF750F8', '#GG750F', '#+1234567', '#1234_567', '#１２３４５６７８', 'red', ''):
             with self.subTest(color=color):
                 response = self.client.patch(
                     f'/api/projects/{self.project.id}/', {'color': color}, format='json'

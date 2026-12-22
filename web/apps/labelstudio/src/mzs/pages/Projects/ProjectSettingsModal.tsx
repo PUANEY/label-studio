@@ -66,17 +66,21 @@ interface TabProps {
 const GeneralTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) => {
   const { t } = useI18n();
   const project = detail.project;
-  const initialColor = project.color ?? "";
+  const serverColor = project.color ?? "";
+  // Keep the user's explicit colour choice separate from the latest detail snapshot.
+  // A same-version detail refresh can therefore update the display without making an
+  // untouched colour look dirty, while an in-progress choice still survives a refresh.
+  const [colorIntent, setColorIntent] = useState<{ value: string | null } | null>(null);
+  const color = colorIntent ? colorIntent.value : serverColor;
   const [title, setTitle] = useState(project.title);
   const [description, setDescription] = useState(project.description ?? "");
-  const [color, setColor] = useState(initialColor);
   const [sampling, setSampling] = useState(project.sampling ?? "Sequential sampling");
   const [titleError, setTitleError] = useState<string | null>(null);
 
   useEffect(() => {
     setTitle(project.title);
     setDescription(project.description ?? "");
-    setColor(project.color ?? "");
+    setColorIntent(null);
     setSampling(project.sampling ?? "Sequential sampling");
     onDirty(false);
   }, [project.id, project.version]);
@@ -85,7 +89,7 @@ const GeneralTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) =>
     onDirty(true);
     if (patch.title !== undefined) setTitle(patch.title);
     if (patch.description !== undefined) setDescription(patch.description);
-    if (patch.color !== undefined) setColor(patch.color);
+    if (patch.color !== undefined) setColorIntent({ value: patch.color || null });
     if (patch.sampling !== undefined) setSampling(patch.sampling);
   };
 
@@ -100,10 +104,12 @@ const GeneralTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) =>
       description,
       sampling,
     };
-    // Unchanged legacy colours (including 8-digit HEX) stay out of the native PATCH;
-    // only an explicit change or clear sends the colour field.
-    if (color !== initialColor) patch.color = color || null;
-    return saveProject(patch);
+    // Only an explicit user change/clear writes colour; untouched legacy colours
+    // (including 8-digit HEX) stay out of the native PATCH.
+    if (colorIntent && colorIntent.value !== serverColor) patch.color = colorIntent.value;
+    const saved = await saveProject(patch);
+    if (saved) setColorIntent(null);
+    return saved;
   };
 
   useEffect(() => {

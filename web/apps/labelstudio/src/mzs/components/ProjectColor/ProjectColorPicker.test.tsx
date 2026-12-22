@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { getLocale, setLocale } from "../../i18n";
 import { getThemePreference, setThemePreference } from "../../theme";
 import {
@@ -11,6 +11,49 @@ import {
 
 const originalLocale = getLocale();
 const originalTheme = getThemePreference();
+const originalMatchMedia = window.matchMedia;
+
+const installSystemThemeMock = (initialDark: boolean) => {
+  let matches = initialDark;
+  const listeners = new Set<(event: MediaQueryListEvent) => void>();
+  const media = {
+    get matches() {
+      return matches;
+    },
+    media: "(prefers-color-scheme: dark)",
+    onchange: null,
+    addEventListener: mock((_type: string, listener: (event: MediaQueryListEvent) => void) => {
+      listeners.add(listener);
+    }),
+    removeEventListener: mock((_type: string, listener: (event: MediaQueryListEvent) => void) => {
+      listeners.delete(listener);
+    }),
+    addListener: mock(),
+    removeListener: mock(),
+    dispatchEvent: mock(),
+  } as unknown as MediaQueryList;
+
+  window.matchMedia = ((query: string) =>
+    query === "(prefers-color-scheme: dark)"
+      ? media
+      : ({
+          matches: false,
+          media: query,
+          onchange: null,
+          addEventListener: mock(),
+          removeEventListener: mock(),
+          addListener: mock(),
+          removeListener: mock(),
+          dispatchEvent: mock(),
+        } as unknown as MediaQueryList)) as typeof window.matchMedia;
+
+  return {
+    setDark(next: boolean) {
+      matches = next;
+      for (const listener of listeners) listener({ matches: next, media } as MediaQueryListEvent);
+    },
+  };
+};
 
 const luminance = (hex: string) => {
   const base = hex.slice(0, 7);
@@ -34,6 +77,7 @@ describe("ProjectColorPicker", () => {
 
   afterEach(() => {
     setLocale(originalLocale);
+    window.matchMedia = originalMatchMedia;
     setThemePreference(originalTheme);
   });
 
@@ -91,6 +135,21 @@ describe("ProjectColorPicker", () => {
     setThemePreference("dark");
     rerender(<ProjectColorPicker value="#FF750F80" onChange={() => {}} aria-label="项目颜色" />);
     expect(custom()?.getAttribute("data-tone")).toBe("light");
+  });
+
+  it("flips the check tone when the system colour scheme changes under a mounted picker", async () => {
+    const system = installSystemThemeMock(false);
+    setThemePreference("system");
+    render(<ProjectColorPicker value="#FF750F80" onChange={() => {}} aria-label="项目颜色" />);
+
+    const customDot = () => screen.getByTestId("mzs-project-color-custom").querySelector("span");
+    expect(customDot()?.getAttribute("data-tone")).toBe("dark");
+
+    await act(async () => {
+      system.setDark(true);
+    });
+
+    expect(customDot()?.getAttribute("data-tone")).toBe("light");
   });
 
   it("shows non-preset six- and eight-digit values as the current custom colour", () => {

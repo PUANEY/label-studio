@@ -3,7 +3,7 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Router } from "react-router-dom";
 import { createMemoryHistory } from "history";
@@ -116,7 +116,7 @@ const renderModal = async (projectId: number) => {
     access_version: 1,
   });
   const history = createMemoryHistory({ initialEntries: ["/"] });
-  return render(
+  const view = render(
     <QueryClientProvider client={queryClient}>
       <Router history={history}>
         <MzsAntProvider>
@@ -125,6 +125,7 @@ const renderModal = async (projectId: number) => {
       </Router>
     </QueryClientProvider>,
   );
+  return { ...view, queryClient };
 };
 
 describe("mzs project settings color real PATCH", () => {
@@ -164,6 +165,40 @@ describe("mzs project settings color real PATCH", () => {
       expect(
         fetchControl.requests.filter((path) => path.includes("/api/mzs/v1/projects/44")).length,
       ).toBeGreaterThanOrEqual(2);
+    } finally {
+      globalThis.fetch = fetchControl.original;
+    }
+  });
+
+  it("follows a same-version detail refresh after an external colour change and omits color on rename", async () => {
+    const state: ProjectState = { color: "#FF750F80", version: 7 };
+    const fetchControl = installFetch(state);
+    const calls = installApi(state);
+    try {
+      const view = await renderModal(44);
+      await screen.findByTestId("mzs-settings-general");
+      expect(screen.getByTestId("mzs-project-color-custom").getAttribute("data-color")).toBe("#FF750F80");
+
+      // A native PATCH elsewhere changes the colour without bumping the MZS detail version.
+      state.color = "#9AC422";
+      await act(async () => {
+        await view.queryClient.invalidateQueries({ queryKey: mzsKeys.project(44) });
+      });
+
+      await waitFor(() => expect(screen.getByRole("radio", { name: "绿色" })).toBeChecked());
+      expect(screen.getByTestId("mzs-project-color-custom").getAttribute("data-checked")).toBeNull();
+
+      await userEvent.type(screen.getByTestId("mzs-settings-title"), " 重命名");
+      await userEvent.click(screen.getByTestId("mzs-settings-general-save"));
+
+      await waitFor(() => expect(calls.filter((call) => call.target === "updateProject")).toHaveLength(1));
+      const update = calls.find((call) => call.target === "updateProject");
+      expect(update?.options?.params).toEqual({ pk: 44 });
+      expect(update?.options?.body).not.toHaveProperty("color");
+      expect(update?.options?.body).toMatchObject({
+        title: "导入功能自动化测试 重命名",
+        sampling: "Sequential sampling",
+      });
     } finally {
       globalThis.fetch = fetchControl.original;
     }

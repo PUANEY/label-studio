@@ -53,6 +53,8 @@ export const readThemeSnapshot = (): ThemePreference => {
 
 let preference: ThemePreference = typeof document === "undefined" ? "light" : readThemeSnapshot();
 const listeners = new Set<() => void>();
+let systemMedia: MediaQueryList | null = null;
+let systemMediaHandler: (() => void) | null = null;
 
 const apply = () => {
   const resolved = resolveTheme(preference);
@@ -61,11 +63,42 @@ const apply = () => {
   for (const listener of listeners) listener();
 };
 
+const attachSystemListener = () => {
+  if (systemMediaHandler) return;
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+  const media = window.matchMedia("(prefers-color-scheme: dark)");
+  const handler = () => {
+    if (preference === "system") apply();
+  };
+  systemMedia = media;
+  systemMediaHandler = handler;
+  if (typeof media.addEventListener === "function") {
+    media.addEventListener("change", handler);
+  } else if (typeof media.addListener === "function") {
+    media.addListener(handler);
+  }
+};
+
+const detachSystemListener = () => {
+  if (!systemMedia || !systemMediaHandler) return;
+  if (typeof systemMedia.removeEventListener === "function") {
+    systemMedia.removeEventListener("change", systemMediaHandler);
+  } else if (typeof systemMedia.removeListener === "function") {
+    systemMedia.removeListener(systemMediaHandler);
+  }
+  systemMedia = null;
+  systemMediaHandler = null;
+};
+
 export const getThemePreference = () => preference;
 
 export const subscribeTheme = (listener: () => void) => {
   listeners.add(listener);
-  return () => listeners.delete(listener);
+  attachSystemListener();
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) detachSystemListener();
+  };
 };
 
 /** 切换主题并写入本地快照；是否同步到账户由调用方决定（PATCH /me/preferences）。 */
@@ -82,10 +115,8 @@ export const setThemePreference = (next: ThemePreference) => {
 
 /** 在 React 渲染前调用：立即应用快照，并跟随系统变化。 */
 export const bootstrapTheme = () => {
+  attachSystemListener();
   apply();
-  window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", () => {
-    if (preference === "system") apply();
-  });
   window.addEventListener("storage", (event) => {
     if (event.key !== STORAGE_KEY) return;
     preference = fromStored(event.newValue);
@@ -93,9 +124,12 @@ export const bootstrapTheme = () => {
   });
 };
 
+const getResolvedTheme = () => resolveTheme(preference);
+
 export const useTheme = () => {
   const current = useSyncExternalStore(subscribeTheme, getThemePreference, getThemePreference);
+  const resolved = useSyncExternalStore(subscribeTheme, getResolvedTheme, getResolvedTheme);
   const set = useCallback((next: ThemePreference) => setThemePreference(next), []);
 
-  return { preference: current, resolved: resolveTheme(current), setPreference: set };
+  return { preference: current, resolved, setPreference: set };
 };
