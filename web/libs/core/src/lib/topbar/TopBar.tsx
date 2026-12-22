@@ -13,6 +13,8 @@ import type { ReactNode } from "react";
 import { IconPlus } from "@humansignal/icons";
 import { Button } from "@humansignal/ui";
 import { cnb as cn } from "../utils/bem";
+import { useI18n } from "../i18n";
+import { topbarText } from "./strings";
 import { ViewAllToggle } from "./ViewAllToggle";
 import "./TopBar.prefix.css";
 
@@ -46,6 +48,7 @@ export function TopBar({
   addNewDisabledTooltip,
   children,
 }: SharedTopBarProps) {
+  useI18n();
   if (!visible) return null;
 
   return (
@@ -56,15 +59,15 @@ export function TopBar({
           <Button
             className={cn("topbar").elem("button").toClassName()}
             type={isViewAll ? undefined : "text"}
-            aria-label="Create an annotation"
+            aria-label={topbarText("Create an annotation")}
             variant="neutral"
             size="small"
             look="outlined"
             disabled={addNewDisabled}
             tooltip={
               addNewDisabled
-                ? (addNewDisabledTooltip ?? "Creating annotations is not available here")
-                : "Create a new annotation"
+                ? (addNewDisabledTooltip ?? topbarText("Creating annotations is not available here"))
+                : topbarText("Create a new annotation")
             }
             onClick={(event) => {
               event.preventDefault();

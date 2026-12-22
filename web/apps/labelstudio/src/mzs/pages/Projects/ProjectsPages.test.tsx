@@ -305,6 +305,8 @@ describe("mzs project pages", () => {
 
     // 第 2 步：模板与配置预览。
     expect(await screen.findByTestId("mzs-create-config")).toBeTruthy();
+    expect(screen.getByText("图像分类")).toBeTruthy();
+    expect(screen.queryByText("Image classification")).toBeNull();
     expect(screen.getByTestId("mzs-create-preview").textContent).toContain("是");
 
     // M1：预标注开关锁定为关闭。

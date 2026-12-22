@@ -6,10 +6,12 @@ import { useAPI } from "../../../providers/ApiProvider";
 import { ProjectProvider, useProject } from "../../../providers/ProjectProvider";
 import { useFixedLocation } from "../../../providers/RoutesProvider";
 import { useRefresh } from "../../../utils/hooks";
+import { useImportExportI18n } from "../../importExportI18n";
 import { ImportPage } from "./Import";
 import { useImportPage } from "./useImportPage";
 
 export const Inner = () => {
+  const { t } = useImportExportI18n();
   const history = useHistory();
   const location = useFixedLocation();
   const refresh = useRefresh();
@@ -61,7 +63,7 @@ export const Inner = () => {
     <ModalWindow
       open
       onOpenChange={(open) => !open && backToDM()}
-      title="Import data"
+      title={t("native_import.title")}
       hideHeader
       size="fullscreen"
       // Focus the dialog itself, not its first button (Delete / Cancel), so Enter does nothing on open.
@@ -72,7 +74,7 @@ export const Inner = () => {
     >
       <div className="flex items-center justify-between gap-base border-b border-neutral-border px-wide py-base">
         <Typography variant="title" size="large" aria-hidden>
-          Import Data
+          {t("native_import.title")}
         </Typography>
 
         <Space>
@@ -82,18 +84,18 @@ export const Inner = () => {
             look="outlined"
             waiting={waiting}
             onClick={onCancel}
-            aria-label="Cancel import"
+            aria-label={t("native_import.cancel_label")}
           >
-            Cancel
+            {t("native_import.cancel")}
           </Button>
           <Button
             size="small"
             onClick={onFinish}
             waiting={waiting || uploading}
             disabled={uploadDisabled}
-            aria-label="Finish import"
+            aria-label={t("native_import.submit_label")}
           >
-            Import
+            {t("native_import.submit")}
           </Button>
         </Space>
       </div>

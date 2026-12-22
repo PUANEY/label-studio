@@ -25,13 +25,13 @@ export const ViewToggle = viewInjector(
             value: "list",
             label: <ListIcon weight="bold" />,
             tooltip: isLocked ? undefined : "List view",
-            "aria-label": "Switch to list view",
+            "aria-label": t("dm.toolbar.list_view"),
           },
           {
             value: "grid",
             label: <SquaresFourIcon weight="bold" />,
             tooltip: isLocked ? undefined : "Grid view",
-            "aria-label": "Switch to grid view",
+            "aria-label": t("dm.toolbar.grid_view"),
           },
         ]}
       />

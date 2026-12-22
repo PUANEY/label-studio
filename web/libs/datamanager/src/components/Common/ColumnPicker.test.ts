@@ -1,5 +1,15 @@
 import { describe, expect, it } from "bun:test";
-import { filtersToPickerGroups } from "./ColumnPicker";
+import { filtersToPickerGroups, searchFilterByLabel } from "./ColumnPicker";
+
+it("finds translated columns by either display or original title", () => {
+  const option = { label: "完成时间", original: { title: "Completed" }, value: "column:tasks:completed_at" };
+  const filter = { ...option, original: { field: { title: "Completed" } } };
+  for (const entry of [option, filter]) {
+    expect(searchFilterByLabel(entry, "完成时间")).toBe(true);
+    expect(searchFilterByLabel(entry, "Completed")).toBe(true);
+    expect(searchFilterByLabel(entry, "tasks:")).toBe(false);
+  }
+});
 
 function makeFilter(id: string, title: string, opts: { parentTitle?: string; alias?: string } = {}) {
   const parent = opts.parentTitle ? { key: `parent:${opts.parentTitle}`, title: opts.parentTitle } : undefined;

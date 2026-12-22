@@ -1,5 +1,7 @@
 import { createRef } from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { setLocale } from "../../i18n";
+import { ViewAllToggle } from "../ViewAllToggle";
 import { format } from "date-fns";
 import { AnnotationButton, formatTooltipAnnotationId } from "../AnnotationButton";
 import type { AnnotationActionHandlers, AnnotationCapabilities, SharedAnnotation } from "../types";
@@ -49,6 +51,27 @@ function makeHandlers(overrides: Partial<AnnotationActionHandlers> = {}): Annota
 }
 
 describe("shared AnnotationButton", () => {
+  it("switches comparison labels and recent dates live, preserving annotation data", () => {
+    try {
+      const annotation = makeAnnotation({ pk: "42", createdBy: "Test User", createdDate: new Date().toISOString() });
+      const { container } = render(
+        <>
+          <ViewAllToggle isActive={false} onClick={mock()} />
+          <AnnotationButton annotation={annotation} capabilities={fullCapabilities} handlers={makeHandlers()} />
+        </>,
+      );
+      expect(screen.getByText("just now")).toBeInTheDocument();
+      act(() => setLocale("zh-CN"));
+      expect(screen.getByRole("button", { name: "对比全部标注" })).toHaveTextContent("对比全部");
+      expect(screen.getByText("刚刚")).toBeInTheDocument();
+      expect(container.querySelector('[data-annotation-id="42"]')).toHaveTextContent("Test User");
+      act(() => setLocale("en-US"));
+      expect(screen.getByRole("button", { name: "Compare all annotations" })).toBeInTheDocument();
+      expect(screen.getByText("just now")).toBeInTheDocument();
+    } finally {
+      act(() => setLocale("en-US"));
+    }
+  });
   // Selenium page objects
   // (`label-studio-test-automation/.../QuickViewTabManagement.java`) require the
   // `lsf-annotation-button` element to be a DIRECT child of the carousel container

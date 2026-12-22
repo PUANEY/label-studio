@@ -274,10 +274,10 @@ function DataViewInner({
     const column = col.original;
 
     if (column.icon) {
-      return <Tooltip title={column.help ?? col.title}>{column.icon}</Tooltip>;
+      return <Tooltip title={col.help ?? col.title}>{column.icon}</Tooltip>;
     }
 
-    return column.title;
+    return col.title;
   };
 
   const commonDecoration = useCallback(

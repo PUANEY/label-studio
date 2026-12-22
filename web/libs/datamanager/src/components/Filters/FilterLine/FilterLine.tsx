@@ -12,6 +12,7 @@ import { REVIEW_INDICATOR_CHILD_ALIASES } from "../../../stores/Tabs/tab_filter"
 import { findChildFilterType } from "../../../stores/Tabs/child_filter_types";
 import type { FiltersForm } from "../filters-form";
 import { t, useI18n } from "../../../i18n";
+import { columnHelp, columnTitle } from "../../../i18n/columns";
 
 const RECENTS_AUTOSAVE_DELAY_MS = 500;
 /** Chrome action icons in the Filters pane (remove, add child, pin/unpin). */
@@ -99,6 +100,7 @@ const FilterColumnPicker = observer(
     onOpen,
     onClose,
   }: any) => {
+    useI18n();
     const handleChange = (id: string) => {
       // The column reshapes the row (condition, value, child filters): the store changes it, the form follows.
       commit();
@@ -128,7 +130,7 @@ const FilterColumnPicker = observer(
             recentEntries={recentEntries}
             value={value ?? null}
             onChange={handleChange}
-            placeholder={filter.field?.title || t("dm.filters.column")}
+            placeholder={columnTitle(filter.field) || t("dm.filters.column")}
             size="small"
             disabled={disabled || isFilterEditingDisabled(filter.field)}
             onOpen={onOpen}
@@ -206,6 +208,7 @@ export const FilterLine = observer(
     disabled = false,
     disabledTooltip,
   }: FilterLineProps) => {
+    useI18n();
     const path = `filters.${index}` as const;
     const childFilters: any[] = filter.child_filters;
     // The child rows the form holds; each is drawn with its filter in the store, found by key.
@@ -223,7 +226,7 @@ export const FilterLine = observer(
       .filter(Boolean);
     const childColumnItems = childFilterTypes.map((filterType: any) => ({
       value: filterType.id,
-      label: filterType.field.title,
+      label: columnTitle(filterType.field),
       disabled:
         filterType.field.disabled ||
         !filterType.field.available_for_new_filters ||
@@ -280,7 +283,7 @@ export const FilterLine = observer(
           )}
         </div>
 
-        <Tooltip title={filter.field.help} disabled={!filter.field.help || isPickerOpen}>
+        <Tooltip title={columnHelp(filter.field)} disabled={!filter.field.help || isPickerOpen}>
           <div className={cn("filterLine").elem("column").mix("field").toClassName()} data-testid="filter-line-column">
             <FilterColumnPicker
               form={form}
@@ -357,12 +360,12 @@ export const FilterLine = observer(
                     </div>
                   </Tooltip>
 
-                  <Tooltip title={childFilter.field.help}>
+                  <Tooltip title={columnHelp(childFilter.field)}>
                     <div className={cn("filterLine").elem("column").mix("field").toClassName()}>
                       <FormControl form={form} name={`${childPath}.column`}>
                         {({ value }) => (
                           <FilterDropdown
-                            placeholder={childFilter.field.title}
+                            placeholder={columnTitle(childFilter.field)}
                             value={value}
                             items={childColumnItems}
                             disabled={childIsDisabled}

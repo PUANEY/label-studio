@@ -2,12 +2,14 @@ import { useCallback, useRef, useState } from "react";
 import { Button, ModalWindow } from "@humansignal/ui";
 import { LeaveBlocker, type LeaveBlockerCallbacks } from "../../../components/LeaveBlocker/LeaveBlocker";
 import { Space } from "../../../components/Space/Space";
+import { useLabelingCopy } from "./copy";
 
 type SaveAndLeaveButtonProps = {
   onSave: () => Promise<void>;
   text?: string;
 };
-const SaveAndLeaveButton = ({ onSave, text = "Save and Leave" }: SaveAndLeaveButtonProps) => {
+const SaveAndLeaveButton = ({ onSave, text }: SaveAndLeaveButtonProps) => {
+  const copy = useLabelingCopy();
   const [saving, setSaving] = useState(false);
   const saveHandler = useCallback(async () => {
     setSaving(true);
@@ -15,8 +17,8 @@ const SaveAndLeaveButton = ({ onSave, text = "Save and Leave" }: SaveAndLeaveBut
     setSaving(false);
   }, [onSave]);
   return (
-    <Button size="small" onClick={saveHandler} waiting={saving} aria-label="Save changes">
-      {text}
+    <Button size="small" onClick={saveHandler} waiting={saving} aria-label={copy("Save changes")}>
+      {text ?? copy("Save and Leave")}
     </Button>
   );
 };
@@ -40,6 +42,7 @@ export const UnsavedChangesDialog = ({
   request: UnsavedChangesRequest | null;
   onClose: () => void;
 }) => {
+  const copy = useLabelingCopy();
   // Keep the last request while the dialog fades out.
   const lastRequest = useRef(openRequest);
   if (openRequest) lastRequest.current = openRequest;
@@ -54,14 +57,14 @@ export const UnsavedChangesDialog = ({
     <ModalWindow
       open={openRequest !== null}
       onOpenChange={(open) => !open && cancel()}
-      title={request?.title ?? "You have unsaved changes."}
+      title={request?.title ?? copy("You have unsaved changes.")}
       size="small"
       dataTestId="unsaved-changes-modal"
       footer={
         request && (
           <Space align="end">
             <Button look="outlined" size="small" onClick={cancel} autoFocus>
-              {request.cancelText ?? "Cancel"}
+              {request.cancelText ?? copy("Cancel")}
             </Button>
 
             {request.onDiscard && (
@@ -74,7 +77,7 @@ export const UnsavedChangesDialog = ({
                 }}
                 size="small"
               >
-                {request.discardText ?? "Discard and leave"}
+                {request.discardText ?? copy("Discard and leave")}
               </Button>
             )}
 
@@ -89,7 +92,7 @@ export const UnsavedChangesDialog = ({
         )
       }
     >
-      {request?.body ?? "Would you like to save them before leaving?"}
+      {request?.body ?? copy("Would you like to save them before leaving?")}
     </ModalWindow>
   );
 };

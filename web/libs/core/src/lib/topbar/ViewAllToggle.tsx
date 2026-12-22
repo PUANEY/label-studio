@@ -9,6 +9,8 @@
 import { CaretRightIcon, IntersectSquareIcon } from "@humansignal/icons";
 import { Typography } from "@humansignal/ui";
 import { cnb as cn } from "../utils/bem";
+import { useI18n } from "../i18n";
+import { topbarText } from "./strings";
 import "./ViewAllToggle.prefix.css";
 
 const DEFAULT_LABEL = "Compare All";
@@ -26,11 +28,12 @@ export interface ViewAllToggleProps {
   label?: string;
 }
 
-export function ViewAllToggle({ isActive, onClick, variant = "topbar", label = DEFAULT_LABEL }: ViewAllToggleProps) {
+export function ViewAllToggle({ isActive, onClick, variant = "topbar", label }: ViewAllToggleProps) {
+  useI18n();
   const isSidebar = variant === "sidebar";
   // A renamed button has to carry its own accessible name, or speech input
   // would be left addressing it by a caption that is no longer on screen.
-  const ariaLabel = label === DEFAULT_LABEL ? DEFAULT_ARIA_LABEL : label;
+  const ariaLabel = label == null || label === DEFAULT_LABEL ? topbarText(DEFAULT_ARIA_LABEL) : label;
 
   return (
     <button
@@ -47,7 +50,7 @@ export function ViewAllToggle({ isActive, onClick, variant = "topbar", label = D
         </div>
         <div className={cn("view-all-toggle").elem("content").toClassName()}>
           <Typography variant="label" size="small" className={cn("view-all-toggle").elem("label").toClassName()}>
-            {label}
+            {label ?? topbarText(DEFAULT_LABEL)}
           </Typography>
         </div>
       </div>

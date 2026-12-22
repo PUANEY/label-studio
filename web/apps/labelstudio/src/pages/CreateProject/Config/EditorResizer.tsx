@@ -1,6 +1,7 @@
 import type React from "react";
 import { useCallback, useState } from "react";
 import clsx from "clsx";
+import { useLabelingCopy } from "./copy";
 import styles from "./EditorResizer.module.css";
 
 interface EditorResizerProps {
@@ -39,6 +40,7 @@ export const EditorResizer: React.FC<EditorResizerProps> = ({
   constraints,
   disabled = false,
 }) => {
+  const copy = useLabelingCopy();
   const [isResizing, setIsResizing] = useState(false);
 
   const handleDoubleClick = useCallback(() => {
@@ -107,7 +109,7 @@ export const EditorResizer: React.FC<EditorResizerProps> = ({
       onPointerDown={handlePointerDown}
       onDoubleClick={handleDoubleClick}
       aria-disabled={disabled}
-      title={disabled ? undefined : "Drag to resize. Double-click to collapse or expand."}
+      title={disabled ? undefined : copy("Drag to resize. Double-click to collapse or expand.")}
     />
   );
 };

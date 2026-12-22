@@ -354,7 +354,7 @@ export const Table = observer(
         <div className={cn("table-toolbar").mod({ visible: toolbarVisible }).toClassName()}>
           <FieldsButton
             multiSelect={true}
-            title={"Columns"}
+            title={t("dm.toolbar.columns")}
             size="small"
             tooltip={t("dm.toolbar.customize_columns")}
             data-testid="columns-picker-quickview"

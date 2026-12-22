@@ -30,7 +30,8 @@ import { AgreementSelected } from "../../../CellViews/AgreementSelected";
 import { DotsSixVerticalIcon, IconChevronDown } from "@humansignal/icons";
 import { isActive, FF_UTC_428_CONSENSUS_CONTROL_TAG_AGREEMENT } from "@humansignal/core/lib/utils/feature-flags";
 import { isStarterCloudPlan } from "@humansignal/core";
-import { t } from "../../../../i18n";
+import { t, useI18n } from "../../../../i18n";
+import { columnHelp, columnTitle } from "../../../../i18n/columns";
 
 const tableHeadCN = cn("table-head");
 
@@ -181,6 +182,7 @@ const ColumnRenderer = observer(
     onResize,
     onReset,
   }) => {
+    useI18n();
     const { Header, Cell: _, id, ...column } = columnInput;
 
     if (Header instanceof Function) {
@@ -199,8 +201,13 @@ const ColumnRenderer = observer(
     const lockedTooltip = selectedView?.lockedUpdateMessage;
     const canOrder = sortingEnabled && column.original?.canOrder;
     const Decoration = decoration?.get?.(column);
-    const extra = columnHeaderExtra ? columnHeaderExtra(column, Decoration) : null;
-    const content = Decoration?.content ? Decoration.content(column) : column.title;
+    const displayColumn = {
+      ...column,
+      title: columnTitle(column.original) ?? column.title,
+      help: columnHelp(column.original) ?? column.help,
+    };
+    const extra = columnHeaderExtra?.(displayColumn, Decoration);
+    const content = Decoration?.content ? Decoration.content(displayColumn) : displayColumn.title;
     const style = getStyle(cellViews, column, Decoration);
     const isAgreementV2Enabled =
       root.project?.is_dimensions_enabled ?? isActive(FF_UTC_428_CONSENSUS_CONTROL_TAG_AGREEMENT);
@@ -273,7 +280,7 @@ const DRAGGING_ATTRIBUTE = "data-column-dragging";
 const SCREEN_READER_INSTRUCTIONS =
   "To reorder this column, press space or enter. While reordering, use the left and right arrow keys to move it, then press space or enter to drop it, or escape to cancel.";
 
-const getColumnLabel = (column) => (typeof column?.title === "string" && column.title ? column.title : "column");
+const getColumnLabel = (column) => columnTitle(column?.original) || column?.title || t("dm.columns.unnamed");
 
 // Position of a keyboard drag, in viewport coordinates. There is no pointer, so the centre of the moved column (its
 // cell, which stays in place while dragging) plus the drag delta is used instead.
@@ -315,7 +322,7 @@ const DraggableHeaderCell = ({ columnId, label, disabled, isGhost, cellRefs, chi
           {...attributes}
           onKeyDown={listeners?.onKeyDown}
           data-testid="column-drag-handle"
-          aria-label={`Reorder column ${label}`}
+          aria-label={t("dm.columns.reorder", { label })}
           className={tableHeadCN.elem("drag-handle").toClassName()}
         >
           <DotsSixVerticalIcon aria-hidden="true" />
@@ -343,6 +350,7 @@ export const TableHead = observer(
       },
       ref,
     ) => {
+      useI18n();
       const { columns, headerRenderers, cellViews } = React.useContext(TableContext);
       const states = useLocalStore(() => ({
         orderedColumns: {},

@@ -1,7 +1,8 @@
 import { Badge, Select, cnm } from "@humansignal/ui";
 import { SparkleIcon } from "@humansignal/icons";
 import { useCallback, useMemo } from "react";
-import { t } from "../../i18n";
+import { t, useI18n } from "../../i18n";
+import { columnTitle } from "../../i18n/columns";
 
 // ── Adapters ─────────────────────────────────────────────────────────────────
 
@@ -79,7 +80,7 @@ export function columnsToPickerGroups(columns, filterFn) {
  */
 export function getFilterGroupTitle(field) {
   if (isAgreementAlias(field.alias)) return "Agreement";
-  if (field.parent) return field.parent.title;
+  if (field.parent) return columnTitle(field.parent);
   return "Task";
 }
 
@@ -110,7 +111,7 @@ export function filtersToPickerGroups(availableFilters, recentEntries = []) {
     const field = filter.field;
     const item = {
       key: filter.id,
-      title: field.title,
+      title: columnTitle(field),
       readableType: shouldShowBadge(field) ? (agreementBadgeLabel(field) ?? field.readableType) : undefined,
       icon: field.icon,
       enterpriseBadge: field.enterprise_badge,
@@ -123,7 +124,7 @@ export function filtersToPickerGroups(availableFilters, recentEntries = []) {
     } else if (field.parent) {
       const parentKey = field.parent.key;
       if (!groups.has(parentKey)) {
-        groups.set(parentKey, { key: parentKey, title: field.parent.title, items: [] });
+        groups.set(parentKey, { key: parentKey, title: columnTitle(field.parent), items: [] });
       }
       groups.get(parentKey).items.push(item);
     } else {
@@ -143,7 +144,7 @@ export function filtersToPickerGroups(availableFilters, recentEntries = []) {
         const rawGroup = getFilterGroupTitle(field);
         return {
           key: RECENT_COLUMN_PREFIX + filter.id,
-          title: field.title,
+          title: columnTitle(field),
           groupTitle: rawGroup.charAt(0).toUpperCase() + rawGroup.slice(1),
           readableType: shouldShowBadge(field) ? (agreementBadgeLabel(field) ?? field.readableType) : undefined,
           icon: field.icon,
@@ -200,7 +201,7 @@ function toTabColumnItem(col) {
   const enterpriseBadge = col.enterprise_badge ?? col.original?.enterprise_badge;
   return {
     key: col.key,
-    title: col.title,
+    title: columnTitle(col),
     readableType: shouldShowBadge(col) ? (agreementBadgeLabel(col) ?? col.readableType) : undefined,
     icon: col.icon,
     enterpriseBadge,
@@ -253,15 +254,16 @@ export function stripColumnPrefix(v) {
 }
 
 /**
- * Search filter for column pickers that only matches label (and readableType).
+ * Search filter for column pickers that matches the display label, original title, and readable type.
  * Avoids matching the prefixed value which causes overly broad results (e.g. "task" matches all task columns).
  */
 export const searchFilterByLabel = (option, queryString) => {
   const q = queryString?.toLowerCase().trim() ?? "";
   if (!q) return true;
   const label = (option?.label ?? option?.title ?? "").toString().toLowerCase();
+  const originalTitle = (option?.original?.field?.title ?? option?.original?.title ?? "").toString().toLowerCase();
   const readableType = (option?.readableType ?? "").toString().toLowerCase();
-  return label.includes(q) || readableType.includes(q);
+  return label.includes(q) || originalTitle.includes(q) || readableType.includes(q);
 };
 
 // ── Option renderer ───────────────────────────────────────────────────────────
@@ -355,13 +357,14 @@ export function ColumnPicker({
   onOpen,
   onClose,
 }) {
+  const { locale } = useI18n();
   const groups = useMemo(() => {
     if (columns) return columnsToPickerGroups(columns, columnFilter);
     if (availableFilters) return filtersToPickerGroups(availableFilters, recentEntries);
     return [];
     // columnFilter is intentionally omitted from deps — callers must pass a stable reference
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [columns, availableFilters, recentEntries]);
+  }, [columns, availableFilters, recentEntries, locale]);
 
   const flatOptions = useMemo(() => pickerGroupsToFlatOptions(groups), [groups]);
 

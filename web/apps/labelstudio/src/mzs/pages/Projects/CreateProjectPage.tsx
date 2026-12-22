@@ -29,7 +29,7 @@ import { ArrowLeftIcon } from "@phosphor-icons/react";
 import { MzsApiError } from "../../api/client";
 import { useCreateProject, useModels, usePermissions } from "../../api/hooks";
 import { useErrorMessage } from "../../components/StateViews";
-import { useI18n, type I18nKey } from "../../i18n";
+import { pickTitle, useI18n, type I18nKey } from "../../i18n";
 import type { PrelabelTrigger } from "../../types";
 import { parseLabels, PROJECT_TEMPLATES, validateLabelConfig } from "./templates";
 
@@ -68,7 +68,7 @@ const readDraft = (): Draft => {
 const TRIGGERS: PrelabelTrigger[] = ["import_sync", "manual", "on_open"];
 
 export const CreateProjectPage = () => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   useUpdatePageTitle(t("create.title"));
   const history = useHistory();
   const toast = useToast();
@@ -365,12 +365,7 @@ export const CreateProjectPage = () => {
               orientation="horizontal"
             >
               {PROJECT_TEMPLATES.map((template) => (
-                <Radio
-                  key={template.id}
-                  value={template.id}
-                  label={template.title_zh}
-                  description={template.title_en}
-                />
+                <Radio key={template.id} value={template.id} label={pickTitle(template, locale)} />
               ))}
             </RadioGroup>
           </Card>

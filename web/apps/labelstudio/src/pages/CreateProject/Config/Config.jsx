@@ -18,12 +18,8 @@ import { Checkbox, CodeEditor, Input, SegmentedControl, Select, TextArea } from 
 import { snakeCase } from "@humansignal/core";
 import { useConfigResizer } from "./useConfigResizer";
 import { EditorResizer } from "./EditorResizer";
-import { useSettingsCopy } from "../../Settings/settingsCopy";
 
-const VIEW_OPTIONS = [
-  { value: "code", label: "Code", zh: "代码" },
-  { value: "visual", label: "Visual", zh: "可视化" },
-];
+import { useLabelingCopy } from "./copy";
 
 const wizardClass = cn("wizard");
 const configClass = cn("configure");
@@ -41,6 +37,7 @@ const configClass = cn("configure");
  */
 const AdaptivePreview = React.memo(
   ({ config, editorConfig, hasPendingUpdate, onUpdatePreview, isUpdating, previewKey, ...previewProps }) => {
+    const copy = useLabelingCopy();
     // Use editor config for tag count when provided so banner appears as soon as user pastes large content
     const configForTagCount = editorConfig !== undefined ? editorConfig : config;
     const tagCount = useMemo(() => countConfigTags(configForTagCount || ""), [configForTagCount]);
@@ -56,10 +53,10 @@ const AdaptivePreview = React.memo(
           <div className={configClass.elem("preview-info-banner").toClassName()}>
             <InfoIcon size={16} weight="bold" />
             <Typography as="span" variant="body" size="small">
-              {LARGE_CONFIG_MESSAGE}
+              {copy(LARGE_CONFIG_MESSAGE)}
             </Typography>
             <Button size="small" onClick={onUpdatePreview} waiting={isUpdating} disabled={isUpdating}>
-              {isUpdating ? "Updating..." : "Update Preview"}
+              {copy(isUpdating ? "Updating..." : "Update Preview")}
             </Button>
           </div>
           <Preview key={previewKeyProp} config={config} {...previewProps} />
@@ -71,23 +68,28 @@ const AdaptivePreview = React.memo(
   },
 );
 
-const EmptyConfigPlaceholder = () => (
-  <div className={configClass.elem("empty-config").toClassName()}>
-    <Typography variant="body" size="small">
-      Your labeling configuration is empty. It is required to label your data.
-    </Typography>
-    <Typography variant="body" size="small">
-      Start from one of our predefined templates or create your own config on the Code panel. The labeling config is
-      XML-based and you can{" "}
-      <a href="https://labelstud.io/tags/" target="_blank" rel="noreferrer">
-        read about the available tags in our documentation
-      </a>
-      .
-    </Typography>
-  </div>
-);
+const EmptyConfigPlaceholder = () => {
+  const copy = useLabelingCopy();
+  return (
+    <div className={configClass.elem("empty-config").toClassName()}>
+      <Typography variant="body" size="small">
+        {copy("Your labeling configuration is empty. It is required to label your data.")}
+      </Typography>
+      <Typography variant="body" size="small">
+        {copy(
+          "Start from one of our predefined templates or create your own config on the Code panel. The labeling config is XML-based and you can",
+        )}{" "}
+        <a href="https://labelstud.io/tags/" target="_blank" rel="noreferrer">
+          {copy("read about the available tags in our documentation")}
+        </a>
+        {copy(".")}
+      </Typography>
+    </div>
+  );
+};
 
 const Label = ({ label, template, color }) => {
+  const copy = useLabelingCopy();
   const value = label.getAttribute("value");
 
   return (
@@ -104,7 +106,7 @@ const Label = ({ label, template, color }) => {
         <label style={{ background: color }}>
           <input
             type="color"
-            aria-label={`Color of ${value}`}
+            aria-label={copy("Color of {value}", { value })}
             className={configClass.elem("label-color").toClassName()}
             value={colorNames[color] || color}
             onChange={(e) => template.changeLabel(label, { background: e.target.value })}
@@ -118,7 +120,7 @@ const Label = ({ label, template, color }) => {
         size="smaller"
         variant="negative"
         onClick={() => template.removeLabel(label)}
-        aria-label="delete label"
+        aria-label={copy("delete label")}
         className="hidden !p-0 z-10 absolute right-0 [&_span]:!p-0 group-hover:inline-flex"
         leading={<TrashIcon size={16} weight="bold" />}
       />
@@ -127,6 +129,7 @@ const Label = ({ label, template, color }) => {
 };
 
 const ConfigureControl = ({ control, template }) => {
+  const copy = useLabelingCopy();
   const refLabels = React.useRef();
   const tagname = control.tagName;
 
@@ -150,14 +153,14 @@ const ConfigureControl = ({ control, template }) => {
       <div className={configClass.elem("add-labels").toClassName()}>
         <TextArea
           name="labels"
-          label={tagname === "Choices" ? "Add choices" : "Add label names"}
-          description="Use new line as a separator to add multiple labels"
+          label={copy(tagname === "Choices" ? "Add choices" : "Add label names")}
+          description={copy("Use new line as a separator to add multiple labels")}
           rows={5}
           ref={refLabels}
           onKeyPress={onKeyPress}
         />
-        <Button type="button" size="small" look="outlined" onClick={onAddLabels} aria-label="Add labels">
-          Add
+        <Button type="button" size="small" look="outlined" onClick={onAddLabels} aria-label={copy("Add labels")}>
+          {copy("Add")}
         </Button>
       </div>
       <div className={configClass.elem("current-labels").toClassName()}>
@@ -167,7 +170,7 @@ const ConfigureControl = ({ control, template }) => {
           size="medium"
           className={configClass.elem("current-labels-header").toClassName()}
         >
-          {tagname === "Choices" ? "Choices" : "Labels"} ({control.children.length})
+          {copy(tagname === "Choices" ? "Choices" : "Labels")} ({control.children.length})
         </Typography>
         <ul className={configClass.elem("labels-list").toClassName()}>
           {Array.from(control.children).map((label) => (
@@ -185,6 +188,7 @@ const ConfigureControl = ({ control, template }) => {
 };
 
 const ConfigureSettings = ({ template }) => {
+  const copy = useLabelingCopy();
   const { settings } = template;
 
   if (!settings) return null;
@@ -222,8 +226,8 @@ const ConfigureSettings = ({ template }) => {
               triggerClassName="border"
               value={value}
               onChange={onChange}
-              options={options.type}
-              label={options.title}
+              options={options.type.map((value) => ({ value, label: copy(value) }))}
+              label={copy(options.title)}
               isInline={true}
               dataTestid={`select-trigger-${options.title.replace(/\s+/g, "-").replace(":", "").toLowerCase()}-${value}`}
             />
@@ -241,7 +245,7 @@ const ConfigureSettings = ({ template }) => {
         return (
           <li key={key}>
             <Checkbox checked={value} onChange={onChange}>
-              {options.title}
+              {copy(options.title)}
             </Checkbox>
           </li>
         );
@@ -258,14 +262,14 @@ const ConfigureSettings = ({ template }) => {
         return (
           <li key={key}>
             <label>
-              {options.title}{" "}
+              {copy(options.title)}{" "}
               <Input
                 type="text"
                 onInput={onChange}
                 value={value}
                 size="small"
                 wrapperClassName={options.type === Number ? "inline-flex w-20" : undefined}
-                aria-label={options.title}
+                aria-label={copy(options.title)}
               />
             </label>
           </li>
@@ -280,7 +284,7 @@ const ConfigureSettings = ({ template }) => {
     <ul className={configClass.elem("settings").toClassName()}>
       <li>
         <Typography as="h4" variant="label" size="medium">
-          Configure settings
+          {copy("Configure settings")}
         </Typography>
         <ul className={configClass.elem("object-settings").toClassName()}>{items}</ul>
       </li>
@@ -290,6 +294,7 @@ const ConfigureSettings = ({ template }) => {
 
 // configure value source for `obj` object tag
 const ConfigureColumn = ({ template, obj, columns }) => {
+  const copy = useLabelingCopy();
   const valueAttr = obj.hasAttribute("valueList") ? "valueList" : "value";
   const value = obj.getAttribute(valueAttr)?.replace(/^\$/, "");
   // if there is a value set already and it's not in the columns
@@ -340,25 +345,25 @@ const ConfigureColumn = ({ template, obj, columns }) => {
     }
   };
 
-  const options = useMemo(() => {
-    const columnOptions =
-      columns?.map((column) => ({
-        value: column,
-        label: column === DEFAULT_COLUMN ? "<imported file>" : `$${column}`,
-      })) ?? [];
-    if (!columns?.length) {
-      columnOptions.push({ value, label: "<imported file>" });
-    }
-    columnOptions.push({ value: "-", label: "<set manually>" });
-    return columnOptions;
-  }, [columns, value]);
+  const options =
+    columns?.map((column) => ({
+      value: column,
+      label: column === DEFAULT_COLUMN ? copy("<imported file>") : `$${column}`,
+    })) ?? [];
+  if (!columns?.length) options.push({ value, label: copy("<imported file>") });
+  options.push({ value: "-", label: copy("<set manually>") });
+
+  const type = copy(obj.tagName.toLowerCase());
+  const hasFields = columns?.length > 0 && columns[0] !== DEFAULT_COLUMN;
+  const name = obj.getAttribute("name");
+  const prompt =
+    template.objects.length > 1
+      ? copy(hasFields ? "Use {type} for {name} from field" : "Use {type} for {name} from", { type, name })
+      : copy(hasFields ? "Use {type} from field" : "Use {type} from", { type });
 
   return (
     <div className={configClass.elem("column").toClassName()}>
-      Use {obj.tagName.toLowerCase()}
-      {template.objects > 1 && ` for ${obj.getAttribute("name")}`}
-      {" from "}
-      {columns?.length > 0 && columns[0] !== DEFAULT_COLUMN && "field "}
+      {prompt}{" "}
       <Select
         triggerClassName="border"
         onChange={selectValue}
@@ -373,7 +378,7 @@ const ConfigureColumn = ({ template, obj, columns }) => {
           onChange={handleChange}
           onBlur={handleBlur}
           onKeyDown={handleKeyDown}
-          aria-label="Data field name"
+          aria-label={copy("Data field name")}
           wrapperClassName="flex-1 min-w-40"
         />
       )}
@@ -382,22 +387,24 @@ const ConfigureColumn = ({ template, obj, columns }) => {
 };
 
 const ConfigureColumns = ({ columns, template }) => {
+  const copy = useLabelingCopy();
   if (!template.objects.length) return null;
 
   return (
     <div className={configClass.elem("object").toClassName()}>
       <Typography as="h4" variant="label" size="medium">
-        Configure data
+        {copy("Configure data")}
       </Typography>
       {template.objects.length > 1 && columns?.length > 0 && columns.length < template.objects.length && (
         <Typography variant="body" size="small" className={configClass.elem("object-error").toClassName()}>
-          This template requires more data than you have for now
+          {copy("This template requires more data than you have for now")}
         </Typography>
       )}
       {columns?.length === 0 && (
         <Typography variant="body" size="small" className={configClass.elem("object-error").toClassName()}>
-          To select which field(s) to label you need to upload the data. Alternatively, you can provide it using Code
-          mode.
+          {copy(
+            "To select which field(s) to label you need to upload the data. Alternatively, you can provide it using Code mode.",
+          )}
         </Typography>
       )}
       {template.objects.map((obj) => (
@@ -593,10 +600,7 @@ const Configurator = ({
         setParserError(null);
         setTemplate(config);
       } catch (e) {
-        setParserError({
-          detail: "Parser error",
-          validation_errors: [e.message],
-        });
+        setParserError({ validation_errors: [e.message] });
       }
     },
     [setTemplate],
@@ -639,23 +643,21 @@ const Configurator = ({
     });
   }
 
-  // Memoize error to prevent AdaptivePreview re-renders when error hasn't changed
-  const previewError = useMemo(
-    () => parserError || error || (configure === "code" && warning) || null,
-    [parserError, error, configure, warning],
-  );
+  const copy = useLabelingCopy();
+  const previewError = parserError
+    ? { ...parserError, detail: copy("Parser error") }
+    : error || (configure === "code" && warning) || null;
 
   // When validating a different config, show placeholder to avoid race: old preview + spinners / empty state
   const showUpdatingPlaceholder = loading && configToCheck != null && configToCheck !== configToDisplay;
 
-  const copy = useSettingsCopy();
   const extra = (
     <span className={configClass.elem("tags-link").toClassName()}>
-      {copy("Configure the labeling interface with tags.", "使用标签配置标注界面。")} 
+      {copy("Configure the labeling interface with tags.")}&nbsp;
       <a href="https://labelstud.io/tags/" target="_blank" rel="noreferrer">
-        {copy("See all tags", "查看所有标签")}
+        {copy("See all tags")}
       </a>
-      {copy(".", "。")}
+      {copy(".")}
     </span>
   );
 
@@ -670,7 +672,7 @@ const Configurator = ({
       >
         <div className="flex flex-col">
           <Typography as="h1" variant="headline" size="medium">
-            {copy("Labeling Interface", "标注界面")}
+            {copy("Labeling Interface")}
             {hasChanges ? " *" : ""}
           </Typography>
           <header>
@@ -680,16 +682,19 @@ const Configurator = ({
               onClick={onBrowse}
               size="small"
               look="outlined"
-              aria-label={copy("Browse templates", "浏览模板")}
+              aria-label={copy("Browse templates")}
             >
-              {copy("Browse Templates", "浏览模板")}
+              {copy("Browse Templates")}
             </Button>
             <SegmentedControl
               size="small"
               className="ml-auto"
-              aria-label={copy("Editor view", "编辑器视图")}
+              aria-label={copy("Editor view")}
               data-testid="labeling-config-view"
-              options={VIEW_OPTIONS.map(({ value, label, zh }) => ({ value, label: copy(label, zh) }))}
+              options={[
+                { value: "code", label: copy("Code") },
+                { value: "visual", label: copy("Visual") },
+              ]}
               selectedOption={configure}
               onChange={onSelect}
             />
@@ -748,16 +753,16 @@ const Configurator = ({
               <div className="flex items-center gap-tight">
                 {saved && (
                   <Typography variant="label" size="small" className="text-positive-content">
-                    {copy("Saved!", "已保存！")}
+                    {copy("Saved!")}
                   </Typography>
                 )}
                 <Button
                   className="w-[120px]"
                   onClick={onSave}
                   waiting={waiting}
-                  aria-label={copy("Save configuration", "保存配置")}
+                  aria-label={copy("Save configuration")}
                 >
-                  {waiting ? copy("Saving...", "正在保存…") : copy("Save", "保存")}
+                  {copy(waiting ? "Saving..." : "Save")}
                 </Button>
                 <UnsavedChanges hasChanges={hasChanges} onSave={onSave} />
               </div>
@@ -778,7 +783,7 @@ const Configurator = ({
               data-testid="preview-updating-placeholder"
             >
               <div className={configClass.elem("preview-updating").toClassName()}>
-                <Typography color="secondary">{copy("Updating preview…", "正在更新预览…")}</Typography>
+                <Typography color="secondary">{copy("Updating preview…")}</Typography>
               </div>
             </div>
           ) : (

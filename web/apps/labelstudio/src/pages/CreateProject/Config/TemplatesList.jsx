@@ -4,32 +4,19 @@ import { cn } from "../../../utils/bem";
 import "./Config.prefix.css";
 import { IconInfo } from "@humansignal/icons";
 import { Button, EnterpriseBadge, Spinner } from "@humansignal/ui";
-import { useSettingsCopy } from "../../Settings/settingsCopy";
+
+import { useLabelingCopy } from "./copy";
 
 const listClass = cn("templates-list");
-const ZH_TEMPLATE_GROUPS = {
-  "Audio/Speech Processing": "音频与语音处理",
-  Chat: "对话",
-  "Community Contributions": "社区贡献",
-  "Computer Vision": "计算机视觉",
-  "Conversational AI": "对话式 AI",
-  "Generative AI": "生成式 AI",
-  "Natural Language Processing": "自然语言处理",
-  "Ranking & Scoring": "排序与评分",
-  "Structured Data Parsing": "结构化数据解析",
-  "Time Series Analysis": "时间序列分析",
-  Videos: "视频",
-};
 
 const Arrow = () => (
-  <svg width="8" height="12" viewBox="0 0 8 12" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <title>Arrow Icon</title>
+  <svg aria-hidden="true" width="8" height="12" viewBox="0 0 8 12" fill="none" xmlns="http://www.w3.org/2000/svg">
     <path opacity="0.9" d="M2 10L6 6L2 2" stroke="currentColor" strokeWidth="2" strokeLinecap="square" />
   </svg>
 );
 
 const TemplatesInGroup = ({ templates, group, onSelectRecipe, isEdition }) => {
-  const copy = useSettingsCopy();
+  const copy = useLabelingCopy();
   const picked = templates
     .filter((recipe) => recipe.group === group)
     // templates without `order` go to the end of the list
@@ -48,14 +35,7 @@ const TemplatesInGroup = ({ templates, group, onSelectRecipe, isEdition }) => {
             key={recipe.title}
             onClick={() => !isDisabled && onSelectRecipe(recipe)}
             className={listClass.elem("template").mod({ disabled: isDisabled }).toClassName()}
-            title={
-              isDisabled
-                ? copy(
-                    "Enterprise feature - Available in Label Studio Enterprise",
-                    "企业版功能，适用于 Label Studio 企业版",
-                  )
-                : ""
-            }
+            title={isDisabled ? copy("Enterprise feature - Available in 迈智数 Enterprise") : ""}
           >
             <img src={recipe.image} alt={""} />
             <div className="flex flex-col items-center w-full">
@@ -65,9 +45,11 @@ const TemplatesInGroup = ({ templates, group, onSelectRecipe, isEdition }) => {
                   "flex flex-1 justify-center text-center w-full",
                 )}
               >
-                {recipe.title}
+                {copy(recipe.title ?? "")}
               </h3>
-              {isEnterpriseTemplate && isCommunityEdition && <EnterpriseBadge className="mb-base" />}
+              {isEnterpriseTemplate && isCommunityEdition && (
+                <EnterpriseBadge className="mb-base">{copy("Enterprise")}</EnterpriseBadge>
+              )}
             </div>
           </li>
         );
@@ -77,7 +59,7 @@ const TemplatesInGroup = ({ templates, group, onSelectRecipe, isEdition }) => {
 };
 
 export const TemplatesList = ({ selectedGroup, selectedRecipe, onCustomTemplate, onSelectGroup, onSelectRecipe }) => {
-  const copy = useSettingsCopy();
+  const copy = useLabelingCopy();
   const [groups, setGroups] = React.useState([]);
   const [templates, setTemplates] = React.useState();
   const api = useAPI();
@@ -114,7 +96,7 @@ export const TemplatesList = ({ selectedGroup, selectedRecipe, onCustomTemplate,
                 })
                 .toClassName()}
             >
-              {copy(group, ZH_TEMPLATE_GROUPS[group] ?? group)}
+              {copy(group)}
               <Arrow />
             </li>
           ))}
@@ -126,9 +108,9 @@ export const TemplatesList = ({ selectedGroup, selectedRecipe, onCustomTemplate,
           size="small"
           onClick={onCustomTemplate}
           className="w-full"
-          aria-label={copy("Create custom template", "创建自定义模板")}
+          aria-label={copy("Create custom template")}
         >
-          {copy("Custom template", "自定义模板")}
+          {copy("Custom template")}
         </Button>
       </aside>
       <main>
@@ -147,11 +129,11 @@ export const TemplatesList = ({ selectedGroup, selectedRecipe, onCustomTemplate,
       <footer className="flex items-center justify-center gap-tighter">
         <IconInfo className={listClass.elem("info-icon").toClassName()} width="20" height="20" />
         <span>
-          {copy("See the documentation to ", "查看如何")}
+          {copy("See the documentation to")}{" "}
           <a href="https://labelstud.io/guide" target="_blank" rel="noreferrer">
-            {copy("contribute a template", "贡献模板")}
+            {copy("contribute a template")}
           </a>
-          {copy(".", "。")}
+          {copy(".")}
         </span>
       </footer>
     </div>

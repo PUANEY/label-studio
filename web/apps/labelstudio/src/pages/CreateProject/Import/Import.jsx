@@ -10,6 +10,7 @@ import "./Import.prefix.css";
 import { Badge, Button, Input, Radio, RadioGroup, Tooltip, Typography } from "@humansignal/ui";
 import truncate from "truncate-middle";
 import samples from "./samples.json";
+import { useImportExportI18n } from "../../importExportI18n";
 import { importFiles } from "./utils";
 
 const importClass = cn("upload_page");
@@ -149,6 +150,7 @@ export const ImportPage = ({
   setCsvHandling,
   addColumns,
 }) => {
+  const { t } = useImportExportI18n();
   const [error, setError] = useState();
   const [newlyUploadedFiles, setNewlyUploadedFiles] = useState(new Set());
   const prevUploadedRef = useRef(new Set());
@@ -212,7 +214,7 @@ export const ImportPage = ({
     console.error(err);
     // @todo workaround for error about input size in a wrong html format
     if (typeof err === "string" && err.includes("RequestDataTooBig")) {
-      const message = "Imported file is too big";
+      const message = t("native_import.too_big");
       const extra = err.match(/"exception_value">(.*)<\/pre>/)?.[1];
 
       err = { message, extra };
@@ -284,7 +286,7 @@ export const ImportPage = ({
         dontCommitToProject,
       });
     },
-    [project, onFinish],
+    [project, onFinish, t],
   );
 
   const sendFiles = useCallback(
@@ -296,14 +298,14 @@ export const ImportPage = ({
 
       for (const f of files) {
         if (!allSupportedExtensions.includes(getFileExtension(f.name))) {
-          onError(new Error(`The filetype of file "${f.name}" is not supported.`));
+          onError(new Error(t("native_import.unsupported", { name: f.name })));
           return;
         }
         fd.append(f.name, f);
       }
       return importFilesImmediately(files, fd);
     },
-    [importFilesImmediately],
+    [importFilesImmediately, t],
   );
 
   const onUpload = useCallback(
@@ -361,26 +363,26 @@ export const ImportPage = ({
           onSubmit={onLoadURL}
         >
           <Input
-            placeholder="Dataset URL"
+            placeholder={t("native_import.dataset_url")}
             name="url"
             ref={urlRef}
-            aria-label="Dataset URL"
+            aria-label={t("native_import.dataset_url")}
             wrapperClassName={importClass.elem("url-input").toClassName()}
           />
-          <Button variant="primary" look="outlined" type="submit" aria-label="Add URL">
-            Add URL
+          <Button variant="primary" look="outlined" type="submit" aria-label={t("native_import.add_url")}>
+            {t("native_import.add_url")}
           </Button>
         </form>
-        <span>or</span>
+        <span>{t("native_import.or")}</span>
         <Button
           variant="primary"
           look="outlined"
           type="button"
           onClick={() => document.getElementById("file-input").click()}
           leading={<UploadSimpleIcon size={18} weight="bold" />}
-          aria-label="Upload file"
+          aria-label={t(files.uploaded.length ? "native_import.upload_more" : "native_import.upload_label")}
         >
-          Upload {files.uploaded.length ? "More " : ""}Files
+          {t(files.uploaded.length ? "native_import.upload_more" : "native_import.upload")}
         </Button>
         {ff.isActive(ff.FF_SAMPLE_DATASETS) && (
           <SampleDatasetSelect samples={samples} sample={sample} onSampleApplied={onSampleDatasetSelect} />
@@ -393,17 +395,17 @@ export const ImportPage = ({
         >
           <RadioGroup
             name="csv"
-            label="Treat CSV/TSV as"
+            label={t("native_import.csv")}
             orientation="horizontal"
             value={csvHandling === "tasks" || csvHandling === "ts" ? csvHandling : undefined}
             onValueChange={setCsvHandling}
           >
-            <Radio value="tasks" label="List of tasks" />
-            <Radio value="ts" label="Time Series or Whole Text File" />
+            <Radio value="tasks" label={t("native_import.tasks")} />
+            <Radio value="ts" label={t("native_import.time_series")} />
           </RadioGroup>
         </div>
         <div className={importClass.elem("status").toClassName()}>
-          {files.uploaded.length ? `${files.uploaded.length} files uploaded` : ""}
+          {files.uploaded.length ? t("native_import.uploaded", { count: files.uploaded.length }) : ""}
         </div>
       </header>
 
@@ -422,26 +424,26 @@ export const ImportPage = ({
                   <div className={`${dropzoneClass.elem("content")} w-full`}>
                     <FileArrowUpIcon size={64} className={dropzoneClass.elem("icon").toClassName()} />
                     <header>
-                      Drag & drop files here
+                      {t("native_import.drag")}
                       <br />
-                      or click to browse
+                      {t("native_import.browse")}
                     </header>
 
                     <dl>
-                      <dt>Images</dt>
+                      <dt>{t("native_import.images")}</dt>
                       <dd>{supportedExtensions.image.join(", ")}</dd>
-                      <dt>Audio</dt>
+                      <dt>{t("native_import.audio")}</dt>
                       <dd>{supportedExtensions.audio.join(", ")}</dd>
                       <dt>
                         <div className="flex items-center gap-tighter">
-                          Video
-                          <Tooltip title="Video format support depends on your browser. Click to learn more.">
+                          {t("native_import.video")}
+                          <Tooltip title={t("native_import.video_tip")}>
                             <a
                               href="https://labelstud.io/tags/video#Video-format"
                               target="_blank"
                               rel="noopener noreferrer"
                               className="inline-flex items-center"
-                              aria-label="Learn more about video format support (opens in a new tab)"
+                              aria-label={t("native_import.video_link")}
                             >
                               <InfoIcon
                                 size={16}
@@ -453,57 +455,57 @@ export const ImportPage = ({
                         </div>
                       </dt>
                       <dd>{supportedExtensions.video.join(", ")}</dd>
-                      <dt>HTML / HyperText</dt>
+                      <dt>{t("native_import.html")}</dt>
                       <dd>{supportedExtensions.html.join(", ")}</dd>
-                      <dt>Text</dt>
+                      <dt>{t("native_import.text")}</dt>
                       <dd>{supportedExtensions.text.join(", ")}</dd>
-                      <dt>Structured data</dt>
+                      <dt>{t("native_import.structured")}</dt>
                       <dd>{supportedExtensions.structuredData.join(", ")}</dd>
                       <dt>PDF</dt>
                       <dd>{supportedExtensions.pdf.join(", ")}</dd>
                     </dl>
                     <div className="tips">
-                      <b>Important:</b>
+                      <b>{t("native_import.important")}</b>
                       <ul className="mt-tight ml-base list-disc font-normal">
                         <li>
-                          We recommend{" "}
+                          {t("native_import.recommend")}
                           <a
                             href="https://labelstud.io/guide/storage.html"
                             target="_blank"
                             rel="noopener noreferrer"
-                            aria-label="Cloud Storage documentation (opens in a new tab)"
+                            aria-label={t("native_import.cloud_link")}
                           >
-                            Cloud Storage
-                          </a>{" "}
-                          over direct uploads due to{" "}
+                            {t("native_import.cloud")}
+                          </a>
+                          {t("native_import.upload_limits_intro")}
                           <a
                             href="https://labelstud.io/guide/tasks.html#Import-data-from-the-Label-Studio-UI"
                             target="_blank"
                             rel="noopener noreferrer"
-                            aria-label="Upload limitations documentation (opens in a new tab)"
+                            aria-label={t("native_import.upload_limits_link")}
                           >
-                            upload limitations
+                            {t("native_import.upload_limits")}
                           </a>
-                          .
+                          {t("native_import.period")}
                         </li>
                         <li>
-                          For PDFs, use{" "}
+                          {t("native_import.for_pdf")}
                           <a
                             href="https://labelstud.io/templates/multi-page-document-annotation"
                             target="_blank"
                             rel="noopener noreferrer"
-                            aria-label="Multi-image labeling documentation (opens in a new tab)"
+                            aria-label={t("native_import.multi_image_link")}
                           >
-                            multi-image labeling
+                            {t("native_import.multi_image")}
                           </a>
-                          . JSONL or Parquet (Enterprise only) files require cloud storage.
+                          {t("native_import.cloud_required")}
                         </li>
                         <li>
-                          Check the documentation to{" "}
+                          {t("native_import.preannotated_tip")}
                           <a target="_blank" href="https://labelstud.io/guide/predictions.html" rel="noreferrer">
-                            import preannotated data
+                            {t("native_import.preannotated")}
                           </a>
-                          .
+                          {t("native_import.period")}
                         </li>
                       </ul>
                     </div>
@@ -516,7 +518,7 @@ export const ImportPage = ({
               <div className="w-full">
                 <Card
                   size="compact"
-                  title="Files"
+                  title={t("native_import.files")}
                   className="w-full h-full flex flex-col"
                   contentClassName="overflow-y-auto flex-1 min-h-0"
                 >
@@ -527,7 +529,7 @@ export const ImportPage = ({
                           <td>
                             <div className="flex items-center gap-tight">
                               {sample.title}
-                              <Badge>Sample</Badge>
+                              <Badge>{t("native_import.sample")}</Badge>
                             </div>
                           </td>
                           <td>{sample.description}</td>

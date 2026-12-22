@@ -8,38 +8,46 @@ import { MachineLearningSettings } from "./MachineLearningSettings/MachineLearni
 import { PredictionsSettings } from "./PredictionsSettings/PredictionsSettings";
 import { StorageSettings } from "./StorageSettings/StorageSettings";
 import { ProjectSettingsAccess, ProjectSettingsPage } from "../../mzs/pages/Projects/ProjectSettingsPage";
-import { useSettingsCopy } from "./settingsCopy";
+import { useI18n } from "@humansignal/core/lib/i18n";
+import { settingsTitle } from "./titles";
 import "./settings.prefix.css";
 
 export const MenuLayout = ({ children, ...routeProps }) => {
-  const copy = useSettingsCopy();
-  const items = [
-    [GeneralSettings, "常规"],
-    [LabelingSettings, "标注界面"],
-    [AnnotationSettings, "标注"],
-    [MachineLearningSettings, "模型"],
-    [PredictionsSettings, "预测"],
-    [StorageSettings, "云存储"],
-    [WebhookPage, "Webhook"],
-    [DangerZone, "危险操作"],
-  ];
+  useI18n();
   return (
     <SidebarMenu
-      menuItems={items.map(([page, zh]) => ({ ...page, title: copy(page.title, zh) }))}
+      menuItems={[
+        GeneralSettings,
+        LabelingSettings,
+        AnnotationSettings,
+        MachineLearningSettings,
+        PredictionsSettings,
+        StorageSettings,
+        WebhookPage,
+        DangerZone,
+      ]
+        .filter(Boolean)
+        .map((page) => ({
+          ...page,
+          title: typeof page.title === "function" ? page.title() : settingsTitle(page.title ?? page.menuItem),
+        }))}
       path={routeProps.match.url}
       children={children}
     />
   );
 };
 
+const localizedRoute = ({ title, ...route }) => ({ ...route, title: () => settingsTitle(title) });
+const localizedPage = (component) => localizedRoute({ ...component, component });
+
 const pages = {
-  AnnotationSettings,
+  AnnotationSettings: localizedPage(AnnotationSettings),
   LabelingSettings,
-  MachineLearningSettings,
-  PredictionsSettings,
-  StorageSettings,
-  WebhookPage,
-  DangerZone,
+  MachineLearningSettings: localizedPage(MachineLearningSettings),
+  PredictionsSettings: localizedPage(PredictionsSettings),
+  StorageSettings: localizedPage(StorageSettings),
+  WebhookPage: localizedRoute(WebhookPage),
+  DangerZone: localizedPage(DangerZone),
 };
 
 const SettingsLayout = ({ children, ...routeProps }) => {

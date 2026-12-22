@@ -7,6 +7,7 @@ import { Form, FormMessage, FormRadioGroup, useAppForm, useFormValue } from "@hu
 import { useAPI } from "../../providers/ApiProvider";
 import { useFixedLocation, useParams } from "../../providers/RoutesProvider";
 import { isDefined } from "../../utils/helpers";
+import { useImportExportI18n } from "../importExportI18n";
 
 // Community Edition exports run synchronously in a single HTTP request.
 // Large exports can exceed typical proxy timeouts, so we warn early and link to alternatives.
@@ -47,6 +48,7 @@ const ExternalLink = ({ href, children }: { href: string; children: React.ReactN
 );
 
 export const ExportPage = () => {
+  const { t, formatTitle, formatDescription, formatTag } = useImportExportI18n();
   const history = useHistory();
   const location = useFixedLocation();
   const pageParams = useParams();
@@ -144,7 +146,7 @@ export const ExportPage = () => {
 
         history.replace(`${path}${search !== "?" ? search : ""}`);
       }}
-      title="Export data"
+      title={t("native_export.title")}
       size="medium"
       showCloseButton={!downloading}
       closeOnScrimClick={false}
@@ -153,7 +155,7 @@ export const ExportPage = () => {
         <div className="flex flex-wrap items-center justify-between gap-base">
           <Typography variant="body" size="small" className="min-w-[240px] flex-1">
             <a href={EXPORT_TIMEOUT_DOCS_URL} target="_blank" rel="noreferrer">
-              Having a timeout or trouble exporting large projects?
+              {t("native_export.help")}
             </a>
           </Typography>
           <Button
@@ -161,58 +163,56 @@ export const ExportPage = () => {
             form={EXPORT_FORM_ID}
             className="w-[135px]"
             waiting={downloading}
-            aria-label="Export data"
+            aria-label={t("native_export.title")}
           >
-            Export
+            {t("native_export.submit")}
           </Button>
         </div>
       }
     >
       <Form form={form} id={EXPORT_FORM_ID}>
-        <FormRadioGroup
-          form={form}
-          name="exportType"
-          label="You can export dataset in one of the following formats:"
-          variant="card"
-        >
-          {availableFormats.map((format) => (
-            <Radio
-              key={format.name}
-              value={format.name}
-              disabled={format.disabled}
-              label={format.title}
-              // The badges get their own row under the title and wrap there; the description follows.
-              description={
-                format.tags?.length ? (
-                  <span className="flex flex-col gap-tight">
-                    <span className="flex flex-wrap items-center gap-tighter">
-                      {format.tags.map((tag) => (
-                        <Badge key={tag} variant={tagVariant(tag)} size="small">
-                          {tag}
-                        </Badge>
-                      ))}
+        <FormRadioGroup form={form} name="exportType" label={t("native_export.choose")} variant="card">
+          {availableFormats.map((format) => {
+            const description = formatDescription(format.name, format.description);
+
+            return (
+              <Radio
+                key={format.name}
+                value={format.name}
+                disabled={format.disabled}
+                label={formatTitle(format.name, format.title)}
+                description={
+                  format.tags?.length ? (
+                    <span className="flex flex-col gap-tight">
+                      <span className="flex flex-wrap items-center gap-tighter">
+                        {format.tags.map((tag) => (
+                          <Badge key={tag} variant={tagVariant(tag)} size="small">
+                            {formatTag(tag)}
+                          </Badge>
+                        ))}
+                      </span>
+                      {description && <span>{description}</span>}
                     </span>
-                    {format.description && <span>{format.description}</span>}
-                  </span>
-                ) : (
-                  format.description
-                )
-              }
-            />
-          ))}
+                  ) : (
+                    description
+                  )
+                }
+              />
+            );
+          })}
         </FormRadioGroup>
         <Typography variant="body" size="small" className="text-neutral-content-subtler">
-          To request another format, open an issue in the{" "}
+          {t("native_export.request_intro")}
           <a href="https://github.com/HumanSignal/label-studio-converter/issues" target="_blank" rel="noreferrer">
-            upstream converter repository
+            {t("native_export.converter")}
           </a>
-          .
+          {t("native_export.request_end")}
         </Typography>
         <ExportLargeProjectWarning taskCount={projectTaskNumber} />
         {exportIssue === "timeout" && <ExportTimeoutGuidance projectId={pageParams.id} exportType={exportType} />}
         {downloadingMessage && (
           <Typography variant="body" size="small" className="text-center text-neutral-content-subtle">
-            Files are being prepared. It might take long time.
+            {t("native_export.preparing")}
           </Typography>
         )}
         <FormMessage />
@@ -225,15 +225,20 @@ ExportPage.path = "/export";
 ExportPage.modal = true;
 
 const ExportLargeProjectWarning = ({ taskCount }: { taskCount: number | null }) => {
-  if (!Number.isFinite(taskCount) || (taskCount ?? 0) < LARGE_EXPORT_TASK_THRESHOLD) return null;
+  const { t, locale } = useImportExportI18n();
+  if (taskCount === null || !Number.isFinite(taskCount) || taskCount < LARGE_EXPORT_TASK_THRESHOLD) return null;
 
   return (
-    <Message variant="primary" size="small" title={`Large project detected (${taskCount?.toLocaleString()} tasks)`}>
-      Large exports in 迈智数 can time out. Use the{" "}
+    <Message
+      variant="primary"
+      size="small"
+      title={t("native_export.large_project", { count: taskCount.toLocaleString(locale) })}
+    >
+      {t("native_export.large_tip")}
       <a href={EXPORT_TIMEOUT_DOCS_URL} target="_blank" rel="noreferrer">
-        CLI/SDK export options
+        {t("native_export.cli_sdk")}
       </a>
-      .
+      {t("native_export.period")}
     </Message>
   );
 };
@@ -246,33 +251,37 @@ const GuidanceItem = ({ icon, children }: { icon: React.ReactNode; children: Rea
 );
 
 const ExportTimeoutGuidance = ({ projectId, exportType }: { projectId: string | number; exportType: string }) => {
+  const { t } = useImportExportI18n();
   const cliCommand = `label-studio export ${projectId} ${exportType} --export-path=<output-path>`;
 
   return (
-    <Message variant="warning" size="small" title="Export timed out">
+    <Message variant="warning" size="small" title={t("native_export.timed_out")}>
       <div className="flex flex-col gap-base">
         <Typography variant="body" size="small">
-          The 迈智数 UI processes exports synchronously. Large datasets can exceed reverse-proxy timeouts.
+          {t("native_export.sync_tip")}
         </Typography>
         <Typography variant="label" size="small">
-          Recommended options:
+          {t("native_export.recommended")}
         </Typography>
         <GuidanceItem icon={<TerminalIcon size={16} weight="bold" />}>
           <Typography variant="body" size="small">
-            Export using the <ExternalLink href={EXPORT_CONSOLE_DOCS_URL}>console command</ExternalLink>:
+            {t("native_export.console_intro")}
+            <ExternalLink href={EXPORT_CONSOLE_DOCS_URL}>{t("native_export.console")}</ExternalLink>
+            {t("native_export.console_end")}
           </Typography>
           <CodeBlock code={cliCommand} allowCopy />
         </GuidanceItem>
         <GuidanceItem icon={<CodeIcon size={16} weight="bold" />}>
           <Typography variant="body" size="small">
-            Use <ExternalLink href={EXPORT_SNAPSHOT_SDK_URL}>export snapshots via the SDK</ExternalLink> to create and
-            download a snapshot without relying on a single UI request.
+            {t("native_export.sdk_intro")}
+            <ExternalLink href={EXPORT_SNAPSHOT_SDK_URL}>{t("native_export.sdk")}</ExternalLink>
+            {t("native_export.sdk_end")}
           </Typography>
         </GuidanceItem>
         <GuidanceItem icon={<BookOpenIcon size={16} weight="bold" />}>
           <Typography variant="body" size="small">
-            More details in the documentation:{" "}
-            <ExternalLink href={EXPORT_TIMEOUT_DOCS_URL}>Export timeout in Community Edition</ExternalLink>
+            {t("native_export.details")}
+            <ExternalLink href={EXPORT_TIMEOUT_DOCS_URL}>{t("native_export.timeout_docs")}</ExternalLink>
           </Typography>
         </GuidanceItem>
       </div>

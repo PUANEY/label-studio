@@ -70,7 +70,7 @@ export const Tabs = ({
                 look="outlined"
                 variant="neutral"
                 onClick={onAdd}
-                aria-label="Open New Tab"
+                aria-label={t("dm.tabs.open_new_tab")}
                 data-leave
                 data-testid="dm-add-tab"
               >
@@ -162,11 +162,10 @@ export const TabsItem = observer(
       [renameMode, switchTab, tab],
     );
 
-    const tabLabel = virtual ? `${currentTitle} (unsaved)` : currentTitle;
+    const displayTitle = !virtual && currentTitle === "Default" ? t("dm.tabs.default") : currentTitle;
+    const tabLabel = virtual ? t("dm.tabs.unsaved", { title: displayTitle }) : displayTitle;
 
-    const tabTooltipTitle = useMemo(() => {
-      return isLocked ? `${tabLabel} · ${lockedTooltip ?? "Locked"}` : tabLabel;
-    }, [isLocked, tabLabel, lockedTooltip]);
+    const tabTooltipTitle = isLocked ? `${tabLabel} · ${lockedTooltip ?? t("dm.tabs.locked")}` : tabLabel;
 
     return (
       <div
@@ -212,7 +211,7 @@ export const TabsItem = observer(
                   </div>
                 )}
                 <span className={tabsCN.elem("item-title").toClassName()} aria-hidden="true">
-                  {currentTitle}
+                  {displayTitle}
                 </span>
               </>
             )}

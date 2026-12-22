@@ -27,6 +27,8 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { format, isValid } from "date-fns";
+import { getLocale, useI18n } from "../i18n";
+import { topbarText } from "./strings";
 import {
   AnnotationDraftIcon,
   AnnotationPredictionIcon,
@@ -139,11 +141,11 @@ function formatAnnotationDate(dateStr: string | null | undefined): string {
     if (!isValid(d)) return dateStr;
     const now = new Date();
     const diffMs = now.getTime() - d.getTime();
-    if (diffMs < 60_000) return "just now";
-    if (diffMs < 3_600_000) return `${Math.floor(diffMs / 60_000)}m ago`;
-    if (diffMs < 86_400_000) return `${Math.floor(diffMs / 3_600_000)}h ago`;
-    if (diffMs < 604_800_000) return `${Math.floor(diffMs / 86_400_000)}d ago`;
-    return format(d, "MMM d");
+    if (diffMs < 60_000) return topbarText("just now");
+    if (diffMs < 3_600_000) return topbarText("{count}m ago", { count: Math.floor(diffMs / 60_000) });
+    if (diffMs < 86_400_000) return topbarText("{count}h ago", { count: Math.floor(diffMs / 3_600_000) });
+    if (diffMs < 604_800_000) return topbarText("{count}d ago", { count: Math.floor(diffMs / 86_400_000) });
+    return format(d, getLocale() === "zh-CN" ? "M月d日" : "MMM d");
   } catch {
     return dateStr;
   }
@@ -151,10 +153,18 @@ function formatAnnotationDate(dateStr: string | null | undefined): string {
 
 function getCommentIconAndTooltip(annotation: SharedAnnotation) {
   if ((annotation.unresolvedCommentCount ?? 0) > 0) {
-    return { Icon: ChatCircleWarningIcon, tooltip: "Unresolved Comments", colorClass: "text-accent-canteloupe-base" };
+    return {
+      Icon: ChatCircleWarningIcon,
+      tooltip: topbarText("Unresolved Comments"),
+      colorClass: "text-accent-canteloupe-base",
+    };
   }
   if ((annotation.commentCount ?? 0) > 0) {
-    return { Icon: ChatCircleTextIcon, tooltip: "All Comments Resolved", colorClass: "text-accent-fig-bold" };
+    return {
+      Icon: ChatCircleTextIcon,
+      tooltip: topbarText("All Comments Resolved"),
+      colorClass: "text-accent-fig-bold",
+    };
   }
   return null;
 }
@@ -168,7 +178,8 @@ const REVIEW_BADGES = {
 
 function getReviewBadge(acceptedState: SharedAnnotation["acceptedState"]): AvatarBadgeProps | null {
   if (!acceptedState) return null;
-  return { ...REVIEW_BADGES[acceptedState], "data-testid": "annotation-review-badge" };
+  const badge = REVIEW_BADGES[acceptedState];
+  return { ...badge, label: topbarText(badge.label), "data-testid": "annotation-review-badge" };
 }
 
 interface TooltipProps {
@@ -211,69 +222,73 @@ function AnnotationButtonTooltip({
   onMouseLeave,
   position,
 }: TooltipProps) {
+  const { isZh, locale } = useI18n();
   const statusBadge = useMemo(() => {
     if (isPrediction) return null;
-    if (isDraft || isDraftSaved) return { label: "Draft", variant: "neutral" as const };
+    if (isDraft || isDraftSaved) return { label: topbarText("Draft"), variant: "neutral" as const };
     if (acceptedState) {
       switch (acceptedState) {
         case "accepted":
-          return { label: "Accepted", variant: "positive" as const };
+          return { label: topbarText("Accepted"), variant: "positive" as const };
         case "rejected":
-          return { label: "Rejected", variant: "negative" as const };
+          return { label: topbarText("Rejected"), variant: "negative" as const };
         case "fixed":
         case "fixed_and_accepted":
-          return { label: "Fixed", variant: "grape" as const };
+          return { label: topbarText("Fixed"), variant: "grape" as const };
         default:
           break;
       }
     }
-    if (isSubmitted && !isSkipped) return { label: "Submitted", variant: "positive" as const };
+    if (isSubmitted && !isSkipped) return { label: topbarText("Submitted"), variant: "positive" as const };
     return null;
-  }, [isPrediction, isDraft, isDraftSaved, acceptedState, isSubmitted, isSkipped]);
+  }, [isPrediction, isDraft, isDraftSaved, acceptedState, isSubmitted, isSkipped, locale]);
 
-  const formatDate = useCallback((dateString: string | null | undefined): string | null => {
-    if (!dateString) return null;
-    try {
-      const date = new Date(dateString);
-      if (!isValid(date)) return null;
-      return format(date, "MMM dd yyyy, HH:mm:ss");
-    } catch {
-      return null;
-    }
-  }, []);
+  const formatDate = useCallback(
+    (dateString: string | null | undefined): string | null => {
+      if (!dateString) return null;
+      try {
+        const date = new Date(dateString);
+        if (!isValid(date)) return null;
+        return format(date, isZh ? "yyyy年M月d日 HH:mm:ss" : "MMM dd yyyy, HH:mm:ss");
+      } catch {
+        return null;
+      }
+    },
+    [isZh],
+  );
 
   const tooltipData = useMemo(() => {
     const rows: { label: string; value: string; title?: string }[] = [];
     if (annotationId) {
       const fullId = annotationIdFull ?? annotationId;
       rows.push({
-        label: isPrediction ? "Prediction ID" : "Annotation ID",
+        label: topbarText(isPrediction ? "Prediction ID" : "Annotation ID"),
         value: String(annotationId),
         title: fullId !== annotationId ? String(fullId) : undefined,
       });
     }
     if (isPrediction) {
-      rows.push({ label: "Type", value: "Prediction" });
+      rows.push({ label: topbarText("Type"), value: topbarText("Prediction") });
       if (isDefined(predictionScore)) {
-        rows.push({ label: "Prediction Score", value: `${(predictionScore * 100).toFixed(2)}%` });
+        rows.push({ label: topbarText("Prediction Score"), value: `${(predictionScore * 100).toFixed(2)}%` });
       }
     } else {
-      rows.push({ label: "Type", value: "Annotation" });
+      rows.push({ label: topbarText("Type"), value: topbarText("Annotation") });
     }
     if (lastUpdated) {
       const formattedDate = formatDate(lastUpdated);
-      if (formattedDate) rows.push({ label: "Last Updated", value: formattedDate });
+      if (formattedDate) rows.push({ label: topbarText("Last Updated"), value: formattedDate });
     }
     return rows;
-  }, [annotationId, annotationIdFull, isPrediction, predictionScore, lastUpdated, formatDate]);
+  }, [annotationId, annotationIdFull, isPrediction, predictionScore, lastUpdated, formatDate, locale]);
 
   const tooltipBadges = useMemo(() => {
     const badges: Array<{ label: string; variant: "primary" | "positive" | "negative" | "warning" }> = [];
     if (statusBadge) badges.push(statusBadge);
-    if (isSkipped) badges.push({ label: "Skipped", variant: "negative" });
-    if (isGroundTruth) badges.push({ label: "Ground Truth", variant: "warning" });
+    if (isSkipped) badges.push({ label: topbarText("Skipped"), variant: "negative" });
+    if (isGroundTruth) badges.push({ label: topbarText("Ground Truth"), variant: "warning" });
     return badges;
-  }, [statusBadge, isSkipped, isGroundTruth]);
+  }, [statusBadge, isSkipped, isGroundTruth, locale]);
 
   if (!isOpen || !position) return null;
   if (!displayUsername && tooltipData.length === 0 && tooltipBadges.length === 0) return null;
@@ -352,6 +367,7 @@ interface MenuActionItem {
  * as the editor-only ContextMenu via a small `.module.css` so Cypress E2E keeps working.
  */
 function AnnotationContextMenu({ annotation, capabilities, handlers }: AnnotationContextMenuProps) {
+  const { locale } = useI18n();
   const dropdown = useDropdown();
   // Read the toast context directly so a missing `<ToastProvider>` in tests
   // (or in environments where Bun inlines `process.env.NODE_ENV` to "production")
@@ -390,14 +406,16 @@ function AnnotationContextMenu({ annotation, capabilities, handlers }: Annotatio
   const items = useMemo<MenuActionItem[]>(
     () => [
       {
-        label: isPrediction ? "Copy Prediction ID" : "Copy Annotation ID",
+        label: topbarText(isPrediction ? "Copy Prediction ID" : "Copy Annotation ID"),
         icon: <CopyIcon size={20} />,
         onClick: () => {
           copyAnnotationId();
           dropdown?.close();
           handlers.onCopyAnnotationId?.(annotation);
           toast?.show({
-            message: isPrediction ? "Prediction ID copied to clipboard" : "Annotation ID copied to clipboard",
+            message: topbarText(
+              isPrediction ? "Prediction ID copied to clipboard" : "Annotation ID copied to clipboard",
+            ),
             type: ToastType.info,
           });
         },
@@ -405,7 +423,7 @@ function AnnotationContextMenu({ annotation, capabilities, handlers }: Annotatio
         dataTestId: "annotation-button-menu-copy-id",
       },
       {
-        label: `${annotation.groundTruth ? "Unset" : "Set"} as Ground Truth`,
+        label: topbarText(annotation.groundTruth ? "Unset as Ground Truth" : "Set as Ground Truth"),
         icon: annotation.groundTruth ? (
           <StarIcon weight="fill" size={20} className="text-accent-canteloupe-base" />
         ) : (
@@ -419,7 +437,7 @@ function AnnotationContextMenu({ annotation, capabilities, handlers }: Annotatio
         dataTestId: "annotation-button-menu-set-ground-truth",
       },
       {
-        label: isPrediction ? "Duplicate as Annotation" : "Duplicate Annotation",
+        label: topbarText(isPrediction ? "Duplicate as Annotation" : "Duplicate Annotation"),
         icon: <CopyIcon size="20" />,
         onClick: () => {
           handlers.onDuplicate(annotation);
@@ -430,14 +448,16 @@ function AnnotationContextMenu({ annotation, capabilities, handlers }: Annotatio
         dataTestId: "annotation-button-menu-duplicate",
       },
       {
-        label: isPrediction ? "Copy Prediction Link" : "Copy Annotation Link",
+        label: topbarText(isPrediction ? "Copy Prediction Link" : "Copy Annotation Link"),
         icon: <LinkSimpleHorizontalIcon size="20" />,
         onClick: () => {
           copyLink();
           dropdown?.close();
           handlers.onCopyAnnotationLink?.(annotation);
           toast?.show({
-            message: isPrediction ? "Prediction link copied to clipboard" : "Annotation link copied to clipboard",
+            message: topbarText(
+              isPrediction ? "Prediction link copied to clipboard" : "Annotation link copied to clipboard",
+            ),
             type: ToastType.info,
           });
         },
@@ -445,7 +465,7 @@ function AnnotationContextMenu({ annotation, capabilities, handlers }: Annotatio
         dataTestId: "annotation-button-menu-copy-link",
       },
       {
-        label: "Open Performance Dashboard",
+        label: topbarText("Open Performance Dashboard"),
         icon: <ChartBarIcon size={20} />,
         onClick: () => {
           handlers.onOpenPerformanceDashboard?.(annotation);
@@ -455,7 +475,7 @@ function AnnotationContextMenu({ annotation, capabilities, handlers }: Annotatio
         dataTestId: "annotation-button-menu-performance-dashboard",
       },
       {
-        label: "Compare All Annotations",
+        label: topbarText("Compare All Annotations"),
         icon: <IntersectSquareIcon size="20" />,
         onClick: () => {
           handlers.onShowOtherAnnotations();
@@ -465,7 +485,7 @@ function AnnotationContextMenu({ annotation, capabilities, handlers }: Annotatio
         dataTestId: "annotation-button-menu-compare-all",
       },
       {
-        label: isPrediction ? "Delete Prediction" : "Delete Annotation",
+        label: topbarText(isPrediction ? "Delete Prediction" : "Delete Annotation"),
         icon: <TrashIcon size="20" />,
         onClick: () => {
           handlers.onDelete(annotation);
@@ -489,6 +509,7 @@ function AnnotationContextMenu({ annotation, capabilities, handlers }: Annotatio
       dropdown,
       toast,
       close,
+      locale,
     ],
   );
 
@@ -575,6 +596,7 @@ function AnnotationButtonImpl(
   forwardedRef: ForwardedRef<HTMLDivElement>,
 ) {
   const isPrediction = annotation.type === "prediction";
+  useI18n();
   const isDraft = !isPrediction && !isDefined(annotation.pk);
   const isDraftSaved = !isPrediction && (annotation.draftId ?? 0) > 0;
   const isSkipped = !isPrediction && Boolean(annotation.skipped);
@@ -730,7 +752,7 @@ function AnnotationButtonImpl(
             size="medium"
             badge={reviewBadge}
           >
-            {isPrediction && <AnnotationPredictionIcon size={18} role="img" aria-label="Predictions" />}
+            {isPrediction && <AnnotationPredictionIcon size={18} role="img" aria-label={topbarText("Predictions")} />}
           </Avatar>
         </div>
         <div className={cn("annotation-button").elem("main").toClassName()}>
@@ -743,7 +765,7 @@ function AnnotationButtonImpl(
                 {formatAnnotationDate(lastUpdatedDate)}
               </span>
               {isPrediction && isDefined(annotation.score) && (
-                <span title={`Prediction score = ${annotation.score}`}>
+                <span title={topbarText("Prediction score = {score}", { score: annotation.score })}>
                   {" · "}
                   {(annotation.score * 100).toFixed(2)}%
                 </span>
@@ -754,21 +776,21 @@ function AnnotationButtonImpl(
         {!isPrediction && (
           <div className={cn("annotation-button").elem("icons").toClassName()}>
             {(isDraftSaved || isDraft) && (
-              <Tooltip title="Draft">
+              <Tooltip title={topbarText("Draft")}>
                 <div className={cn("annotation-button").elem("icon").mod({ draft: true }).toClassName()}>
                   <AnnotationDraftIcon size={20} className="text-accent-grape-base" />
                 </div>
               </Tooltip>
             )}
             {isSkipped && (
-              <Tooltip title="Skipped">
+              <Tooltip title={topbarText("Skipped")}>
                 <div className={cn("annotation-button").elem("icon").mod({ skipped: true }).toClassName()}>
                   <ProhibitIcon size={20} className="text-accent-persimmon-base" />
                 </div>
               </Tooltip>
             )}
             {isGroundTruth && (
-              <Tooltip title="Ground Truth">
+              <Tooltip title={topbarText("Ground Truth")}>
                 <div className={cn("annotation-button").elem("icon").mod({ groundTruth: true }).toClassName()}>
                   <StarIcon size={20} className="text-accent-canteloupe-base" />
                 </div>

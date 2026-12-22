@@ -1,0 +1,97 @@
+import { hasString, registerStrings, useI18n } from "@humansignal/core/lib/i18n";
+import { templateTranslations } from "./templateTranslations";
+
+const translations = {
+  "Labeling Interface": "标注界面",
+  "Browse Templates": "浏览模板",
+  "Browse templates": "浏览模板",
+  "Editor view": "编辑器视图",
+  "Drag to resize. Double-click to collapse or expand.": "拖动可调整宽度，双击可折叠或展开。",
+  Code: "代码",
+  Visual: "可视化",
+  Preview: "预览",
+  "Configure data": "配置数据",
+  "Configure settings": "配置选项",
+  "Use {type} from": "使用来自以下来源的{type}",
+  "Use {type} from field": "使用字段中的{type}",
+  "Use {type} for {name} from": "为 {name} 使用来自以下来源的{type}",
+  "Use {type} for {name} from field": "为 {name} 使用字段中的{type}",
+  "<imported file>": "<导入的文件>",
+  "<set manually>": "<手动设置>",
+  "Data field name": "数据字段名",
+  "Add choices": "添加选项",
+  "Add label names": "添加标签名称",
+  "Use new line as a separator to add multiple labels": "每行输入一个标签，可一次添加多个标签",
+  "Add labels": "添加标签",
+  Add: "添加",
+  Choices: "选项",
+  Labels: "标签",
+  "Color of {value}": "{value} 的颜色",
+  "delete label": "删除标签",
+  "Width of region borders": "区域边框宽度",
+  "Allow image zoom (ctrl+wheel)": "允许缩放图像（Ctrl + 滚轮）",
+  "Show controls to zoom in and out": "显示缩放控件",
+  "Show controls to rotate image": "显示图像旋转控件",
+  "Select text by words": "按词选择文本",
+  "Display labels:": "标签显示方式：",
+  bottom: "下方",
+  left: "左侧",
+  right: "右侧",
+  top: "上方",
+  "Add filter for long list of labels": "为较长的标签列表添加筛选器",
+  "This template requires more data than you have for now": "当前数据不足以使用此模板",
+  "To select which field(s) to label you need to upload the data. Alternatively, you can provide it using Code mode.":
+    "请上传数据以选择要标注的字段，也可以在代码模式中指定字段。",
+  "Your labeling configuration is empty. It is required to label your data.":
+    "当前配置为空。请先配置标注界面，再标注数据。",
+  "Start from one of our predefined templates or create your own config on the Code panel. The labeling config is XML-based and you can":
+    "可以使用预设模板，也可以在代码面板中编写 XML 标注配置。",
+  "read about the available tags in our documentation": "查看文档中的可用标签",
+  "Configure the labeling interface with tags.": "使用标签配置标注界面。",
+  "See all tags": "查看所有标签",
+  "Large interface detected. Preview auto-update is disabled for better performance.":
+    "当前标注配置较大。为避免卡顿，已关闭预览自动更新。",
+  "Update Preview": "更新预览",
+  "Updating...": "更新中…",
+  "Updating preview…": "正在更新预览…",
+  "Save configuration": "保存配置",
+  Save: "保存",
+  "Saving...": "正在保存…",
+  "Saved!": "已保存！",
+  "Parser error": "解析错误",
+  "Save changes": "保存更改",
+  "Save and Leave": "保存并离开",
+  "You have unsaved changes.": "有未保存的更改。",
+  Cancel: "取消",
+  "Discard and leave": "放弃更改并离开",
+  "Would you like to save them before leaving?": "要在离开前保存更改吗？",
+  "Custom template": "自定义模板",
+  "Create custom template": "创建自定义模板",
+  "Enterprise feature - Available in 迈智数 Enterprise": "企业版功能，仅在迈智数企业版中可用",
+  Enterprise: "企业版",
+  "See the documentation to": "请参阅文档，了解如何",
+  "contribute a template": "贡献模板",
+  ".": "。",
+  text: "文本",
+  image: "图像",
+  audio: "音频",
+  video: "视频",
+  timeseries: "时间序列",
+  hypertext: "富文本",
+  paragraph: "段落",
+  paragraphs: "段落",
+  table: "表格",
+  list: "列表",
+  pdf: "PDF",
+  ...templateTranslations,
+};
+
+const key = (text: string) => `legacyLabeling.${text}`;
+registerStrings(
+  Object.fromEntries(Object.entries(translations).map(([en, zh]) => [key(en), { "en-US": en, "zh-CN": zh }])),
+);
+
+export const useLabelingCopy = () => {
+  const { t } = useI18n();
+  return (text: string, vars?: Record<string, string | number>) => (hasString(key(text)) ? t(key(text), vars) : text);
+};

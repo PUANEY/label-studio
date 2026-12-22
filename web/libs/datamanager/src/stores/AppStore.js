@@ -6,6 +6,7 @@ import {
   labelingDisplayViewFromLsf,
 } from "../utils/datamanagerTelemetry";
 import { FF_PROJECT_DM_COLUMN_DEFAULTS, isActive } from "@humansignal/core/lib/utils/feature-flags";
+import { t } from "../i18n";
 import { History } from "../utils/history";
 import { isDefined } from "../utils/utils";
 import { Action } from "./Action";
@@ -1006,9 +1007,7 @@ export const AppStore = types
 
       if (result.async) {
         const message =
-          result.reload === false
-            ? "Your action is being processed in the background. Refresh to see the latest results."
-            : "Your action is being processed in the background.";
+          result.reload === false ? t("dm.tasks.action_background_refresh") : t("dm.tasks.action_background");
         self.SDK.invoke("toast", { message, type: "info" });
       }
 

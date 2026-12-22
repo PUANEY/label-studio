@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { setLocale } from "@humansignal/core/lib/i18n";
 import { MemoryRouter } from "react-router-dom";
 
 globalThis.location ??= window.location;
@@ -9,14 +10,16 @@ const RoutesProviderModule = await import("../../providers/RoutesProvider");
 const { ExportPage } = await import("./ExportPage");
 
 const formats = [
-  { name: "JSON", title: "JSON", description: "List of items in raw JSON format." },
+  { name: "JSON", title: "JSON", description: "It's Label Studio Common Format" },
   { name: "CSV", title: "CSV", description: "Results in a comma-separated table.", tags: ["New"] },
   { name: "COCO", title: "COCO", disabled: true },
+  { name: "FUTURE_FORMAT", title: "Future format", description: "API-provided description", tags: ["Custom"] },
 ];
 
 describe("ExportPage", () => {
   afterEach(() => {
     cleanup();
+    setLocale("en-US");
     mock.restore();
   });
 
@@ -54,6 +57,21 @@ describe("ExportPage", () => {
     expect(screen.getByRole("radio", { name: /COCO/ })).toBeDisabled();
     fireEvent.click(screen.getByRole("radio", { name: /CSV/ }));
     fireEvent.click(screen.getByRole("button", { name: "Export data" }));
+
+    await waitFor(() => expect(callApi).toHaveBeenCalledWith("exportRaw", { params: { pk: 4, exportType: "CSV" } }));
+  });
+
+  it("localizes known formats and tags while submitting the stable format ID", async () => {
+    setLocale("zh-CN");
+    const callApi = renderPage(async () => ({ ok: false, status: 504 }));
+
+    expect(await screen.findByText(/迈智数通用格式/)).toBeInTheDocument();
+    expect(screen.queryByText(/Label Studio Common Format/)).not.toBeInTheDocument();
+    expect(screen.getByText("新增")).toBeInTheDocument();
+    expect(screen.getByText("API-provided description")).toBeInTheDocument();
+    expect(screen.getByText("Custom")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: /CSV/ }));
+    fireEvent.click(screen.getByRole("button", { name: "导出数据" }));
 
     await waitFor(() => expect(callApi).toHaveBeenCalledWith("exportRaw", { params: { pk: 4, exportType: "CSV" } }));
   });
