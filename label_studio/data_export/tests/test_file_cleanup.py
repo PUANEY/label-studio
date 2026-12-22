@@ -5,6 +5,7 @@ import os
 from unittest import mock
 
 import pytest
+from data_export import mixins
 from data_export.models import ConvertedFormat, DataExport, Export
 from django.core.files.base import ContentFile
 from django.core.files.storage import FileSystemStorage
@@ -125,6 +126,50 @@ def test_cascade_cleanup_logs_storage_errors_instead_of_raising(
 
     assert not Export.objects.filter(id=export.id).exists()
     assert export.file.name in caplog.text
+
+
+def test_snapshot_conversion_with_installed_sdk(media_root):
+    export, _ = _create_export_with_files(ProjectFactory())
+
+    with export.convert_file('CSV') as output:
+        assert output.name.endswith('.csv')
+        assert b'annotation_id' in output.read()
+
+
+@pytest.mark.parametrize('supports_limit', [False, True], ids=['without-limit', 'with-limit'])
+def test_snapshot_conversion_passes_limit_only_when_supported(media_root, settings, monkeypatch, supports_limit):
+    settings.EXPORT_MEDIA_MAX_DOWNLOAD_SIZE = 1234
+    export, _ = _create_export_with_files(ProjectFactory())
+    received_limits = []
+
+    class ConverterWithoutLimit:
+        def __init__(
+            self,
+            config,
+            project_dir,
+            *,
+            upload_dir,
+            download_resources,
+            access_token,
+            hostname,
+            local_files_resolver,
+            http_session,
+        ):
+            assert download_resources is True
+
+        def convert(self, input_path, output_dir, to_format, *, is_dir):
+            (output_dir / 'result.csv').write_bytes(b'id\n')
+
+    class ConverterWithLimit(ConverterWithoutLimit):
+        def __init__(self, *, max_download_size, **kwargs):
+            received_limits.append(max_download_size)
+            super().__init__(**kwargs)
+
+    monkeypatch.setattr(mixins, 'Converter', ConverterWithLimit if supports_limit else ConverterWithoutLimit)
+
+    with export.convert_file('CSV', download_resources=True) as output:
+        assert output.read() == b'id\n'
+    assert received_limits == ([1234] if supports_limit else [])
 
 
 def test_generate_export_file_does_not_leave_files_in_export_dir(settings, tmp_path):

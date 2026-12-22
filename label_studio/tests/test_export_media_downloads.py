@@ -6,10 +6,10 @@ import gzip
 import json
 import threading
 import zipfile
+from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import data_export.mixins
-import data_export.models
 import pytest
 from data_export.functions import get_export_hostname
 from data_export.models import ConvertedFormat, DataExport, Export
@@ -204,14 +204,14 @@ def test_export_without_a_user_does_not_fetch_from_its_own_host(
 @pytest.fixture
 def converter_kwargs(monkeypatch):
     seen = []
-    for module in (data_export.models, data_export.mixins):
-        original = module.Converter
+    original = data_export.mixins.Converter
 
-        def spy(*args, _original=original, **kwargs):
-            seen.append(kwargs)
-            return _original(*args, **kwargs)
+    @wraps(original)
+    def spy(*args, **kwargs):
+        seen.append(kwargs)
+        return original(*args, **kwargs)
 
-        monkeypatch.setattr(module, 'Converter', spy)
+    monkeypatch.setattr(data_export.mixins, 'Converter', spy)
     return seen
 
 

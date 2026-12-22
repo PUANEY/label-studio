@@ -11,6 +11,7 @@ import ujson as json
 from core.utils.common import load_func
 from core.utils.io import get_all_files_from_dir, get_temp_dir, path_to_open_binary_file
 from data_export.functions import CONVERTER_ACCESS_TOKEN, converter_http_session
+from data_export.mixins import create_export_converter
 from django.conf import settings
 from django.db import models, transaction
 from django.db.models.signals import post_delete, post_save
@@ -196,7 +197,7 @@ class DataExport(object):
         md5 = hashlib.md5(json.dumps(data).encode('utf-8')).hexdigest()  # nosec
         name = 'project-' + str(project.id) + '-at-' + now.strftime('%Y-%m-%d-%H-%M') + f'-{md5[0:8]}'
 
-        converter = Converter(
+        converter = create_export_converter(
             config=project.get_parsed_config(),
             project_dir=None,
             upload_dir=os.path.join(settings.MEDIA_ROOT, settings.UPLOAD_DIR),
@@ -205,7 +206,6 @@ class DataExport(object):
             hostname=hostname,
             local_files_resolver=project_local_files_resolver(project),
             http_session=converter_http_session(hostname, user),
-            max_download_size=settings.EXPORT_MEDIA_MAX_DOWNLOAD_SIZE,
         )
         # The converter input lives in its own temp dir so it is neither kept on disk nor packed into the output
         with get_temp_dir() as input_dir, get_temp_dir() as tmp_dir:
