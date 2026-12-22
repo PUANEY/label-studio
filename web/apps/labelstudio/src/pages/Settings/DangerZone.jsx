@@ -6,6 +6,7 @@ import { Space } from "../../components/Space/Space";
 import { useAPI } from "../../providers/ApiProvider";
 import { useProject } from "../../providers/ProjectProvider";
 import { cn } from "../../utils/bem";
+import { useSettingsCopy } from "./settingsCopy";
 
 export const DangerZone = () => {
   const { project } = useProject();
@@ -14,41 +15,55 @@ export const DangerZone = () => {
   const toast = useToast();
   const [processing, setProcessing] = useState(null);
 
-  useUpdatePageTitle(createTitleFromSegments([project?.title, "Danger Zone"]));
+  const copy = useSettingsCopy();
+  const heading = copy("Danger Zone", "危险操作");
+  const resetCache = copy("Reset Cache", "重置缓存");
+  const dropTabs = copy("Drop All Tabs", "删除所有标签页");
+  const deleteProject = copy("Delete Project", "删除项目");
+  useUpdatePageTitle(createTitleFromSegments([project?.title, heading]));
 
   const [danger, setDanger] = useState(null);
 
   const handleOnClick = (type) => () => {
     const actionConfig = {
       reset_cache: {
-        title: "Reset Cache",
-        message: (
+        title: resetCache,
+        message: copy(
           <>
             You are about to reset the cache for <strong>{project.title}</strong>. This action cannot be undone.
-          </>
+          </>,
+          <>
+            即将重置项目 <strong>{project.title}</strong> 的缓存。此操作无法撤销。
+          </>,
         ),
         requiredWord: "cache",
-        buttonText: "Reset Cache",
+        buttonText: resetCache,
       },
       tabs: {
-        title: "Drop All Tabs",
-        message: (
+        title: dropTabs,
+        message: copy(
           <>
             You are about to drop all tabs for <strong>{project.title}</strong>. This action cannot be undone.
-          </>
+          </>,
+          <>
+            即将删除项目 <strong>{project.title}</strong> 的所有标签页。此操作无法撤销。
+          </>,
         ),
         requiredWord: "tabs",
-        buttonText: "Drop All Tabs",
+        buttonText: dropTabs,
       },
       project: {
-        title: "Delete Project",
-        message: (
+        title: deleteProject,
+        message: copy(
           <>
             You are about to delete the project <strong>{project.title}</strong>. This action cannot be undone.
-          </>
+          </>,
+          <>
+            即将删除项目 <strong>{project.title}</strong>。此操作无法撤销。
+          </>,
         ),
         requiredWord: "delete",
-        buttonText: "Delete Project",
+        buttonText: deleteProject,
       },
     };
 
@@ -69,25 +84,25 @@ export const DangerZone = () => {
                 pk: project.id,
               },
             });
-            toast.show({ message: "Cache reset successfully" });
+            toast.show({ message: copy("Cache reset successfully", "缓存已重置") });
           } else if (type === "tabs") {
             await api.callApi("deleteTabs", {
               body: {
                 project: project.id,
               },
             });
-            toast.show({ message: "All tabs dropped successfully" });
+            toast.show({ message: copy("All tabs dropped successfully", "所有标签页已删除") });
           } else if (type === "project") {
             await api.callApi("deleteProject", {
               params: {
                 pk: project.id,
               },
             });
-            toast.show({ message: "Project deleted successfully" });
+            toast.show({ message: copy("Project deleted successfully", "项目已删除") });
             history.replace("/projects");
           }
         } catch (error) {
-          toast.show({ message: `Error: ${error.message}`, type: "error" });
+          toast.show({ message: copy(`Error: ${error.message}`, `错误：${error.message}`), type: "error" });
         } finally {
           setProcessing(null);
         }
@@ -114,34 +129,44 @@ export const DangerZone = () => {
       },
       {
         type: "reset_cache",
-        help:
+        help: copy(
           "Reset Cache may help in cases like if you are unable to modify the labeling configuration due " +
-          "to validation errors concerning existing labels, but you are confident that the labels don't exist. You can " +
-          "use this action to reset the cache and try again.",
-        label: "Reset Cache",
+            "to validation errors concerning existing labels, but you are confident that the labels don't exist. You can " +
+            "use this action to reset the cache and try again.",
+          "如果验证提示标签已存在，导致无法修改标注配置，而你确定这些标签并不存在，可以重置缓存后重试。",
+        ),
+        label: resetCache,
       },
       {
         type: "tabs",
-        help: "If the Data Manager is not loading, dropping all Data Manager tabs can help.",
-        label: "Drop All Tabs",
+        help: copy(
+          "If the Data Manager is not loading, dropping all Data Manager tabs can help.",
+          "如果数据管理器无法加载，可以尝试删除其中的所有标签页。",
+        ),
+        label: dropTabs,
       },
       {
         type: "project",
-        help: "Deleting a project removes all tasks, annotations, and project data from the database.",
-        label: "Delete Project",
+        help: copy(
+          "Deleting a project removes all tasks, annotations, and project data from the database.",
+          "删除项目会从数据库中移除所有任务、标注和项目数据。",
+        ),
+        label: deleteProject,
       },
     ],
-    [project],
+    [project, copy, resetCache, dropTabs, deleteProject],
   );
 
   return (
     <div className={cn("simple-settings").toClassName()}>
       <Typography variant="headline" size="medium" className="mb-tighter">
-        Danger Zone
+        {heading}
       </Typography>
       <Typography variant="body" size="medium" className="text-neutral-content-subtler mb-base">
-        Perform these actions at your own risk. Actions you take on this page can't be reverted. Make sure your data is
-        backed up.
+        {copy(
+          "Perform these actions at your own risk. Actions you take on this page can't be reverted. Make sure your data is backed up.",
+          "此页面上的操作无法撤销。继续之前，请确认已备份数据。",
+        )}
       </Typography>
 
       {project.id ? (
@@ -190,6 +215,7 @@ export const DangerZone = () => {
 
 /** Asks for a typed confirmation word before a destructive project action. */
 const DangerConfirmDialog = ({ config, onClose }) => {
+  const copy = useSettingsCopy();
   const [inputValue, setInputValue] = useState("");
   const [busy, setBusy] = useState(false);
   const shown = useRef(config);
@@ -214,7 +240,7 @@ const DangerConfirmDialog = ({ config, onClose }) => {
       footer={
         <Space align="end">
           <Button variant="neutral" look="outlined" onClick={onClose} data-testid="danger-zone-cancel-button">
-            Cancel
+            {copy("Cancel", "取消")}
           </Button>
           <Button
             variant="negative"
@@ -240,7 +266,10 @@ const DangerConfirmDialog = ({ config, onClose }) => {
         {message}
       </Typography>
       <Input
-        label={`To proceed, type "${requiredWord}" in the field below:`}
+        label={copy(
+          `To proceed, type "${requiredWord}" in the field below:`,
+          `要继续，请在下方输入“${requiredWord}”：`,
+        )}
         value={inputValue}
         onChange={(e) => setInputValue(e.target.value)}
         autoFocus

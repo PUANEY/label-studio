@@ -5,8 +5,10 @@ import { format } from "date-fns";
 import { useCallback, useState } from "react";
 import { useAPI } from "../../providers/ApiProvider";
 import { ABILITY, useAuth } from "@humansignal/core/providers/AuthProvider";
+import { useSettingsCopy } from "../Settings/settingsCopy";
 
 const WebhookListItem = ({ webhook, onSelectActive, onActiveChange, onDelete, canChangeWebhooks }) => {
+  const copy = useSettingsCopy();
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   return (
@@ -22,7 +24,7 @@ const WebhookListItem = ({ webhook, onSelectActive, onActiveChange, onDelete, ca
             <Toggle
               name={String(webhook.id)}
               checked={webhook.is_active}
-              aria-label="Webhook is active"
+              aria-label={copy("Webhook is active", "Webhook 已启用")}
               onChange={onActiveChange}
               disabled={!canChangeWebhooks}
             />
@@ -38,7 +40,7 @@ const WebhookListItem = ({ webhook, onSelectActive, onActiveChange, onDelete, ca
           </div>
         </div>
         <div className="text-neutral-content-subtler text-sm mt-tighter">
-          Created {format(new Date(webhook.created_at), "dd MMM yyyy, HH:mm")}
+          {copy("Created", "创建于")} {format(new Date(webhook.created_at), "dd MMM yyyy, HH:mm")}
         </div>
       </div>
       {canChangeWebhooks && (
@@ -49,7 +51,7 @@ const WebhookListItem = ({ webhook, onSelectActive, onActiveChange, onDelete, ca
             onClick={() => onSelectActive(webhook.id)}
             icon={<PencilSimpleIcon size={16} weight="bold" />}
           >
-            Edit
+            {copy("Edit", "编辑")}
           </Button>
           <Button
             variant="negative"
@@ -57,26 +59,31 @@ const WebhookListItem = ({ webhook, onSelectActive, onActiveChange, onDelete, ca
             onClick={() => setConfirmDeleteOpen(true)}
             icon={<XIcon size={16} weight="bold" />}
           >
-            Delete
+            {copy("Delete", "删除")}
           </Button>
         </div>
       )}
       <ConfirmDialog
         open={confirmDeleteOpen}
         onOpenChange={setConfirmDeleteOpen}
-        title="Delete"
-        okText="Delete Webhook"
+        title={copy("Delete", "删除")}
+        okText={copy("Delete Webhook", "删除 Webhook")}
         buttonLook="negative"
         onOk={onDelete}
         dataTestId="webhook-delete-modal"
       >
-        Are you sure you want to delete the webhook? This action cannot be undone.
+        {copy(
+          "Are you sure you want to delete the webhook? This action cannot be undone.",
+          "确定删除此 Webhook 吗？此操作无法撤销。",
+        )}
       </ConfirmDialog>
     </li>
   );
 };
 
 const WebhookList = ({ onSelectActive, onAddWebhook, webhooks, fetchWebhooks }) => {
+  const copy = useSettingsCopy();
+  const addWebhook = copy("Add Webhook", "添加 Webhook");
   const api = useAPI();
   const { permissions } = useAuth();
   const canChangeWebhooks = permissions.can(ABILITY.can_change_webhooks);
@@ -101,12 +108,14 @@ const WebhookList = ({ onSelectActive, onAddWebhook, webhooks, fetchWebhooks }) 
     <>
       <header className="mb-base">
         <Typography variant="headline" size="medium" className="mb-tight">
-          Webhooks
+          {copy("Webhooks", "Webhook")}{" "}
         </Typography>
         {webhooks.length > 0 && (
           <Typography size="small" className="text-neutral-content-subtler">
-            Setup integrations that subscribe to certain events using Webhooks. When an event is triggered, {"app name"}{" "}
-            sends an HTTP POST request to the configured webhook URL.
+            {copy(
+              "Setup integrations that subscribe to certain events using Webhooks. When an event is triggered, app name sends an HTTP POST request to the configured webhook URL.",
+              "通过 Webhook 订阅指定事件。事件触发时，迈智数会向配置的 Webhook URL 发送 HTTP POST 请求。",
+            )}
           </Typography>
         )}
       </header>
@@ -117,16 +126,19 @@ const WebhookList = ({ onSelectActive, onAddWebhook, webhooks, fetchWebhooks }) 
               size="medium"
               variant="primary"
               icon={<WebhooksLogoIcon weight="bold" />}
-              title="Add your first webhook"
-              description="Set up webhooks to subscribe to events. When an event is triggered, 迈智数 sends an HTTP POST request to the configured webhook URL."
+              title={copy("Add your first webhook", "添加第一个 Webhook")}
+              description={copy(
+                "Set up webhooks to subscribe to events. When an event is triggered, 迈智数 sends an HTTP POST request to the configured webhook URL.",
+                "设置 Webhook 以订阅事件。事件触发时，迈智数会向配置的 Webhook URL 发送 HTTP POST 请求。",
+              )}
               actions={
                 canChangeWebhooks ? (
                   <Button variant="primary" look="filled" onClick={onAddWebhook}>
-                    Add Webhook
+                    {addWebhook}
                   </Button>
                 ) : (
                   <Typography variant="body" size="small">
-                    Contact your administrator to create Webhooks
+                    {copy("Contact your administrator to create Webhooks", "请联系管理员创建 Webhook")}
                   </Typography>
                 )
               }
@@ -138,9 +150,12 @@ const WebhookList = ({ onSelectActive, onAddWebhook, webhooks, fetchWebhooks }) 
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-tighter hover:underline"
-                      aria-label="Learn more about webhooks (opens in new window)"
+                      aria-label={copy(
+                        "Learn more about webhooks (opens in new window)",
+                        "了解 Webhook（在新窗口打开）",
+                      )}
                     >
-                      Learn more
+                      {copy("Learn more", "了解更多")}
                       <ArrowSquareOutIcon size={16} weight="bold" />
                     </a>
                   </Typography>
@@ -171,7 +186,7 @@ const WebhookList = ({ onSelectActive, onAddWebhook, webhooks, fetchWebhooks }) 
       {webhooks.length > 0 && canChangeWebhooks && (
         <div className="flex justify-end w-full mt-base">
           <Button variant="primary" look="filled" onClick={onAddWebhook}>
-            Add Webhook
+            {addWebhook}
           </Button>
         </div>
       )}

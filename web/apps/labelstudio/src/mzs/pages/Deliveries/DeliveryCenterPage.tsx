@@ -37,6 +37,7 @@ import { ErrorState, LoadingState, NoPermissionState, useErrorMessage } from "..
 import { formatBytes, formatDateTime, useI18n, type I18nKey } from "../../i18n";
 import type { Delivery, JobState } from "../../types";
 import { RowAction, TableFooter } from "../System/shared";
+import styles from "./DeliveryCenterPage.module.css";
 
 const PAGE_SIZE_DEFAULT = 20;
 
@@ -440,7 +441,8 @@ export const DeliveryCenterPage = () => {
           data={deliveries}
           columns={columns}
           enableSorting={false}
-          layoutScroll="page"
+          className={styles.table}
+          bodyCellClassName={styles.cell}
           getRowId={(row) => row.id}
           emptyState={{ title: t("state.empty.title"), description: t("state.empty.description") }}
           dataTestId="mzs-deliveries-table"

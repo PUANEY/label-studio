@@ -7,8 +7,10 @@ import { useProject } from "../../providers/ProjectProvider";
 import WebhookDetail from "./WebhookDetail";
 import WebhookList from "./WebhookList";
 import { createTitleFromSegments, useUpdatePageTitle } from "@humansignal/core";
+import { useSettingsCopy } from "../Settings/settingsCopy";
 
 const Webhook = () => {
+  const copy = useSettingsCopy();
   const [activeWebhook, setActiveWebhook] = useState(null);
   const [webhooks, setWebhooks] = useState(null);
   const [webhooksInfo, setWebhooksInfo] = useState(null);
@@ -18,7 +20,7 @@ const Webhook = () => {
   const api = useAPI();
   const { project } = useProject();
 
-  useUpdatePageTitle(createTitleFromSegments([project?.title, "Webhooks Settings"]));
+  useUpdatePageTitle(createTitleFromSegments([project?.title, copy("Webhooks Settings", "Webhook 设置")]));
 
   const projectId = useMemo(() => {
     if (history.location.pathname.startsWith("/projects")) {

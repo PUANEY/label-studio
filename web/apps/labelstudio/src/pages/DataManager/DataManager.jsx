@@ -82,6 +82,9 @@ export const DataManagerPage = ({ ...props }) => {
       root.current,
       {
         ...props,
+        tabControls: canChangeSettings
+          ? props?.tabControls
+          : { add: false, delete: false, edit: false, duplicate: false, lock: false, persist: false },
         // 行内操作列的按钮级授权（审计 P1-4）：只进入标注 / 可删除。
         interfaces: {
           ...(props?.interfaces ?? {}),

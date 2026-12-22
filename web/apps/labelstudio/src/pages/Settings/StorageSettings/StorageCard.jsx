@@ -4,8 +4,11 @@ import { Button, Dropdown } from "@humansignal/ui";
 import { ApiContext } from "../../../providers/ApiProvider";
 import { StorageSummary } from "./StorageSummary";
 import { IconEllipsisVertical } from "@humansignal/icons";
+import { useSettingsCopy } from "../settingsCopy";
 
 export const StorageCard = ({ rootClass, target, storage, onEditStorage, onDeleteStorage, storageTypes }) => {
+  const copy = useSettingsCopy();
+  const syncStorage = copy("Sync Storage", "同步存储");
   const [syncing, setSyncing] = useState(false);
   const api = useContext(ApiContext);
   const [storageData, setStorageData] = useState({ ...storage });
@@ -39,18 +42,18 @@ export const StorageCard = ({ rootClass, target, storage, onEditStorage, onDelet
 
   return (
     <Card
-      header={storageData.title ?? `Untitled ${storageData.type}`}
+      header={storageData.title ?? copy(`Untitled ${storageData.type}`, `未命名的 ${storageData.type} 存储`)}
       extra={
         <Dropdown.Trigger
           align="right"
           content={
             <Menu size="compact" style={{ width: 110 }}>
-              <Menu.Item onClick={() => onEditStorage(storageData)}>Edit</Menu.Item>
-              <Menu.Item onClick={() => onDeleteStorage(storageData)}>Delete</Menu.Item>
+              <Menu.Item onClick={() => onEditStorage(storageData)}>{copy("Edit", "编辑")}</Menu.Item>
+              <Menu.Item onClick={() => onDeleteStorage(storageData)}>{copy("Delete", "删除")}</Menu.Item>
             </Menu>
           }
         >
-          <Button look="ghost" className="-ml-3" aria-label="Storage options">
+          <Button look="ghost" className="-ml-3" aria-label={copy("Storage options", "存储选项")}>
             <IconEllipsisVertical />
           </Button>
         </Dropdown.Trigger>
@@ -69,13 +72,16 @@ export const StorageCard = ({ rootClass, target, storage, onEditStorage, onDelet
             waiting={syncing}
             onClick={startSync}
             disabled={notSyncedYet}
-            aria-label="Sync Storage"
+            aria-label={syncStorage}
           >
-            Sync Storage
+            {syncStorage}
           </Button>
           {notSyncedYet && (
             <div className={rootClass.elem("sync-count").toClassName()}>
-              Syncing may take some time, please refresh the page to see the current status.
+              {copy(
+                "Syncing may take some time, please refresh the page to see the current status.",
+                "同步可能需要一些时间，请刷新页面查看当前状态。",
+              )}
             </div>
           )}
         </div>

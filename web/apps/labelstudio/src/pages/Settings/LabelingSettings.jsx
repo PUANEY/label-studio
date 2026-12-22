@@ -3,6 +3,7 @@ import { useUpdatePageTitle, createTitleFromSegments } from "@humansignal/core";
 import { useProject } from "../../providers/ProjectProvider";
 import { isEmptyString } from "../../utils/helpers";
 import { ConfigPage } from "../CreateProject/Config/Config";
+import { useSettingsCopy } from "./settingsCopy";
 
 export const LabelingSettings = () => {
   const { project, updateProject } = useProject();
@@ -10,7 +11,8 @@ export const LabelingSettings = () => {
   const [essentialDataChanged, setEssentialDataChanged] = useState(false);
   const hasChanges = config !== project.label_config;
 
-  useUpdatePageTitle(createTitleFromSegments([project?.title, "Labeling Interface Settings"]));
+  const copy = useSettingsCopy();
+  useUpdatePageTitle(createTitleFromSegments([project?.title, copy("Labeling Interface Settings", "标注界面设置")]));
 
   const saveConfig = useCallback(async () => {
     const res = await updateProject({

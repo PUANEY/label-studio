@@ -174,11 +174,12 @@ export const OverviewPage = ({ onCreateProject }: { onCreateProject: () => void 
         <StatCard
           label={t("home.card.storage")}
           value={storageValue}
-          hint={
-            storage.file_count === null
-              ? t(`home.storage.${storage.coverage}` as I18nKey)
-              : t("home.card.storageFiles", { n: formatNumber(storage.file_count) })
-          }
+          hint={[
+            storage.file_count === null ? null : t("home.card.storageFiles", { n: formatNumber(storage.file_count) }),
+            t(`home.storage.${storage.coverage}`),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         />
       </div>
 

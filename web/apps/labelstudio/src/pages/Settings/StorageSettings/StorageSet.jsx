@@ -5,6 +5,7 @@ import { useState, forwardRef, useCallback, useContext, useImperativeHandle } fr
 import { Columns } from "../../../components";
 import { ApiContext } from "../../../providers/ApiProvider";
 import { projectAtom } from "../../../providers/ProjectProvider";
+import { useSettingsCopy } from "../settingsCopy";
 import { providers } from "./providers";
 import { StorageCard } from "./StorageCard";
 
@@ -32,16 +33,16 @@ export const StorageSet = forwardRef(
     const [storageDialog, setStorageDialog] = useState(null);
     const closeStorageDialog = () => setStorageDialog(null);
 
-    const showStorageFormModal = useCallback(
-      (storage) => {
-        const action = storage ? "Edit" : "Connect";
-        const actionTarget = target === "export" ? "Target" : "Source";
-        const title = `${action} ${actionTarget} Storage`;
-
-        setStorageDialog({ storage, title });
-      },
-      [project, fetchStorages, target, rootClass],
-    );
+    const copy = useSettingsCopy();
+    const isTarget = target === "export";
+    const showStorageFormModal = useCallback((storage) => setStorageDialog({ storage }), []);
+    const dialogTitle = storageDialog?.storage
+      ? isTarget
+        ? copy("Edit Target Storage", "编辑目标存储")
+        : copy("Edit Source Storage", "编辑源存储")
+      : isTarget
+        ? copy("Connect Target Storage", "连接目标存储")
+        : copy("Connect Source Storage", "连接源存储");
 
     const onEditStorage = useCallback(
       async (storage) => {
@@ -62,8 +63,8 @@ export const StorageSet = forwardRef(
     const onDeleteStorage = useCallback(
       async (storage) => {
         setPendingConfirm({
-          title: "Deleting storage",
-          children: "This action cannot be undone. Are you sure?",
+          title: copy("Deleting storage", "删除存储"),
+          children: copy("This action cannot be undone. Are you sure?", "此操作无法撤销。确定继续吗？"),
           buttonLook: "negative",
           onOk: async () => {
             const response = await api.callApi("deleteStorage", {
@@ -78,7 +79,7 @@ export const StorageSet = forwardRef(
           },
         });
       },
-      [fetchStorages],
+      [fetchStorages, api, target, copy],
     );
 
     return (
@@ -89,7 +90,7 @@ export const StorageSet = forwardRef(
             disabled={loading}
             look="outlined"
             data-testid={`add-${target === "export" ? "target" : "source"}-storage-button`}
-            aria-label={`Add ${target === "export" ? "Target" : "Source"} Storage`}
+            aria-label={buttonLabel}
           >
             {buttonLabel}
           </Button>
@@ -115,7 +116,7 @@ export const StorageSet = forwardRef(
         {storageDialog && (
           <StorageProviderForm
             dataTestId="storage-form-modal"
-            title={storageDialog.title}
+            title={dialogTitle}
             target={target}
             storage={storageDialog.storage}
             project={project.id}

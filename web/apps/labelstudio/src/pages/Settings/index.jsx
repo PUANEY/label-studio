@@ -8,21 +8,24 @@ import { MachineLearningSettings } from "./MachineLearningSettings/MachineLearni
 import { PredictionsSettings } from "./PredictionsSettings/PredictionsSettings";
 import { StorageSettings } from "./StorageSettings/StorageSettings";
 import { ProjectSettingsAccess, ProjectSettingsPage } from "../../mzs/pages/Projects/ProjectSettingsPage";
+import { useSettingsCopy } from "./settingsCopy";
 import "./settings.prefix.css";
 
 export const MenuLayout = ({ children, ...routeProps }) => {
+  const copy = useSettingsCopy();
+  const items = [
+    [GeneralSettings, "常规"],
+    [LabelingSettings, "标注界面"],
+    [AnnotationSettings, "标注"],
+    [MachineLearningSettings, "模型"],
+    [PredictionsSettings, "预测"],
+    [StorageSettings, "云存储"],
+    [WebhookPage, "Webhook"],
+    [DangerZone, "危险操作"],
+  ];
   return (
     <SidebarMenu
-      menuItems={[
-        GeneralSettings,
-        LabelingSettings,
-        AnnotationSettings,
-        MachineLearningSettings,
-        PredictionsSettings,
-        StorageSettings,
-        WebhookPage,
-        DangerZone,
-      ].filter(Boolean)}
+      menuItems={items.map(([page, zh]) => ({ ...page, title: copy(page.title, zh) }))}
       path={routeProps.match.url}
       children={children}
     />

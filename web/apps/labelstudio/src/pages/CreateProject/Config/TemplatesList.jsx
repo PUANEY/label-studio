@@ -4,8 +4,22 @@ import { cn } from "../../../utils/bem";
 import "./Config.prefix.css";
 import { IconInfo } from "@humansignal/icons";
 import { Button, EnterpriseBadge, Spinner } from "@humansignal/ui";
+import { useSettingsCopy } from "../../Settings/settingsCopy";
 
 const listClass = cn("templates-list");
+const ZH_TEMPLATE_GROUPS = {
+  "Audio/Speech Processing": "音频与语音处理",
+  Chat: "对话",
+  "Community Contributions": "社区贡献",
+  "Computer Vision": "计算机视觉",
+  "Conversational AI": "对话式 AI",
+  "Generative AI": "生成式 AI",
+  "Natural Language Processing": "自然语言处理",
+  "Ranking & Scoring": "排序与评分",
+  "Structured Data Parsing": "结构化数据解析",
+  "Time Series Analysis": "时间序列分析",
+  Videos: "视频",
+};
 
 const Arrow = () => (
   <svg width="8" height="12" viewBox="0 0 8 12" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -15,6 +29,7 @@ const Arrow = () => (
 );
 
 const TemplatesInGroup = ({ templates, group, onSelectRecipe, isEdition }) => {
+  const copy = useSettingsCopy();
   const picked = templates
     .filter((recipe) => recipe.group === group)
     // templates without `order` go to the end of the list
@@ -33,7 +48,14 @@ const TemplatesInGroup = ({ templates, group, onSelectRecipe, isEdition }) => {
             key={recipe.title}
             onClick={() => !isDisabled && onSelectRecipe(recipe)}
             className={listClass.elem("template").mod({ disabled: isDisabled }).toClassName()}
-            title={isDisabled ? "Enterprise feature - Available in Label Studio Enterprise" : ""}
+            title={
+              isDisabled
+                ? copy(
+                    "Enterprise feature - Available in Label Studio Enterprise",
+                    "企业版功能，适用于 Label Studio 企业版",
+                  )
+                : ""
+            }
           >
             <img src={recipe.image} alt={""} />
             <div className="flex flex-col items-center w-full">
@@ -55,6 +77,7 @@ const TemplatesInGroup = ({ templates, group, onSelectRecipe, isEdition }) => {
 };
 
 export const TemplatesList = ({ selectedGroup, selectedRecipe, onCustomTemplate, onSelectGroup, onSelectRecipe }) => {
+  const copy = useSettingsCopy();
   const [groups, setGroups] = React.useState([]);
   const [templates, setTemplates] = React.useState();
   const api = useAPI();
@@ -91,7 +114,7 @@ export const TemplatesList = ({ selectedGroup, selectedRecipe, onCustomTemplate,
                 })
                 .toClassName()}
             >
-              {group}
+              {copy(group, ZH_TEMPLATE_GROUPS[group] ?? group)}
               <Arrow />
             </li>
           ))}
@@ -103,9 +126,9 @@ export const TemplatesList = ({ selectedGroup, selectedRecipe, onCustomTemplate,
           size="small"
           onClick={onCustomTemplate}
           className="w-full"
-          aria-label="Create custom template"
+          aria-label={copy("Create custom template", "创建自定义模板")}
         >
-          Custom template
+          {copy("Custom template", "自定义模板")}
         </Button>
       </aside>
       <main>
@@ -124,11 +147,11 @@ export const TemplatesList = ({ selectedGroup, selectedRecipe, onCustomTemplate,
       <footer className="flex items-center justify-center gap-tighter">
         <IconInfo className={listClass.elem("info-icon").toClassName()} width="20" height="20" />
         <span>
-          See the documentation to{" "}
+          {copy("See the documentation to ", "查看如何")}
           <a href="https://labelstud.io/guide" target="_blank" rel="noreferrer">
-            contribute a template
+            {copy("contribute a template", "贡献模板")}
           </a>
-          .
+          {copy(".", "。")}
         </span>
       </footer>
     </div>

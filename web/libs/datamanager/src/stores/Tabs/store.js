@@ -253,7 +253,7 @@ export const TabStore = types
       } else if (view && view.id) {
         selected = self.views.find((v) => v.id === view.id);
       }
-      if (!selected) {
+      if (!selected && self.views.length > 0) {
         selected = self.views[0];
       }
 
@@ -426,9 +426,12 @@ export const TabStore = types
     createDefaultView: flow(function* () {
       const projectDefaults = self.projectDefaultsSnapshot(false);
       const hiddenColumns = projectDefaults.hiddenColumns ?? self.defaultHidden;
+      const sdk = getRoot(self).SDK;
+      const local = sdk.tabControls?.persist === false;
 
       self.views.push({
         id: 0,
+        virtual: local,
         title: "Default",
         hiddenColumns,
         ...(projectDefaults.columnOrder ? { columnOrder: projectDefaults.columnOrder } : {}),
@@ -436,13 +439,14 @@ export const TabStore = types
 
       let defaultView = self.views[self.views.length - 1];
 
-      yield defaultView.save(defaultView);
+      if (!local) yield defaultView.save();
+      if (!isAlive(self)) return;
 
-      // at this point newly created tab does not exist
-      // so we need to take in from the list once again
+      // Saving can replace the temporary view with a server-backed instance.
       defaultView = self.views[self.views.length - 1];
       self.selected = defaultView;
-      getRoot(self).SDK.hasInterface("tabs") && defaultView.reload();
+      if (local) yield defaultView.reload();
+      else if (sdk.hasInterface("tabs")) defaultView.reload();
     }),
 
     snapshotFromUrl(viewQueryParam) {
@@ -462,6 +466,12 @@ export const TabStore = types
     },
 
     saveView: flow(function* (view, { reload, interaction } = {}) {
+      const root = getRoot(self);
+      if (root.SDK?.tabControls?.persist === false) {
+        if (reload !== false) yield view.reload({ interaction, local: true });
+        return view;
+      }
+
       const needsLock = ["ordering", "filter"].includes(interaction);
 
       if (needsLock) view.lock();
@@ -471,7 +481,6 @@ export const TabStore = types
 
       if (interaction !== undefined) Object.assign(params, { interaction });
 
-      const root = getRoot(self);
       const apiMethod = !view.saved && root.apiVersion === 2 ? "createTab" : "updateTab";
 
       const result = yield root.apiCall(apiMethod, params, body, {
@@ -785,7 +794,7 @@ export const TabStore = types
 
       // A quick return to the project list or home can destroy the store during selection.
       if (!isAlive(self) || !self.selected) return;
-      yield self.selected.save();
+      if (root.SDK?.tabControls?.persist !== false) yield self.selected.save();
       if (!isAlive(self)) return;
 
       if (labeling) {

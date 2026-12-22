@@ -46,7 +46,7 @@ const I18nModule = await import("../../i18n");
 /** 共享进程里跑多个测试文件：用完恢复初始 locale，避免污染原生英文断言。 */
 const initialLocale = I18nModule.getLocale();
 
-const renderBar = async (view: ReturnType<typeof makeView>, focus?: any) => {
+const renderBar = async (view: ReturnType<typeof makeView>, focus?: any, project = {}) => {
   window.localStorage.setItem("mzs.api.mode", "mock");
   const { resetMock } = await import("../../api");
   resetMock();
@@ -54,7 +54,7 @@ const renderBar = async (view: ReturnType<typeof makeView>, focus?: any) => {
   setLocale("zh-CN");
 
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const dm = { store: { mode: "explorer", currentView: view, taskStore: { total: 3 } }, focus };
+  const dm = { store: { mode: "explorer", currentView: view, project, taskStore: { total: 3 } }, focus };
 
   const renderTree = () => (
     <QueryClientProvider client={queryClient}>
@@ -70,6 +70,12 @@ describe("MzsDmBar 快捷筛选", () => {
   afterEach(() => {
     window.localStorage.removeItem("mzs.api.mode");
     I18nModule.setLocale(initialLocale);
+  });
+
+  it("shows project-wide progress even when the user's queue is empty and the view is filtered", async () => {
+    await renderBar(makeView("and", 0), undefined, { task_count: 18, finished_task_number: 10, queue_done: 0 });
+
+    expect(screen.getByTestId("mzs-dm-stats").textContent).toContain("10/18");
   });
 
   it("refuses to append the status filter to an OR view that already has filters", async () => {

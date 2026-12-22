@@ -147,14 +147,17 @@ function toPythonLiteral(value, baseIndent) {
 }
 
 const CODE_TABS = [
-  { key: "json", label: "JSON Import" },
-  { key: "python", label: "Python SDK" },
+  { key: "json", label: "JSON Import", zh: "JSON 导入" },
+  { key: "python", label: "Python SDK", zh: "Python SDK" },
 ];
 
 const FALLBACK_RESULT = [{ from_name: "label", to_name: "text", type: "choices", value: { choices: ["Positive"] } }];
 const FALLBACK_DATA = { text: "Example task text" };
 
+import { useSettingsCopy } from "../settingsCopy";
+
 export const ImportPredictionsExample = () => {
+  const copy = useSettingsCopy();
   const { project } = useContext(ProjectContext);
   const [tab, setTab] = useState("json");
   const [copyCode, isCopied] = useCopyText();
@@ -238,27 +241,36 @@ ls.predictions.create(
   }, [project, interfaceSchema, usesCustomInterface]);
 
   const currentCode = tab === "json" ? jsonSnippet : pythonSnippet;
-  const displayCode = ready ? currentCode : "Loading project-specific example...";
+  const displayCode = ready ? currentCode : copy("Loading project-specific example...", "正在加载此项目的示例…");
 
   return (
     <Card className="w-full mt-wider">
       <CardHeader>
         <div className="flex flex-col gap-tight">
-          <CardTitle>Import predictions</CardTitle>
+          <CardTitle>{copy("Import predictions", "导入预测结果")}</CardTitle>
           <CardDescription>
-            Copy this project-specific example to import predictions. The result structure is pre-filled from this
-            project's {usesCustomInterface ? "interface schema" : "labeling config"} — replace <code>YOUR_API_KEY</code>{" "}
-            with a personal access token, and (for the SDK) <code>TASK_ID</code> with the ID of a task in this project.{" "}
-            To learn more,{" "}
+            {copy(
+              <>
+                Copy this project-specific example to import predictions. The result structure is pre-filled from this
+                project's {usesCustomInterface ? "interface schema" : "labeling config"} — replace{" "}
+                <code>YOUR_API_KEY</code> with a personal access token, and (for the SDK) <code>TASK_ID</code> with the
+                ID of a task in this project. To learn more,{" "}
+              </>,
+              <>
+                复制此项目的示例以导入预测结果。结果结构已根据项目的{usesCustomInterface ? "界面架构" : "标注配置"}
+                填充。将 <code>YOUR_API_KEY</code> 替换为个人访问令牌。使用 SDK 时，请将 <code>TASK_ID</code>{" "}
+                替换为此项目中的任务 ID。详情请
+              </>,
+            )}
             <a
               href="https://labelstud.io/guide/predictions.html"
               target="_blank"
               rel="noreferrer"
               className="underline hover:no-underline"
             >
-              see the documentation
+              {copy("see the documentation", "查阅文档")}
             </a>
-            .
+            {copy(".", "。")}
           </CardDescription>
         </div>
       </CardHeader>
@@ -281,7 +293,7 @@ ls.predictions.create(
                 marginBottom: -1,
               }}
             >
-              {t.label}
+              {copy(t.label, t.zh)}
             </button>
           ))}
         </div>
@@ -308,7 +320,7 @@ ls.predictions.create(
               look="ghost"
               onClick={() => copyCode(currentCode)}
               style={{ position: "absolute", top: 8, right: 8, color: "#cdd6f4" }}
-              aria-label="Copy code"
+              aria-label={copy("Copy code", "复制代码")}
             >
               {isCopied ? <IconCheck /> : <IconCopy />}
             </Button>

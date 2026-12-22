@@ -35,7 +35,7 @@
  * toolbar?: string,
  * spinner?: import("react").ReactNode
  * apiTransform?: Record<string, Record<string, Function>
- * tabControls?: { add?: boolean, delete?: boolean, edit?: boolean, duplicate?: boolean, lock?: boolean },
+ * tabControls?: { add?: boolean, delete?: boolean, edit?: boolean, duplicate?: boolean, lock?: boolean, persist?: boolean },
  * AgreementSettingsSummary?: import("react").ComponentType<{ filters: unknown }>,
  * }} DMConfig
  */

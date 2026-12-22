@@ -659,6 +659,7 @@ export const AppStore = types
                       "task_number",
                       "annotation_count",
                       "num_tasks_with_annotations",
+                      "finished_task_number",
                       "queue_total",
                     ].join(","),
                   }
@@ -681,7 +682,7 @@ export const AppStore = types
             : false;
 
         if (options.interaction === "timer") {
-          self.project = Object.assign(self.project ?? {}, newProject ?? {});
+          self.project = Object.assign({}, self.project ?? {}, newProject ?? {});
         } else if (JSON.stringify(newProject ?? {}) !== JSON.stringify(self.project ?? {})) {
           self.project = newProject;
         }

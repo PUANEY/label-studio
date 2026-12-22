@@ -18,10 +18,11 @@ import { Checkbox, CodeEditor, Input, SegmentedControl, Select, TextArea } from 
 import { snakeCase } from "@humansignal/core";
 import { useConfigResizer } from "./useConfigResizer";
 import { EditorResizer } from "./EditorResizer";
+import { useSettingsCopy } from "../../Settings/settingsCopy";
 
 const VIEW_OPTIONS = [
-  { value: "code", label: "Code" },
-  { value: "visual", label: "Visual" },
+  { value: "code", label: "Code", zh: "代码" },
+  { value: "visual", label: "Visual", zh: "可视化" },
 ];
 
 const wizardClass = cn("wizard");
@@ -647,13 +648,14 @@ const Configurator = ({
   // When validating a different config, show placeholder to avoid race: old preview + spinners / empty state
   const showUpdatingPlaceholder = loading && configToCheck != null && configToCheck !== configToDisplay;
 
+  const copy = useSettingsCopy();
   const extra = (
     <span className={configClass.elem("tags-link").toClassName()}>
-      Configure the labeling interface with tags.&nbsp;
+      {copy("Configure the labeling interface with tags.", "使用标签配置标注界面。")} 
       <a href="https://labelstud.io/tags/" target="_blank" rel="noreferrer">
-        See all tags
+        {copy("See all tags", "查看所有标签")}
       </a>
-      .
+      {copy(".", "。")}
     </span>
   );
 
@@ -668,7 +670,8 @@ const Configurator = ({
       >
         <div className="flex flex-col">
           <Typography as="h1" variant="headline" size="medium">
-            Labeling Interface{hasChanges ? " *" : ""}
+            {copy("Labeling Interface", "标注界面")}
+            {hasChanges ? " *" : ""}
           </Typography>
           <header>
             <Button
@@ -677,16 +680,16 @@ const Configurator = ({
               onClick={onBrowse}
               size="small"
               look="outlined"
-              aria-label="Browse templates"
+              aria-label={copy("Browse templates", "浏览模板")}
             >
-              Browse Templates
+              {copy("Browse Templates", "浏览模板")}
             </Button>
             <SegmentedControl
               size="small"
               className="ml-auto"
-              aria-label="Editor view"
+              aria-label={copy("Editor view", "编辑器视图")}
               data-testid="labeling-config-view"
-              options={VIEW_OPTIONS}
+              options={VIEW_OPTIONS.map(({ value, label, zh }) => ({ value, label: copy(label, zh) }))}
               selectedOption={configure}
               onChange={onSelect}
             />
@@ -745,11 +748,16 @@ const Configurator = ({
               <div className="flex items-center gap-tight">
                 {saved && (
                   <Typography variant="label" size="small" className="text-positive-content">
-                    Saved!
+                    {copy("Saved!", "已保存！")}
                   </Typography>
                 )}
-                <Button className="w-[120px]" onClick={onSave} waiting={waiting} aria-label="Save configuration">
-                  {waiting ? "Saving..." : "Save"}
+                <Button
+                  className="w-[120px]"
+                  onClick={onSave}
+                  waiting={waiting}
+                  aria-label={copy("Save configuration", "保存配置")}
+                >
+                  {waiting ? copy("Saving...", "正在保存…") : copy("Save", "保存")}
                 </Button>
                 <UnsavedChanges hasChanges={hasChanges} onSave={onSave} />
               </div>
@@ -770,7 +778,7 @@ const Configurator = ({
               data-testid="preview-updating-placeholder"
             >
               <div className={configClass.elem("preview-updating").toClassName()}>
-                <Typography color="secondary">Updating preview…</Typography>
+                <Typography color="secondary">{copy("Updating preview…", "正在更新预览…")}</Typography>
               </div>
             </div>
           ) : (

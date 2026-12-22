@@ -17,6 +17,7 @@ import {
 } from "@humansignal/app-common/forms";
 import { useAPI } from "../../providers/ApiProvider";
 import { ProjectContext } from "../../providers/ProjectProvider";
+import { useSettingsCopy } from "./settingsCopy";
 
 type Project = {
   id: number;
@@ -27,7 +28,9 @@ type Project = {
   model_version?: string | null;
 };
 
-type ModelOption = { value: string; label: string; group: string };
+type ModelOption =
+  | { value: string; group: "Models"; state: string }
+  | { value: string; group: "Predictions"; count: number };
 
 const schema = z.object({
   show_instruction: z.boolean(),
@@ -52,14 +55,14 @@ const useModelVersionOptions = (projectId: number, enabled: boolean) => {
       .then((versions) => {
         if (!current) return;
         const live = (versions?.live ?? []).map((item: any) => ({
-          group: "Models",
+          group: "Models" as const,
           value: item.title,
-          label: `${item.title} (${item.readable_state})`,
+          state: item.readable_state,
         }));
         const stored = (versions?.static ?? []).map((item: any) => ({
-          group: "Predictions",
+          group: "Predictions" as const,
           value: item.model_version,
-          label: `${item.model_version} (${item.count} predictions)`,
+          count: item.count,
         }));
         setState({ loading: false, options: [...live, ...stored] });
       });
@@ -76,7 +79,9 @@ export const AnnotationSettings = () => {
   const project = context.project as Project;
   const { fetchProject } = context;
 
-  useUpdatePageTitle(createTitleFromSegments([project?.title, "Annotation Settings"]));
+  const copy = useSettingsCopy();
+  const heading = copy("Annotation Settings", "标注设置");
+  useUpdatePageTitle(createTitleFromSegments([project?.title, heading]));
 
   const form = useAppForm({
     schema,
@@ -96,50 +101,72 @@ export const AnnotationSettings = () => {
   });
   const usePredictions = useFormValue(form, "show_collab_predictions");
   const models = useModelVersionOptions(project.id, Boolean(usePredictions));
+  const options = models.options.map((option) => ({
+    value: option.value,
+    group: option.group === "Models" ? copy("Models", "模型") : copy("Predictions", "预测结果"),
+    label:
+      option.group === "Models"
+        ? `${option.value} (${option.state})`
+        : copy(`${option.value} (${option.count} predictions)`, `${option.value}（${option.count} 条预测）`),
+  }));
 
   return (
     <div className="flex w-full max-w-[40rem] flex-col gap-wide">
       <Typography variant="headline" size="medium">
-        Annotation Settings
+        {heading}
       </Typography>
       <Card>
         <Card.Content>
           <Form form={form}>
             <FormSection
-              title="Labeling Instructions"
-              description="Write instructions to help users complete labeling tasks. The instruction field supports HTML markup and it allows use of images, iframes (pdf)."
+              title={copy("Labeling Instructions", "标注说明")}
+              description={copy(
+                "Write instructions to help users complete labeling tasks. The instruction field supports HTML markup and it allows use of images, iframes (pdf).",
+                "编写说明，帮助用户完成标注任务。说明支持 HTML、图片及用于显示 PDF 的 iframe。",
+              )}
             >
-              <FormToggle form={form} name="show_instruction" label="Show before labeling" />
-              <FormTextArea form={form} name="expert_instruction" aria-label="Labeling instructions" rows={5} />
+              <FormToggle form={form} name="show_instruction" label={copy("Show before labeling", "在标注前显示")} />
+              <FormTextArea
+                form={form}
+                name="expert_instruction"
+                aria-label={copy("Labeling instructions", "标注说明")}
+                rows={5}
+              />
             </FormSection>
-            <FormSection title="Prelabeling">
+            <FormSection title={copy("Prelabeling", "预标注")}>
               <FormToggle
                 form={form}
                 name="show_collab_predictions"
-                label="Use predictions to prelabel tasks"
-                description="Enable and select which set of predictions to use for prelabeling."
+                label={copy("Use predictions to prelabel tasks", "使用预测结果预标注任务")}
+                description={copy(
+                  "Enable and select which set of predictions to use for prelabeling.",
+                  "启用后，选择用于预标注的预测结果。",
+                )}
               />
               {usePredictions && (
                 <div className={formDependent}>
                   <FormSelect
                     form={form}
                     name="model_version"
-                    label="Select which predictions or which model you want to use:"
-                    options={models.options}
+                    label={copy(
+                      "Select which predictions or which model you want to use:",
+                      "选择要使用的预测结果或模型：",
+                    )}
+                    options={options}
                     groupBy="group"
                     isLoading={models.loading}
                     disabled={!models.loading && models.options.length === 0}
                     placeholder={
                       !models.loading && models.options.length === 0
-                        ? "No model or predictions available"
-                        : "Please select model or predictions"
+                        ? copy("No model or predictions available", "没有可用的模型或预测结果")
+                        : copy("Please select model or predictions", "请选择模型或预测结果")
                     }
                   />
                 </div>
               )}
             </FormSection>
             <FormMessage />
-            <FormActions data-testid="annotation-settings-save-button" />
+            <FormActions saveLabel={copy("Save", "保存")} data-testid="annotation-settings-save-button" />
           </Form>
         </Card.Content>
       </Card>

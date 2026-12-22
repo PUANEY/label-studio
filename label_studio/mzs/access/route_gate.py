@@ -10,6 +10,7 @@ from django.utils.deprecation import MiddlewareMixin
 _ROUTES = r'''
 # Core shell, static assets, and probes
 ^$ | core.views.main | GET
+^tasks/?$ | core.views.main | GET
 ^sw\.js$ | core.views.static_file_with_host_resolver.<locals>.serve_file | GET
 ^sw-fallback\.js$ | core.views.static_file_with_host_resolver.<locals>.serve_file | GET
 ^favicon\.ico$ | django.views.generic.base.RedirectView | GET

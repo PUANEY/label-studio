@@ -3,6 +3,8 @@ import { FileIcon, MagnifyingGlassIcon } from "@humansignal/icons";
 import { Button, EmptyState, Select, Tooltip, Typography } from "@humansignal/ui";
 import { FormControl, FormInput, FormSection, FormToggle, useFormValue, formStack } from "../../../forms";
 import type { StorageFile, StorageForm } from "../values";
+import { useStorageCopy } from "../storageCopy";
+import { zhCN } from "date-fns/locale";
 
 interface PreviewStepProps {
   form: StorageForm;
@@ -34,6 +36,7 @@ const FilesPreview = ({
   files,
   formatSize,
 }: Pick<PreviewStepProps, "formatSize"> & { files: StorageFile[] | null }) => {
+  const copy = useStorageCopy();
   if (files === null) {
     return (
       <EmptyState
@@ -41,8 +44,11 @@ const FilesPreview = ({
         size="small"
         variant="neutral"
         icon={<FileIcon />}
-        title="No Preview Available"
-        description='Configure your import settings and click "Load Preview" to see a sample of files that will be imported.'
+        title={copy("No Preview Available", "暂无预览")}
+        description={copy(
+          'Configure your import settings and click "Load Preview" to see a sample of files that will be imported.',
+          "完成导入设置后，点击「加载预览」查看将导入的文件示例。",
+        )}
       />
     );
   }
@@ -53,8 +59,11 @@ const FilesPreview = ({
         size="small"
         variant="neutral"
         icon={<MagnifyingGlassIcon />}
-        title="No Files Found"
-        description="No files matching your current criteria were found. Try adjusting your filter settings and reload the preview."
+        title={copy("No Files Found", "未找到文件")}
+        description={copy(
+          "No files matching your current criteria were found. Try adjusting your filter settings and reload the preview.",
+          "未找到符合当前条件的文件。请调整筛选条件后重新加载预览。",
+        )}
       />
     );
   }
@@ -67,7 +76,7 @@ const FilesPreview = ({
         >
           {file.key === null ? (
             <Typography variant="body" size="smaller" fontStyle="italic">
-              ... preview limit reached ...
+              {copy("... preview limit reached ...", "… 已达到预览上限 …")}
             </Typography>
           ) : (
             <Tooltip title={file.key}>
@@ -78,7 +87,8 @@ const FilesPreview = ({
           )}
           <Typography variant="body" size="smaller" className="shrink-0 whitespace-nowrap text-neutral-content-subtler">
             {[
-              file.last_modified && formatDistanceToNow(new Date(file.last_modified), { addSuffix: true }),
+              file.last_modified &&
+                formatDistanceToNow(new Date(file.last_modified), { addSuffix: true, locale: copy(undefined, zhCN) }),
               file.size && formatSize(file.size),
             ]
               .filter(Boolean)
@@ -91,33 +101,40 @@ const FilesPreview = ({
 };
 
 export const PreviewStep = ({ form, type, filesPreview, formatSize }: PreviewStepProps) => {
+  const copy = useStorageCopy();
   const importsFiles = Boolean(useFormValue(form, "use_blob_urls"));
   const isRedis = type === "redis";
 
   return (
     <div className={formStack}>
       <div className="grid grid-cols-1 gap-wide md:grid-cols-2">
-        <FormSection title="Import Configuration">
+        <FormSection title={copy("Import Configuration", "导入配置")}>
           {/* Local files has its own path field in the connection step. */}
           {type !== "localfiles" && (
             <FormInput
               form={form}
               name={isRedis ? "path" : "prefix"}
-              label={isRedis ? "Path to Files" : "Bucket Prefix"}
+              label={isRedis ? copy("Path to Files", "文件路径") : copy("Bucket Prefix", "存储桶前缀")}
               description={
                 isRedis
-                  ? "Specify the folder path within your storage where your files are located"
-                  : "Specify the folder path within your bucket where your files are located"
+                  ? copy(
+                      "Specify the folder path within your storage where your files are located",
+                      "指定文件在存储中的文件夹路径",
+                    )
+                  : copy(
+                      "Specify the folder path within your bucket where your files are located",
+                      "指定文件在存储桶中的文件夹路径",
+                    )
               }
-              placeholder="path/to/files/ or leave empty for root"
+              placeholder={copy("path/to/files/ or leave empty for root", "path/to/files/，留空表示根目录")}
             />
           )}
 
           <FormControl
             form={form}
             name="use_blob_urls"
-            label="Import Method"
-            description="Choose how to interpret your data from storage"
+            label={copy("Import Method", "导入方式")}
+            description={copy("Choose how to interpret your data from storage", "选择如何解析存储中的数据")}
           >
             {(field) => (
               <Select
@@ -130,8 +147,16 @@ export const PreviewStep = ({ form, type, filesPreview, formatSize }: PreviewSte
                   form.setValue("regex_filter", "");
                 }}
                 onBlur={field.onBlur}
-                options={importMethods}
-                placeholder="Select import method"
+                options={importMethods.map(({ value, label }) => ({
+                  value,
+                  label: copy(
+                    label,
+                    value === "Files"
+                      ? "文件：为每个存储对象创建一个任务（如 JPG、MP3、TXT）"
+                      : "任务：将每个 JSON、JSONL 或 Parquet 文件解析为一个或多个任务",
+                  ),
+                }))}
+                placeholder={copy("Select import method", "选择导入方式")}
                 disabled={field.disabled}
                 invalid={field.invalid}
               />
@@ -141,8 +166,11 @@ export const PreviewStep = ({ form, type, filesPreview, formatSize }: PreviewSte
           <FormInput
             form={form}
             name="regex_filter"
-            label="File Name Filter"
-            description="Use regex patterns to filter which files are imported"
+            label={copy("File Name Filter", "文件名筛选")}
+            description={copy(
+              "Use regex patterns to filter which files are imported",
+              "使用正则表达式筛选要导入的文件",
+            )}
             placeholder={
               importsFiles
                 ? ".*\\.(jpg|png)$ - imports only JPG, PNG files"
@@ -151,7 +179,7 @@ export const PreviewStep = ({ form, type, filesPreview, formatSize }: PreviewSte
           />
           <div className="flex flex-wrap items-center gap-tighter">
             <Typography variant="body" size="smaller" className="text-neutral-content-subtler">
-              Common filters:
+              {copy("Common filters:", "常用筛选条件：")}
             </Typography>
             {regexFilters
               .filter((filter) => filter.blob === importsFiles)
@@ -171,12 +199,12 @@ export const PreviewStep = ({ form, type, filesPreview, formatSize }: PreviewSte
           <FormToggle
             form={form}
             name="recursive_scan"
-            label="Scan all sub-folders"
-            description="Include files from all nested folders"
+            label={copy("Scan all sub-folders", "扫描所有子文件夹")}
+            description={copy("Include files from all nested folders", "包含所有嵌套文件夹中的文件")}
           />
         </FormSection>
 
-        <FormSection title="Files Preview">
+        <FormSection title={copy("Files Preview", "文件预览")}>
           <div className="h-[340px] overflow-hidden rounded-small border border-neutral-border">
             <FilesPreview files={filesPreview} formatSize={formatSize} />
           </div>

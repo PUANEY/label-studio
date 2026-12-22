@@ -1170,7 +1170,7 @@ class TemplateListAPI(LegacyAccessMixin, generics.ListAPIView):
 
 @extend_schema(exclude=True)
 class ProjectSampleTask(LegacyAccessMixin, generics.RetrieveAPIView):
-    legacy_methods = {'GET': ('projects.view',), 'POST': ('projects.view',)}
+    legacy_methods = {'GET': ('projects.view',), 'POST': ('projects.change',)}
     legacy_object = (Project, 'pk', 'pk')
     parser_classes = (JSONParser,)
     queryset = Project.objects.all()

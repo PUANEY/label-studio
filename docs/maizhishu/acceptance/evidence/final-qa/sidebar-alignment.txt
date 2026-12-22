@@ -1,0 +1,17 @@
+Expanded [
+  { id: 'mzs-nav-home', x: 22, center: 32 },
+  { id: 'mzs-nav-group-data', x: 22, center: 32 },
+  { id: 'mzs-nav-group-model_management', x: 22, center: 32 },
+  { id: 'mzs-nav-group-delivery_management', x: 22, center: 32 },
+  { id: 'mzs-nav-group-system', x: 22, center: 32 }
+]
+Collapsed [
+  { id: 'mzs-nav-home', x: 21.5, center: 31.5 },
+  { id: 'mzs-nav-projects', x: 21.5, center: 31.5 },
+  { id: 'mzs-nav-models', x: 21.5, center: 31.5 },
+  { id: 'mzs-nav-deliveries', x: 21.5, center: 31.5 },
+  { id: 'mzs-nav-system_users', x: 21.5, center: 31.5 },
+  { id: 'mzs-nav-system_roles', x: 21.5, center: 31.5 },
+  { id: 'mzs-nav-system_menus', x: 21.5, center: 31.5 }
+]
+PASS expanded alignment, child indentation, collapsed alignment and centering, expand restore

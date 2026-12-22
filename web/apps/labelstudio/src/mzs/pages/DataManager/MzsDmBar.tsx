@@ -50,7 +50,7 @@ interface DmView {
 interface DmProject {
   task_count?: number;
   queue_total?: number;
-  queue_done?: number;
+  finished_task_number?: number;
   annotation_count?: number;
 }
 
@@ -286,7 +286,7 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle }: MzsDmBarProps
         <span className="mzs-dm-bar__stats" data-testid="mzs-dm-stats">
           {t("dm.stats", {
             total: project?.task_count ?? total,
-            finished: project?.queue_done ?? 0,
+            finished: project?.finished_task_number ?? 0,
             annotations: store?.taskStore?.totalAnnotations ?? project?.annotation_count ?? 0,
             predictions: store?.taskStore?.totalPredictions ?? 0,
           })}

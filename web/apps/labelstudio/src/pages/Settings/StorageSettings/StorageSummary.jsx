@@ -6,14 +6,25 @@ import { DescriptionList } from "../../../components/DescriptionList/Description
 import { Oneof } from "../../../components/Oneof/Oneof";
 import { getLastTraceback } from "../../../utils/helpers";
 import { useCopyText } from "@humansignal/core";
+import { useSettingsCopy } from "../settingsCopy";
+
+const ZH_STATUS = {
+  initialized: "已初始化",
+  queued: "排队中",
+  in_progress: "同步中",
+  failed: "失败",
+  completed_with_errors: "已完成（有错误）",
+  completed: "已完成",
+};
 
 // Component to handle copy functionality within the modal
 const CopyButton = ({ msg }) => {
+  const copy = useSettingsCopy();
   const [copyText, copied] = useCopyText({ defaultText: msg });
 
   return (
     <Button variant="neutral" icon={<IconFileCopy />} onClick={() => copyText()} disabled={copied} className="w-[7rem]">
-      {copied ? "Copied!" : "Copy"}
+      {copied ? copy("Copied!", "已复制！") : copy("Copy", "复制")}
     </Button>
   );
 };
@@ -21,6 +32,7 @@ const CopyButton = ({ msg }) => {
 // FIT-3893: lead with the plain-language reason the backend stores in storage.meta.error_message; the raw log stays
 // one click away for support and admins.
 const SyncErrorBody = ({ message, log, codeClassName }) => {
+  const copy = useSettingsCopy();
   const [showDetails, setShowDetails] = useState(false);
   if (!message) return <CodeBlock code={log} variant="negative" className={codeClassName} />;
   return (
@@ -28,7 +40,9 @@ const SyncErrorBody = ({ message, log, codeClassName }) => {
       <Typography data-testid="storage-sync-error-message">{message}</Typography>
       <div>
         <Button size="small" look="outlined" aria-expanded={showDetails} onClick={() => setShowDetails((v) => !v)}>
-          {showDetails ? "Hide technical details" : "Show technical details"}
+          {showDetails
+            ? copy("Hide technical details", "隐藏技术细节")
+            : copy("Show technical details", "显示技术细节")}
         </Button>
       </div>
       {showDetails && <CodeBlock code={log} variant="negative" className={codeClassName} />}
@@ -37,7 +51,10 @@ const SyncErrorBody = ({ message, log, codeClassName }) => {
 };
 
 export const StorageSummary = ({ target, storage, className, storageTypes = [] }) => {
-  const storageStatus = storage.status.replace(/_/g, " ").replace(/(^\w)/, (match) => match.toUpperCase());
+  const copy = useSettingsCopy();
+  const status = storage.status.replace(/_/g, " ").replace(/(^\w)/, (match) => match.toUpperCase());
+  const storageStatus = copy(status, ZH_STATUS[storage.status] ?? status);
+  const hasSyncErrors = storage.status === "failed" || storage.status === "completed_with_errors";
   const last_sync_count = storage.last_sync_count ? storage.last_sync_count : 0;
 
   const tasks_existed =
@@ -76,7 +93,7 @@ export const StorageSummary = ({ target, storage, className, storageTypes = [] }
   return (
     <div className={className}>
       <DescriptionList>
-        <DescriptionList.Item term="Type">
+        <DescriptionList.Item term={copy("Type", "类型")}>
           {(storageTypes ?? []).find((s) => s.name === storage.type)?.title ?? storage.type}
         </DescriptionList.Item>
 
@@ -89,7 +106,7 @@ export const StorageSummary = ({ target, storage, className, storageTypes = [] }
         </Oneof>
 
         <DescriptionList.Item
-          term="Status"
+          term={copy("Status", "状态")}
           help={[
             "Initialized: storage was added, but never synced; sufficient for starting URI link resolving",
             "Queued: sync job is in the queue, but not yet started",
@@ -99,12 +116,13 @@ export const StorageSummary = ({ target, storage, className, storageTypes = [] }
             "Completed: sync job completed successfully",
           ].join("\n")}
         >
-          {storageStatus === "Failed" || storageStatus === "Completed with errors" ? (
+          {hasSyncErrors ? (
             <span
               className="cursor-pointer border-b border-dashed border-negative-border-subtle text-negative-content"
               onClick={handleButtonClick}
             >
-              {storageStatus} (View Logs)
+              {storageStatus}
+              {copy(" (View Logs)", "（查看日志）")}
             </span>
           ) : (
             storageStatus
@@ -112,33 +130,38 @@ export const StorageSummary = ({ target, storage, className, storageTypes = [] }
         </DescriptionList.Item>
 
         {target === "export" ? (
-          <DescriptionList.Item term="Annotations" help={`${annotations_help}\n${total_annotations_help}`}>
+          <DescriptionList.Item
+            term={copy("Annotations", "标注")}
+            help={`${annotations_help}\n${total_annotations_help}`}
+          >
             <Tooltip title={annotations_help}>
               <span>{last_sync_count}</span>
             </Tooltip>
             <Tooltip title={total_annotations_help}>
-              <span> ({total_annotations} total)</span>
+              <span>{copy(` (${total_annotations} total)`, `（共 ${total_annotations} 条）`)}</span>
             </Tooltip>
           </DescriptionList.Item>
         ) : (
-          <DescriptionList.Item term="Tasks" help={`${tasks_added_help}\n${tasks_total_help}`}>
+          <DescriptionList.Item term={copy("Tasks", "任务")} help={`${tasks_added_help}\n${tasks_total_help}`}>
             <Tooltip title={`${tasks_added_help}\n${tasks_total_help}`} style={{ whiteSpace: "pre-wrap" }}>
               <span>{last_sync_count + tasks_existed}</span>
             </Tooltip>
             <Tooltip title={tasks_added_help}>
-              <span> ({last_sync_count} new)</span>
+              <span>{copy(` (${last_sync_count} new)`, `（新增 ${last_sync_count} 个）`)}</span>
             </Tooltip>
           </DescriptionList.Item>
         )}
 
-        <DescriptionList.Item term="Last Sync">
-          {storage.last_sync ? format(new Date(storage.last_sync), "MMMM dd, yyyy ∙ HH:mm:ss") : "Not synced yet"}
+        <DescriptionList.Item term={copy("Last Sync", "最近同步")}>
+          {storage.last_sync
+            ? format(new Date(storage.last_sync), copy("MMMM dd, yyyy ∙ HH:mm:ss", "yyyy年M月d日 ∙ HH:mm:ss"))
+            : copy("Not synced yet", "尚未同步")}
         </DescriptionList.Item>
       </DescriptionList>
       <ModalWindow
         open={errorLog !== null}
         onOpenChange={(open) => !open && setErrorLog(null)}
-        title="Storage Sync Error Log"
+        title={copy("Storage Sync Error Log", "存储同步错误日志")}
         size="medium"
         dataTestId="storage-sync-error-log-modal"
         footer={
@@ -149,17 +172,17 @@ export const StorageSummary = ({ target, storage, className, storageTypes = [] }
                   href="https://labelstud.io/guide/storage.html#Troubleshooting"
                   target="_blank"
                   rel="noreferrer noopener"
-                  aria-label="Learn more about cloud storage troubleshooting"
+                  aria-label={copy("Learn more about cloud storage troubleshooting", "了解如何排查云存储问题")}
                 >
-                  See docs
-                </a>{" "}
-                for troubleshooting tips on cloud storage connections.
+                  {copy("See docs", "查看文档")}
+                </a>
+                {copy(" for troubleshooting tips on cloud storage connections.", "了解如何排查云存储连接问题。")}
               </div>
             )}
             <Space>
               <CopyButton msg={errorLog ?? ""} />
               <Button variant="primary" className="w-[7rem]" onClick={() => setErrorLog(null)}>
-                Close
+                {copy("Close", "关闭")}
               </Button>
             </Space>
           </div>

@@ -8,6 +8,9 @@ from django.urls import resolve
 @pytest.mark.parametrize(
     ('method', 'path', 'allowed'),
     [
+        ('GET', '/tasks', True),
+        ('GET', '/tasks/', True),
+        ('POST', '/tasks', False),
         ('GET', '/health/', True),
         ('POST', '/health/', False),
         ('GET', '/api/version/', True),

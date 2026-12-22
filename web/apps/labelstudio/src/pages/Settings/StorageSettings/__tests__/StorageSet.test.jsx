@@ -1,6 +1,11 @@
 import { afterAll, afterEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { ff } from "@humansignal/core";
+import { setLocale } from "@humansignal/core/lib/i18n";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Router } from "react-router-dom";
+import { createMemoryHistory } from "history";
+import { ApiContext } from "../../../../providers/ApiProvider";
 import { cn } from "../../../../utils/bem";
 
 // AsyncPage reads the bare `location` while its module loads, which this app's test setup does not define.
@@ -18,6 +23,7 @@ mock.module("@humansignal/app-common/blocks/StorageProviderForm", () => ({
 }));
 
 const { StorageSet } = await import("../StorageSet");
+const { StorageSettings } = await import("../StorageSettings");
 
 const renderStorageSet = () =>
   render(
@@ -41,6 +47,39 @@ describe("StorageSet storage dialog", () => {
   afterEach(() => {
     cleanup();
     mock.restore();
+    setLocale("en-US");
+  });
+
+  it("localizes the imperative source dialog and updates when the locale changes", () => {
+    setLocale("zh-CN");
+    renderStorageSet();
+    openAddSourceStorage();
+
+    expect(screen.getByTestId("storage-form-modal")).toHaveTextContent("连接源存储");
+    act(() => setLocale("en-US"));
+    expect(screen.getByTestId("storage-form-modal")).toHaveTextContent("Connect Source Storage");
+  });
+
+  it("opens the localized source dialog from the existing query parameter and preserves other URL params", async () => {
+    setLocale("zh-CN");
+    const history = createMemoryHistory({ initialEntries: ["/projects/42/settings/storage?open=source&from=dm"] });
+    const client = new QueryClient();
+    const api = { callApi: async () => Object.assign([], { $meta: { ok: true } }) };
+
+    render(
+      <Router history={history}>
+        <QueryClientProvider client={client}>
+          <ApiContext.Provider value={api}>
+            <StorageSettings />
+          </ApiContext.Provider>
+        </QueryClientProvider>
+      </Router>,
+    );
+
+    expect(await screen.findByTestId("storage-form-modal")).toHaveTextContent("连接源存储");
+    expect(screen.getByText("云存储", { exact: true })).toBeInTheDocument();
+    expect(history.location.pathname).toBe("/projects/42/settings/storage");
+    expect(history.location.search).toBe("?from=dm");
   });
 
   it("opens the storage wizard as its own dialog, not inside another one", () => {

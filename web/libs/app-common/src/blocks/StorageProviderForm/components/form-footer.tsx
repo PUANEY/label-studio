@@ -1,6 +1,7 @@
 import { Button } from "@humansignal/ui";
 import type { StepKind } from "../schemas";
 import type { StorageTarget } from "../values";
+import { useStorageCopy } from "../storageCopy";
 
 /** What a footer button asks the form to do once its values are valid. */
 export type WizardIntent = "next" | "test" | "preview" | "save" | "saveSync";
@@ -34,6 +35,7 @@ export const FormFooter = ({
   onPrevious,
   onIntent,
 }: FormFooterProps) => {
+  const copy = useStorageCopy();
   const busy = running !== null;
   const savesAndSyncs = target !== "export";
   const forward: WizardIntent = isLastStep ? (savesAndSyncs ? "saveSync" : "save") : "next";
@@ -44,7 +46,7 @@ export const FormFooter = ({
   return (
     <div className="flex items-center justify-between">
       <Button type="button" variant="neutral" look="outlined" onClick={onPrevious} disabled={isFirstStep || busy}>
-        Previous
+        {copy("Previous", "上一步")}{" "}
       </Button>
 
       <div className="flex items-center gap-tight">
@@ -58,7 +60,7 @@ export const FormFooter = ({
             look="outlined"
             variant={connectionChecked ? "positive" : "primary"}
           >
-            {connectionChecked ? "Connection Verified" : "Test Connection"}
+            {connectionChecked ? copy("Connection Verified", "连接已验证") : copy("Test Connection", "测试连接")}
           </Button>
         )}
 
@@ -70,7 +72,7 @@ export const FormFooter = ({
             onClick={() => onIntent("preview")}
             look="outlined"
           >
-            {previewLoaded ? "✓ Preview Loaded" : "Load Preview"}
+            {previewLoaded ? copy("✓ Preview Loaded", "✓ 预览已加载") : copy("Load Preview", "加载预览")}
           </Button>
         )}
 
@@ -82,13 +84,17 @@ export const FormFooter = ({
           look={isLastStep && savesAndSyncs ? "outlined" : undefined}
           tooltip={
             needsConnection
-              ? "Test connection before continuing"
+              ? copy("Test connection before continuing", "继续前请先测试连接")
               : providerUnavailable
-                ? "This provider is not available in the current version"
+                ? copy("This provider is not available in the current version", "当前版本不支持此存储服务商")
                 : undefined
           }
         >
-          {isLastStep ? (savesAndSyncs ? "Save & Sync" : "Save") : "Next"}
+          {isLastStep
+            ? savesAndSyncs
+              ? copy("Save & Sync", "保存并同步")
+              : copy("Save", "保存")
+            : copy("Next", "下一步")}
         </Button>
 
         {isLastStep && savesAndSyncs && (
@@ -98,7 +104,7 @@ export const FormFooter = ({
             waiting={running === "save"}
             disabled={busy && running !== "save"}
           >
-            Save
+            {copy("Save", "保存")}{" "}
           </Button>
         )}
       </div>

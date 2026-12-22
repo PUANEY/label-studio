@@ -66,6 +66,8 @@ describe("mzs pages", () => {
     expect(screen.getByTestId("mzs-trend-chart")).toBeTruthy();
     expect(screen.getAllByTestId(/^mzs-trend-bar-/)).toHaveLength(14);
     expect(screen.getByTestId("mzs-create-project")).toBeTruthy();
+    expect(screen.getByText(/^进行中 \d+ 个$/)).toBeTruthy();
+    expect(screen.getByText(/仅统计平台托管文件，不含外部存储或链接/)).toBeTruthy();
     expect(screen.getByText("新项目 #45")).toBeTruthy();
   });
 
@@ -79,6 +81,18 @@ describe("mzs pages", () => {
     queryClient.invalidateQueries({ queryKey: ["mzs"] });
 
     expect(await screen.findByTestId("mzs-no-permission")).toBeTruthy();
+  });
+
+  it("renders the standalone task center and guards read access", async () => {
+    const { TaskCenterPage } = await import("../Tasks");
+    const { setMockScenario } = await import("../../api");
+    const { queryClient } = await renderPage(<TaskCenterPage />);
+    expect(await screen.findByTestId("mzs-task-center")).toBeTruthy();
+
+    setMockScenario("noaccess");
+    queryClient.invalidateQueries({ queryKey: ["mzs"] });
+    expect(await screen.findByTestId("mzs-no-permission")).toBeTruthy();
+    expect(screen.queryByTestId("mzs-task-center")).toBeNull();
   });
 
   it("lists organization members and blocks the page without permission", async () => {

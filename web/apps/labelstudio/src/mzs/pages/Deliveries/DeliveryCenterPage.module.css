@@ -1,0 +1,5 @@
+/* Let wrapped actions and status text determine the row height. */
+.table .cell {
+  height: auto;
+  min-height: 32px;
+}

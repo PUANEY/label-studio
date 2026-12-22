@@ -64,15 +64,21 @@ try {
   await show(id("overview"));
   const expectTitle = (pattern) => p.waitForFunction((source) => new RegExp(source).test(document.title), pattern.source);
   await expectTitle(/^首页 \| 迈智数$/);
-  const project = () => p.locator('[data-testid^="mzs-project-enter-"]').first();
+  const projectResponse = await p.request.get("/api/mzs/v1/projects/1");
+  assert(projectResponse.ok(), `Unable to load project 1: HTTP ${projectResponse.status()}`);
+  const { project: { title: projectTitle } = {} } = await projectResponse.json();
+  assert(typeof projectTitle === "string" && projectTitle.length > 0, "Project 1 has no title");
+  const titlePattern = projectTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const sampleText = process.env.MZS_SAMPLE_TEXT || "示例文本 1";
+  const project = () => id("project-enter-1");
   await test("home-project-data-home", async () => {
     await click(id("nav-group-data"));
     await click(id("nav-projects"));
     await show(project());
     await click(project());
     await show(id("dm-bar"));
-    await show(text("示例文本 1"));
-    await expectTitle(/^MZS Demo 文本 \| .+ \| 迈智数$/);
+    await show(text(sampleText));
+    await expectTitle(new RegExp(`^${titlePattern} \\| 数据管理 \\| 迈智数$`));
     await capture("verify-project-enter");
     await click(id("nav-home"));
     await show(id("overview"));
@@ -80,7 +86,7 @@ try {
     await capture("verify-project-home");
     await p.goBack();
     await show(id("dm-bar"));
-    await expectTitle(/^MZS Demo 文本 \| 数据管理 \| 迈智数$/);
+    await expectTitle(new RegExp(`^${titlePattern} \\| 数据管理 \\| 迈智数$`));
   });
   await test("single-click-fast-return", async () => {
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -183,7 +189,7 @@ try {
   await test("settings-config-validate", async () => {
     await goto("/projects");
     await click(id("project-settings-1"));
-    await expectTitle(/^MZS Demo 文本 - 设置 \| 迈智数$/);
+    await expectTitle(new RegExp(`^${titlePattern} - 设置 \\| 迈智数$`));
     await click(id("settings-tab-config"));
     assert.match(await id("settings-config-editor").inputValue(), /<View/);
     await click(id("settings-config-validate"));
@@ -202,15 +208,15 @@ try {
   });
   await test("dm-quick-filter", async () => {
     await goto("/projects/1/data");
-    await show(text("示例文本 1"));
+    await show(text(sampleText));
     await click(id("dm-filter-labeled"));
-    await hide(text("示例文本 1"));
+    await hide(text(sampleText));
     await click(id("dm-filter-all"));
-    await show(text("示例文本 1"));
+    await show(text(sampleText));
   });
   await test("prelabel-disabled-cancel", async () => {
     await goto("/projects/1/data");
-    await show(text("示例文本 1"));
+    await show(text(sampleText));
     await click(id("dm-prelabel"));
     await show(id("prelabel-submit"));
     assert(await id("prelabel-submit").isDisabled());
@@ -219,13 +225,13 @@ try {
   });
   await test("editor-return-without-submit", async () => {
     await goto("/projects/1/data");
-    await show(text("示例文本 1"));
+    await show(text(sampleText));
     await click(id("dm-start"));
     await show(id("focus"));
     await show(text("提交"));
     await click(text("返回列表"));
     await show(id("dm-bar"));
-    await show(text("示例文本 1"));
+    await show(text(sampleText));
   });
   for (const [section, label] of [
     ["personal-info", "上传头像"],

@@ -85,7 +85,25 @@ const toValues = (webhook: Webhook | null): Values =>
       }
     : NEW_WEBHOOK;
 
+import { useSettingsCopy } from "../Settings/settingsCopy";
+
+const ZH_EVENT_NAMES: Record<string, string> = {
+  PROJECT_CREATED: "创建项目",
+  PROJECT_UPDATED: "更新项目",
+  PROJECT_DELETED: "删除项目",
+  TASKS_CREATED: "创建任务",
+  TASKS_DELETED: "删除任务",
+  ANNOTATION_CREATED: "创建标注",
+  ANNOTATIONS_CREATED: "批量创建标注",
+  ANNOTATION_UPDATED: "更新标注",
+  ANNOTATIONS_DELETED: "删除标注",
+  LABEL_LINK_CREATED: "创建标签关联",
+  LABEL_LINK_UPDATED: "更新标签关联",
+  LABEL_LINK_DELETED: "删除标签关联",
+};
+
 const WebhookDetail = ({ webhook, webhooksInfo, fetchWebhooks, onBack, onSelectActive }: WebhookDetailProps) => {
+  const copy = useSettingsCopy();
   const api = useAPI();
   const { project } = useProject();
   // An organization webhook has no project: the page then runs with an empty project object.
@@ -123,7 +141,7 @@ const WebhookDetail = ({ webhook, webhooksInfo, fetchWebhooks, onBack, onSelectA
       leading={<PlusIcon size={16} weight="bold" />}
       onClick={() => headers.add({ key: "", value: "" })}
     >
-      Add Header
+      {copy("Add Header", "添加请求头")}
     </Button>
   );
 
@@ -147,29 +165,32 @@ const WebhookDetail = ({ webhook, webhooksInfo, fetchWebhooks, onBack, onSelectA
           onClick={() => onSelectActive(null)}
           className="cursor-pointer text-neutral-content-subtler hover:text-neutral-content-subtle"
         >
-          Webhooks
+          {copy("Webhooks", "Webhook")}{" "}
         </Typography>
         <Typography variant="headline" size="medium" className="text-neutral-content-subtler">
-          / {webhook === null ? "New Webhook" : "Edit Webhook"}
+          / {webhook === null ? copy("New Webhook", "新建 Webhook") : copy("Edit Webhook", "编辑 Webhook")}
         </Typography>
       </header>
       <Card className="mt-base">
         <Card.Content>
           <Form form={form}>
             <div className="grid grid-cols-[1fr_135px] items-start gap-tight">
-              <FormInput form={form} name="url" label="Payload URL" placeholder="URL" />
+              <FormInput form={form} name="url" label={copy("Payload URL", "请求 URL")} placeholder="URL" />
               <div className={`${formControlCell} justify-end`}>
-                <FormToggle form={form} name="is_active" label="Is Active" />
+                <FormToggle form={form} name="is_active" label={copy("Is Active", "启用")} />
               </div>
             </div>
 
-            <FormSection title="Headers">
+            <FormSection title={copy("Headers", "请求头")}>
               {headers.rows.length === 0 && (
                 <EmptyState
                   size="small"
                   icon={<ListPlusIcon />}
-                  title="No headers"
-                  description="Headers are sent with every request to the payload URL, for example an authorization token."
+                  title={copy("No headers", "暂无请求头")}
+                  description={copy(
+                    "Headers are sent with every request to the payload URL, for example an authorization token.",
+                    "每次向该 URL 发送请求时都会附带这些请求头，例如身份验证令牌。",
+                  )}
                   actions={addHeaderButton}
                 />
               )}
@@ -178,14 +199,14 @@ const WebhookDetail = ({ webhook, webhooksInfo, fetchWebhooks, onBack, onSelectA
                   <FormInput
                     form={form}
                     name={`headers.${row.index}.key`}
-                    placeholder="header"
-                    aria-label={`Header ${row.index + 1} name`}
+                    placeholder={copy("header", "请求头名称")}
+                    aria-label={copy(`Header ${row.index + 1} name`, `第 ${row.index + 1} 个请求头的名称`)}
                   />
                   <FormInput
                     form={form}
                     name={`headers.${row.index}.value`}
-                    placeholder="value"
-                    aria-label={`Header ${row.index + 1} value`}
+                    placeholder={copy("value", "请求头值")}
+                    aria-label={copy(`Header ${row.index + 1} value`, `第 ${row.index + 1} 个请求头的值`)}
                   />
                   <Button
                     type="button"
@@ -193,29 +214,37 @@ const WebhookDetail = ({ webhook, webhooksInfo, fetchWebhooks, onBack, onSelectA
                     look="ghost"
                     leading={<TrashIcon size={16} weight="bold" />}
                     onClick={() => headers.remove(row.index)}
-                    tooltip="Remove Header"
-                    aria-label="Remove Header"
+                    tooltip={copy("Remove Header", "移除请求头")}
+                    aria-label={copy("Remove Header", "移除请求头")}
                   />
                 </div>
               ))}
               {headers.rows.length > 0 && <div>{addHeaderButton}</div>}
             </FormSection>
 
-            <FormSection title="Payload">
-              <FormToggle form={form} name="send_payload" label="Send payload" />
-              <FormToggle form={form} name="send_for_all_actions" label="Send for all actions" />
+            <FormSection title={copy("Payload", "请求体")}>
+              <FormToggle form={form} name="send_payload" label={copy("Send payload", "发送请求体")} />
+              <FormToggle
+                form={form}
+                name="send_for_all_actions"
+                label={copy("Send for all actions", "为所有事件发送请求")}
+              />
             </FormSection>
 
             {!sendForAllActions && (
-              <FormSection nested title="Send Payload For">
-                <FormCheckboxGroup form={form} name="actions" aria-label="Send Payload For">
+              <FormSection nested title={copy("Send Payload For", "发送范围")}>
+                <FormCheckboxGroup form={form} name="actions" aria-label={copy("Send Payload For", "发送范围")}>
                   <div className="grid grid-cols-2 gap-x-wide">
                     {actionColumns(webhooksInfo).map((column) => (
                       <div key={column[0]?.[0] ?? "empty"} className="flex flex-col gap-base">
                         {column.map((group) => (
                           <div key={group[0]} className="flex flex-col gap-tight">
                             {group[1].map(([key, value]) => (
-                              <Checkbox key={key} value={key} label={value.name} />
+                              <Checkbox
+                                key={key}
+                                value={key}
+                                label={copy(value.name, ZH_EVENT_NAMES[key] ?? value.name)}
+                              />
                             ))}
                           </div>
                         ))}
@@ -228,7 +257,7 @@ const WebhookDetail = ({ webhook, webhooksInfo, fetchWebhooks, onBack, onSelectA
 
             <FormMessage />
             <FormActions
-              saveLabel={webhook === null ? "Add Webhook" : "Save Changes"}
+              saveLabel={webhook === null ? copy("Add Webhook", "添加 Webhook") : copy("Save Changes", "保存更改")}
               allowUnchanged={webhook === null}
               start={
                 webhook !== null && (
@@ -236,10 +265,10 @@ const WebhookDetail = ({ webhook, webhooksInfo, fetchWebhooks, onBack, onSelectA
                     type="button"
                     variant="negative"
                     look="outlined"
-                    aria-label="Delete webhook"
+                    aria-label={copy("Delete webhook", "删除 Webhook")}
                     onClick={() => setConfirmDeleteOpen(true)}
                   >
-                    Delete Webhook
+                    {copy("Delete Webhook", "删除 Webhook")}
                   </Button>
                 )
               }
@@ -250,9 +279,9 @@ const WebhookDetail = ({ webhook, webhooksInfo, fetchWebhooks, onBack, onSelectA
                 type="button"
                 data-leave
                 onClick={onBack}
-                aria-label="Cancel webhook edit"
+                aria-label={copy("Cancel webhook edit", "取消编辑 Webhook")}
               >
-                Cancel
+                {copy("Cancel", "取消")}
               </Button>
             </FormActions>
           </Form>
@@ -261,13 +290,16 @@ const WebhookDetail = ({ webhook, webhooksInfo, fetchWebhooks, onBack, onSelectA
       <ConfirmDialog
         open={confirmDeleteOpen}
         onOpenChange={setConfirmDeleteOpen}
-        title="Delete"
-        okText="Delete Webhook"
+        title={copy("Delete", "删除")}
+        okText={copy("Delete Webhook", "删除 Webhook")}
         buttonLook="negative"
         onOk={onDelete}
         dataTestId="webhook-delete-modal"
       >
-        Are you sure you want to delete the webhook? This action cannot be undone.
+        {copy(
+          "Are you sure you want to delete the webhook? This action cannot be undone.",
+          "确定删除此 Webhook 吗？此操作无法撤销。",
+        )}
       </ConfirmDialog>
     </>
   );

@@ -36,6 +36,30 @@ const RootStore = types
     unsetSelection() {},
   }));
 
+describe("TabStore read-only views", () => {
+  it("loads tasks through a local default when the server has no views", async () => {
+    History.navigate = mock(() => {});
+    const root = RootStore.create({
+      SDK: { hasInterface: () => true, invoke: () => {}, tabControls: { persist: false } },
+    });
+    const calls = mock(async (method) => (method === "tabs" ? [] : { id: 100 }));
+    root.apiCall = calls;
+    const reload = mock(async () => {});
+    root.dataStore.reload = reload;
+
+    try {
+      await root.viewsStore.fetchTabs();
+      const view = root.viewsStore.selected;
+      await view.saveVirtual();
+      expect(calls.mock.calls.map(([method]) => method)).toEqual(["tabs"]);
+      expect(view.virtual).toBe(true);
+      expect(reload).toHaveBeenCalledWith(expect.objectContaining({ query: expect.any(String) }));
+    } finally {
+      destroy(root);
+    }
+  });
+});
+
 describe("TabStore setSelected view refresh (FIT-2914)", () => {
   let root;
 

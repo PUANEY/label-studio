@@ -3,6 +3,7 @@ import { FormInput, FormSection, FormToggle, formStack } from "../../../forms";
 import { ProviderForm } from "../components/provider-form";
 import type { ProviderConfig } from "../types/common";
 import type { StorageForm, StorageTarget } from "../values";
+import { useStorageCopy } from "../storageCopy";
 
 interface ProviderDetailsStepProps {
   form: StorageForm;
@@ -20,8 +21,15 @@ export const ProviderDetailsStep = ({
   isEditMode = false,
   target,
 }: ProviderDetailsStepProps) => {
+  const copy = useStorageCopy();
   if (!config) {
-    return <Message variant="negative">{provider ? `Unknown provider: ${provider}` : "No provider selected"}</Message>;
+    return (
+      <Message variant="negative">
+        {provider
+          ? copy(`Unknown provider: ${provider}`, `未知存储服务商：${provider}`)
+          : copy("No provider selected", "尚未选择存储服务商")}
+      </Message>
+    );
   }
 
   return (
@@ -29,9 +37,15 @@ export const ProviderDetailsStep = ({
       <FormInput
         form={form}
         name="title"
-        label="Storage Title"
-        description="This name will help you identify this connection in your project"
-        placeholder="Enter a descriptive name (e.g., 'Legal Documents', 'Training Data')"
+        label={copy("Storage Title", "存储名称")}
+        description={copy(
+          "This name will help you identify this connection in your project",
+          "此名称用于在项目中识别此存储连接",
+        )}
+        placeholder={copy(
+          "Enter a descriptive name (e.g., 'Legal Documents', 'Training Data')",
+          "输入易于识别的名称（如「法律文档」或「训练数据」）",
+        )}
         required
       />
 
@@ -41,8 +55,11 @@ export const ProviderDetailsStep = ({
         <FormToggle
           form={form}
           name="can_delete_objects"
-          label="Can delete objects from storage"
-          description="If unchecked, annotations will not be deleted from storage"
+          label={copy("Can delete objects from storage", "允许从存储中删除对象")}
+          description={copy(
+            "If unchecked, annotations will not be deleted from storage",
+            "关闭后，系统不会从存储中删除标注结果",
+          )}
         />
       )}
     </div>

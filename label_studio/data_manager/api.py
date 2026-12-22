@@ -747,7 +747,7 @@ class ProjectStateAPI(LegacyAccessMixin, APIView):
     def get(self, request):
         pk = int_from_request(request.GET, 'project', 0 if enforced() else 1)
         require_project(request, pk, 'projects.view', 'tasks.view')
-        project = generics.get_object_or_404(Project, pk=pk)
+        project = generics.get_object_or_404(Project.objects.with_counts(fields=['finished_task_number']), pk=pk)
         self.check_object_permissions(request, project)
         data = ProjectSerializer(project, context={'request': request}).data
 

@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { setLocale } from "@humansignal/core/lib/i18n";
 import { ApiContext } from "@humansignal/core";
 import { z } from "zod";
 import type { ProviderConfig } from "./types/provider";
@@ -43,6 +44,22 @@ const field = (name: string) => document.querySelector(`[name="${name}"]`) as HT
 const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 
 describe("StorageProviderForm dialog", () => {
+  it("localizes the source setup controls and keeps provider names when switching to English", () => {
+    setLocale("zh-CN");
+    try {
+      renderForm();
+      const dialog = within(screen.getByTestId("storage-form-modal"));
+      expect(dialog.getByText("选择存放数据的云存储服务")).toBeInTheDocument();
+      expect(dialog.getByText("选择存储服务商")).toBeInTheDocument();
+      expect(dialog.getByRole("radio", { name: /Amazon S3/ })).toBeInTheDocument();
+      expect(dialog.getByRole("button", { name: "下一步" })).toBeInTheDocument();
+      act(() => setLocale("en-US"));
+      expect(dialog.getByRole("button", { name: "Next" })).toBeInTheDocument();
+      expect(dialog.getByText("Select Provider")).toBeInTheDocument();
+    } finally {
+      setLocale("en-US");
+    }
+  });
   it("uses the dialog header for the title and description", () => {
     renderForm();
 

@@ -664,7 +664,7 @@ export const Tab = types
       };
     },
 
-    reload: flow(function* ({ interaction } = {}) {
+    reload: flow(function* ({ interaction, local = false } = {}) {
       // Annotator virtual tabs: strip denied-column filters before the tasks
       // request so Refresh / tab apply match the initial-load graceful path
       // and do not 403 on GET /api/tasks (FIT-2850).
@@ -672,11 +672,11 @@ export const Tab = types
         self.persistVirtual();
       }
 
-      if (self.saved) {
+      if (self.saved && !local) {
         yield self.dataStore.reload({ id: self.id, interaction });
         if (!isAlive(self)) return;
       }
-      if (self.virtual) {
+      if (self.virtual || local) {
         yield self.dataStore.reload({ query: self.query, interaction });
       }
 
@@ -807,6 +807,8 @@ export const Tab = types
     }),
 
     saveVirtual: flow(function* (options) {
+      if (self.root.SDK?.tabControls?.persist === false) return;
+
       const originalId = self.id;
       self.setVirtual(false);
       const newView = yield self.save(options);

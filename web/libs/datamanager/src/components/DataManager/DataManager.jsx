@@ -105,7 +105,7 @@ const TabsSwitch = switchInjector(
         allowedActions={editable}
       >
         {tabs.map((tab, index) => (
-          <Draggable key={tab.key} draggableId={tab.key} index={index}>
+          <Draggable key={tab.key} draggableId={tab.key} index={index} isDragDisabled={editable.persist === false}>
             {(provided, snapshot) => (
               <div
                 className={tabContentCN.elem("draggable").toClassName()}

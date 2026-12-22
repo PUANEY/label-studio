@@ -12,6 +12,8 @@ interface ProviderSelectionStepProps {
 }
 
 /** A provider that is listed but cannot be used says why in its first message. */
+import { useStorageCopy } from "../storageCopy";
+
 const UnavailableNotice = ({ provider }: { provider: ProviderConfig }) => {
   const message = provider.fields.find((field) => field.type === "message");
   if (!message || message.type !== "message") return null;
@@ -20,11 +22,18 @@ const UnavailableNotice = ({ provider }: { provider: ProviderConfig }) => {
 };
 
 export const ProviderSelectionStep = ({ form, providers, onPick }: ProviderSelectionStepProps) => {
+  const copy = useStorageCopy();
   const selected = providers[useFormValue(form, "provider")];
 
   return (
     <div className={formStack}>
-      <FormRadioGroup form={form} name="provider" variant="card" label="Storage Provider" required>
+      <FormRadioGroup
+        form={form}
+        name="provider"
+        variant="card"
+        label={copy("Storage Provider", "存储服务商")}
+        required
+      >
         {Object.values(providers).map((provider) => {
           const Icon = provider.icon;
           return (

@@ -5,7 +5,7 @@ from unittest.mock import patch
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 from organizations.models import Organization, OrganizationMember
 from rest_framework.authtoken.models import Token
@@ -257,6 +257,44 @@ class AccessTests(TestCase):
         self.assertFalse(has_capability(self.admin, 'system.users.manage'))
         access.roles.set([roles.get(key='admin')])
         self.assertTrue(has_capability(self.admin, 'system.users.manage'))
+
+    @override_settings(MZS_ACCESS_ENFORCED=True)
+    def test_sample_task_post_requires_project_change(self):
+        from mzs.access.models import Role
+        from projects.tests.factories import ProjectFactory
+
+        access = self.grant()
+        project = ProjectFactory(organization=self.org, created_by=self.admin)
+        path = f'/api/projects/{project.pk}/sample-task/'
+        payload = {'label_config': '<View><Text name="text" value="$text"/></View>'}
+        access.roles.set([Role.objects.get(organization=self.org, key='annotator')])
+
+        self.assertEqual(self.client.get(path).status_code, 200)
+        self.assertEqual(self.client.post(path, payload, format='json').status_code, 403)
+
+        access.roles.set([Role.objects.get(organization=self.org, key='manager')])
+        self.assertEqual(self.client.post(path, payload, format='json').status_code, 200)
+
+    @override_settings(MZS_ACCESS_ENFORCED=True)
+    def test_data_manager_progress_counts_finished_tasks_for_the_whole_project(self):
+        from projects.tests.factories import ProjectFactory
+        from tasks.tests.factories import TaskFactory
+
+        self.grant()
+        project = ProjectFactory(organization=self.org, created_by=self.admin)
+        TaskFactory.create_batch(10, project=project, is_labeled=True)
+        TaskFactory.create_batch(8, project=project, is_labeled=False)
+
+        path = '/api/dm/project/'
+        for params in ({}, {'interaction': 'timer', 'include': 'finished_task_number'}):
+            with self.subTest(params=params):
+                response = self.client.get(path, {'project': project.pk, **params})
+                self.assertEqual(response.status_code, 200)
+                data = response.json()
+                self.assertEqual(data['task_count'], 18)
+                if not params:
+                    self.assertEqual(data['queue_done'], 0)
+                self.assertEqual(data['finished_task_number'], 10)
 
     def test_mapping_is_read_only(self):
         from mzs.access.models import MemberAccess

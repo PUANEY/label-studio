@@ -14,6 +14,7 @@ import { useProject } from "../../../providers/ProjectProvider";
 import { cn } from "../../../utils/bem";
 import { StorageSet } from "./StorageSet";
 import { useStorageCard } from "./hooks/useStorageCard";
+import { useSettingsCopy } from "../settingsCopy";
 import "./StorageSettings.prefix.css";
 
 export const StorageSettings = () => {
@@ -24,7 +25,15 @@ export const StorageSettings = () => {
   const sourceStorageRef = useRef();
   const targetStorageRef = useRef();
 
-  useUpdatePageTitle(createTitleFromSegments([project?.title, "Cloud Storage Settings"]));
+  const copy = useSettingsCopy();
+  const heading = copy("Cloud Storage", "云存储");
+  const description = copy(
+    "Use cloud or database storage as the source for your labeling tasks or the target of your completed annotations.",
+    "使用云存储或数据库存储作为标注任务的数据源，或作为已完成标注的保存目标。",
+  );
+  const addSource = copy("Add Source Storage", "添加源存储");
+  const addTarget = copy("Add Target Storage", "添加目标存储");
+  useUpdatePageTitle(createTitleFromSegments([project?.title, copy("Cloud Storage Settings", "云存储设置")]));
 
   // Fetch storage data at parent level
   const sourceStorage = useStorageCard("", project?.id);
@@ -47,12 +56,11 @@ export const StorageSettings = () => {
   return (
     <section className="max-w-[680px] flex flex-col min-h-full">
       <Typography variant="headline" size="medium" className="mb-base">
-        Cloud Storage
+        {heading}
       </Typography>
       {hasAnyStorages && (
         <Typography size="small" className="text-neutral-content-subtler mb-wider">
-          Use cloud or database storage as the source for your labeling tasks or the target of your completed
-          annotations.
+          {description}
         </Typography>
       )}
 
@@ -63,8 +71,8 @@ export const StorageSettings = () => {
         <div className="grid grid-cols-2 gap-wider">
           <StorageSet
             ref={sourceStorageRef}
-            title="Source Cloud Storage"
-            buttonLabel="Add Source Storage"
+            title={copy("Source Cloud Storage", "源云存储")}
+            buttonLabel={addSource}
             rootClass={rootClass}
             storageTypes={sourceStorage.storageTypes}
             storages={sourceStorage.storages}
@@ -76,9 +84,9 @@ export const StorageSettings = () => {
 
           <StorageSet
             ref={targetStorageRef}
-            title="Target Cloud Storage"
+            title={copy("Target Cloud Storage", "目标云存储")}
             target="export"
-            buttonLabel="Add Target Storage"
+            buttonLabel={addTarget}
             rootClass={rootClass}
             storageTypes={targetStorage.storageTypes}
             storages={targetStorage.storages}
@@ -97,8 +105,8 @@ export const StorageSettings = () => {
             size="medium"
             variant="primary"
             icon={<AppCloudCustomIcon />}
-            title="Add your first cloud storage"
-            description="Use cloud or database storage as the source for your labeling tasks or the target of your completed annotations."
+            title={copy("Add your first cloud storage", "添加第一个云存储")}
+            description={description}
             additionalContent={
               <div className="flex items-center justify-center gap-base" data-testid="dm-storage-provider-icons">
                 <Tooltip title="Amazon S3">
@@ -127,17 +135,17 @@ export const StorageSettings = () => {
               <div className="flex gap-base">
                 <Button
                   data-testid="add-source-storage-button-empty-state"
-                  aria-label="Add Source Storage"
+                  aria-label={addSource}
                   onClick={() => sourceStorageRef.current?.openAddModal()}
                 >
-                  Add Source Storage
+                  {addSource}
                 </Button>
                 <Button
                   data-testid="add-target-storage-button-empty-state"
-                  aria-label="Add Target Storage"
+                  aria-label={addTarget}
                   onClick={() => targetStorageRef.current?.openAddModal()}
                 >
-                  Add Target Storage
+                  {addTarget}
                 </Button>
               </div>
             }
@@ -149,10 +157,13 @@ export const StorageSettings = () => {
                     target="_blank"
                     rel="noopener noreferrer"
                     data-testid="storage-help-link"
-                    aria-label="Learn more about cloud storage (opens in new window)"
+                    aria-label={copy(
+                      "Learn more about cloud storage (opens in new window)",
+                      "了解云存储（在新窗口打开）",
+                    )}
                     className="inline-flex items-center gap-tighter hover:underline"
                   >
-                    Learn more
+                    {copy("Learn more", "了解更多")}
                     <IconExternal width={16} height={16} />
                   </a>
                 </Typography>

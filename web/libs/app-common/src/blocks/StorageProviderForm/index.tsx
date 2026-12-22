@@ -32,12 +32,14 @@ interface StorageProviderFormProps {
   dataTestId?: string;
 }
 
-const STEP_TITLES: Record<StepKind, string> = {
-  provider: "Select Provider",
-  connection: "Configure Connection",
-  preview: "Import Settings & Preview",
-  review: "Review & Confirm",
-};
+import { useStorageCopy } from "./storageCopy";
+
+const STEP_TITLES = {
+  provider: ["Select Provider", "选择存储服务商"],
+  connection: ["Configure Connection", "配置连接"],
+  preview: ["Import Settings & Preview", "导入设置与预览"],
+  review: ["Review & Confirm", "检查并确认"],
+} as const;
 
 /** A stored storage keeps its provider; only an import storage previews and reviews what it will bring in. */
 const stepsFor = (isEditMode: boolean, target: StorageTarget): StepKind[] => [
@@ -47,12 +49,15 @@ const stepsFor = (isEditMode: boolean, target: StorageTarget): StepKind[] => [
 ];
 
 /** What the dialog says under its title: the dialog has no heading of its own for the step. */
-const stepDescription = (step: StepKind, config?: ProviderConfig) =>
+const stepDescription = (copy: ReturnType<typeof useStorageCopy>, step: StepKind, config?: ProviderConfig) =>
   ({
-    provider: "Select the cloud storage service where your data is stored",
+    provider: copy("Select the cloud storage service where your data is stored", "选择存放数据的云存储服务"),
     connection: config?.description.trim(),
-    preview: "Set up filters for your files and preview what will be synchronized",
-    review: "Review your connection details and confirm to start importing",
+    preview: copy(
+      "Set up filters for your files and preview what will be synchronized",
+      "设置文件筛选条件并预览将同步的内容",
+    ),
+    review: copy("Review your connection details and confirm to start importing", "检查连接详情并确认开始导入"),
   })[step];
 
 const formatSize = (bytes: number) => {
@@ -75,6 +80,7 @@ export const StorageProviderForm = ({
   open = true,
   dataTestId,
 }: StorageProviderFormProps) => {
+  const copy = useStorageCopy();
   const isEditMode = Boolean(storage);
   const target = givenTarget || "import";
   const steps = useMemo(() => stepsFor(isEditMode, target), [isEditMode, target]);
@@ -203,11 +209,11 @@ export const StorageProviderForm = ({
     (): StepperStep[] =>
       steps.map((kind, index) => ({
         id: `storage-step-${index}`,
-        label: STEP_TITLES[kind],
+        label: copy(STEP_TITLES[kind][0], STEP_TITLES[kind][1]),
         completed: index < stepIndex,
         canNavigate: isEditMode || index < stepIndex,
       })),
-    [steps, stepIndex, isEditMode],
+    [steps, stepIndex, isEditMode, copy],
   );
 
   return (
@@ -216,7 +222,7 @@ export const StorageProviderForm = ({
       onOpenChange={(isOpen) => !isOpen && onClose()}
       // Once a provider is chosen the title names it, so every later step says which storage it is for.
       title={providerName ? `${title}: ${providerName}` : title}
-      description={stepDescription(step, config)}
+      description={stepDescription(copy, step, config)}
       size="large"
       closeOnScrimClick={false}
       dataTestId={dataTestId}
@@ -239,7 +245,7 @@ export const StorageProviderForm = ({
       <Form form={form} autoComplete="off">
         <div className="flex justify-center">
           <Stepper
-            aria-label="Storage setup progress"
+            aria-label={copy("Storage setup progress", "存储配置进度")}
             className="w-auto"
             steps={stepperSteps}
             currentStepIndex={stepIndex}
