@@ -1,5 +1,5 @@
 import { useContext, useEffect } from "react";
-import { useHistory } from "react-router-dom";
+import { useHistory, useRouteMatch } from "react-router-dom";
 import { ToastContext } from "@humansignal/ui";
 import { t } from "../../mzs/i18n";
 
@@ -97,8 +97,11 @@ export const draftSave = async () => {
 export const DraftGuard = () => {
   const toast = useContext(ToastContext);
   const history = useHistory();
+  // history v4 supports a single prompt. The standalone settings page owns it while mounted.
+  const settingsRoute = Boolean(useRouteMatch({ path: "/projects/:id(\\d+)/settings", exact: true }));
 
   useEffect(() => {
+    if (settingsRoute) return;
     const unblock = () => {
       draftGuardCallback.current?.(true);
       draftGuardCallback.current = null;
@@ -129,7 +132,7 @@ export const DraftGuard = () => {
       unblock();
       unsubscribe();
     };
-  }, []);
+  }, [history, settingsRoute, toast]);
 
   return <></>;
 };

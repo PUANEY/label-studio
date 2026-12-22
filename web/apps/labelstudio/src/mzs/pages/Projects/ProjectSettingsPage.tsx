@@ -5,37 +5,50 @@
  * 不使用 Label Studio 原生 Settings 页面，避免英文原生页与推广元素。
  */
 
+import { useCallback } from "react";
 import { useUpdatePageTitle } from "@humansignal/core";
 import { useHistory, useParams } from "react-router-dom";
 import { Button, Typography } from "@humansignal/ui";
 import { ArrowLeftIcon } from "@phosphor-icons/react";
 import { t as translate, useI18n } from "../../i18n";
-import { usePermissions } from "../../api/hooks";
-import { LoadingState, NoPermissionState } from "../../components/StateViews";
+import { LeaveBlocker, type LeaveBlockerCallbacks } from "../../../components/LeaveBlocker/LeaveBlocker";
+import { useAccess } from "../../api/hooks";
+import { ErrorState, LoadingState, NoPermissionState } from "../../components/StateViews";
 import {
   ProjectSettingsContent,
   ProjectSettingsUnsavedDialog,
   useProjectSettingsController,
 } from "./ProjectSettingsModal";
 
-export const ProjectSettingsPage = () => {
-  const { has, isLoading: accessLoading } = usePermissions();
-  if (accessLoading) return <LoadingState rows={6} />;
-  if (!has("projects.change")) return <NoPermissionState />;
-  return <ProjectSettingsPageBody />;
+export const ProjectSettingsAccess = ({
+  children,
+  permission = "projects.change",
+}: {
+  children: React.ReactNode;
+  permission?: string;
+}) => {
+  const access = useAccess();
+  if (access.isLoading) return <LoadingState rows={6} />;
+  if (access.isError) return <ErrorState error={access.error} onRetry={access.refetch} />;
+  if (!access.data?.permissions.includes(permission)) return <NoPermissionState />;
+  return <>{children}</>;
 };
 
-const ProjectSettingsPageBody = () => {
-  const { id } = useParams<{ id?: string }>();
+export const ProjectSettingsPage = () => {
+  const { id } = useParams<{ id: string }>();
+  return (
+    <ProjectSettingsAccess>
+      <ProjectSettingsPageBody key={id} projectId={Number(id)} />
+    </ProjectSettingsAccess>
+  );
+};
+
+const ProjectSettingsPageBody = ({ projectId }: { projectId: number }) => {
   const history = useHistory();
   const { t } = useI18n();
-  const projectId = Number(id);
-  const backToProjects = () => history.push("/projects");
-  const controller = useProjectSettingsController({
-    projectId: Number.isFinite(projectId) ? projectId : 0,
-    onClose: backToProjects,
-  });
-  const { detail, tab, save, saving, policySaving, requestClose } = controller;
+  const controller = useProjectSettingsController({ projectId });
+  const { detail, tab, save, saving, policySaving, dirty, requestNavigation } = controller;
+  const onBlock = useCallback((callbacks: LeaveBlockerCallbacks) => requestNavigation(callbacks), [requestNavigation]);
   const title = detail ? t("settings.title", { name: detail.project.title }) : t("projects.settings");
   useUpdatePageTitle(title);
 
@@ -44,6 +57,7 @@ const ProjectSettingsPageBody = () => {
       className="mzs-project-settings-page mx-auto flex w-full max-w-[920px] flex-col gap-wide p-wide"
       data-testid="mzs-project-settings"
     >
+      <LeaveBlocker active={dirty} onBlock={onBlock} />
       <div className="flex flex-wrap items-center justify-between gap-tight">
         <div className="flex min-w-0 items-center gap-tight">
           <Button
@@ -51,7 +65,7 @@ const ProjectSettingsPageBody = () => {
             variant="neutral"
             size="small"
             aria-label={t("common.back")}
-            onClick={requestClose}
+            onClick={() => history.push("/projects")}
             leading={<ArrowLeftIcon />}
             data-testid="mzs-settings-back"
           />

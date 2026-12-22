@@ -4,7 +4,7 @@ import { ProjectsListPage } from "../../mzs/pages/Projects/ProjectsListPage";
 import { CreateProjectPage } from "../../mzs/pages/Projects/CreateProjectPage";
 import { t } from "../../mzs/i18n";
 import { DataManagerPage } from "../DataManager/DataManager";
-import { ProjectSettingsPage } from "../../mzs/pages/Projects/ProjectSettingsPage";
+import { SettingsPage } from "../Settings";
 import "./Projects.prefix.css";
 
 export const ProjectsPage = () => {
@@ -32,7 +32,7 @@ ProjectsPage.routes = ({ store }) => [
     },
     pages: {
       DataManagerPage,
-      ProjectSettingsPage,
+      SettingsPage,
     },
   },
 ];

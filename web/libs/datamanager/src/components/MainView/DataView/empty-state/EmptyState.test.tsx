@@ -34,7 +34,7 @@ describe("EmptyState Component", () => {
         {children}
       </div>
     ));
-    spyOn(uiModule, "IconExternal").mockImplementation(({ width, height }: any) => (
+    spyOn(iconsModule, "IconExternal").mockImplementation(({ width, height }: any) => (
       <span data-testid="icon-external" width={width} height={height} />
     ));
     spyOn(uiModule, "Tooltip").mockImplementation(({ children, title }: any) => (
@@ -125,6 +125,11 @@ describe("EmptyState Component", () => {
   });
 
   describe("Button Interactions", () => {
+    it("hides Connect Storage when the host supplies no storage action", () => {
+      render(<EmptyState {...defaultProps} onOpenSourceStorageModal={undefined} />);
+      expect(screen.queryByTestId("dm-connect-source-storage-button")).not.toBeInTheDocument();
+    });
+
     it("should call onOpenSourceStorageModal when Connect Storage button is clicked", async () => {
       const user = userEvent.setup();
       const mockOpenStorage = mock();

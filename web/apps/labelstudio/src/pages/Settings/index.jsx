@@ -7,6 +7,7 @@ import { LabelingSettings } from "./LabelingSettings";
 import { MachineLearningSettings } from "./MachineLearningSettings/MachineLearningSettings";
 import { PredictionsSettings } from "./PredictionsSettings/PredictionsSettings";
 import { StorageSettings } from "./StorageSettings/StorageSettings";
+import { ProjectSettingsAccess, ProjectSettingsPage } from "../../mzs/pages/Projects/ProjectSettingsPage";
 import "./settings.prefix.css";
 
 export const MenuLayout = ({ children, ...routeProps }) => {
@@ -38,11 +39,22 @@ const pages = {
   DangerZone,
 };
 
+const SettingsLayout = ({ children, ...routeProps }) => {
+  if (routeProps.match.isExact) return children;
+
+  const isStorage = /^\/storage\/?$/.test(routeProps.location.pathname.slice(routeProps.match.url.length));
+  return (
+    <ProjectSettingsAccess permission={isStorage ? "storages.manage" : "projects.change"}>
+      <MenuLayout {...routeProps}>{children}</MenuLayout>
+    </ProjectSettingsAccess>
+  );
+};
+
 export const SettingsPage = {
-  title: "Settings",
-  path: "/settings",
+  title: ProjectSettingsPage.title,
+  path: ProjectSettingsPage.path,
   exact: true,
-  layout: MenuLayout,
-  component: GeneralSettings,
+  layout: SettingsLayout,
+  component: ProjectSettingsPage,
   pages,
 };

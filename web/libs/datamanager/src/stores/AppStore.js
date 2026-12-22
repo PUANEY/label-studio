@@ -493,9 +493,16 @@ export const AppStore = types
 
     confirmLabelingConfigured() {
       if (!self.labelingIsConfigured) {
-        self.showConfirm({
+        const message = {
           title: "You're almost there!",
           children: "Before you can annotate the data, set up labeling configuration",
+        };
+        if (self.interfaces.get("projectSettings") === false) {
+          self.showNotice(message);
+          return false;
+        }
+        self.showConfirm({
+          ...message,
           onOk() {
             self.SDK.invoke("settingsClicked");
           },

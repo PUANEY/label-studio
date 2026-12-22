@@ -678,6 +678,11 @@ const DangerTab = ({
 
 /* ------------------------------------------------------------------ 页面主体 */
 
+type SettingsAction =
+  | { kind: "tab"; tab: TabKey }
+  | { kind: "close" }
+  | { kind: "navigate"; continueCallback?: () => void; cancelCallback?: () => void };
+
 interface ProjectSettingsControllerOptions {
   projectId: number;
   onClose?: () => void;
@@ -698,9 +703,14 @@ const useProjectSettingsController = ({ projectId, onClose, onProjectSaved }: Pr
   const [tab, setTab] = useState<TabKey>("general");
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
-  /** 未保存修改时待执行的动作：切标签页或关闭（评审 P1-4，二者共用同一拦截）。 */
-  const [pendingAction, setPendingAction] = useState<{ kind: "tab"; tab: TabKey } | { kind: "close" } | null>(null);
+  const [pendingAction, setPendingAction] = useState<SettingsAction | null>(null);
+  const [resolving, setResolving] = useState(false);
+  const resolvingRef = useRef(false);
   const saveRef = useRef<(() => Promise<boolean>) | null>(null);
+
+  const requestNavigation = useCallback((callbacks: Omit<Extract<SettingsAction, { kind: "navigate" }>, "kind">) => {
+    setPendingAction({ kind: "navigate", ...callbacks });
+  }, []);
 
   const registerSave = useCallback((save: (() => Promise<boolean>) | null) => {
     saveRef.current = save;
@@ -747,11 +757,18 @@ const useProjectSettingsController = ({ projectId, onClose, onProjectSaved }: Pr
     }
   };
 
-  const proceed = (action: { kind: "tab"; tab: TabKey } | { kind: "close" }) => {
+  const proceed = (action: SettingsAction) => {
     setPendingAction(null);
     setDirty(false);
     if (action.kind === "tab") setTab(action.tab);
+    else if (action.kind === "navigate") action.continueCallback?.();
     else onClose?.();
+  };
+
+  const cancelPending = () => {
+    if (resolvingRef.current) return;
+    if (pendingAction?.kind === "navigate") pendingAction.cancelCallback?.();
+    setPendingAction(null);
   };
 
   const requestTab = (next: TabKey) => {
@@ -770,9 +787,16 @@ const useProjectSettingsController = ({ projectId, onClose, onProjectSaved }: Pr
   }, []);
 
   const saveAndProceed = async () => {
-    if (!pendingAction) return;
-    const ok = (await saveRef.current?.()) ?? false;
-    if (ok) proceed(pendingAction);
+    if (!pendingAction || resolvingRef.current || saving || updatePolicy.isPending) return;
+    resolvingRef.current = true;
+    setResolving(true);
+    try {
+      const ok = await saveRef.current?.();
+      if (ok) proceed(pendingAction);
+    } finally {
+      resolvingRef.current = false;
+      setResolving(false);
+    }
   };
 
   return {
@@ -789,7 +813,10 @@ const useProjectSettingsController = ({ projectId, onClose, onProjectSaved }: Pr
     registerSave,
     saveProject,
     pendingAction,
-    setPendingAction,
+    dirty,
+    resolving,
+    cancelPending,
+    requestNavigation,
     requestClose,
     proceed,
     saveAndProceed,
@@ -855,13 +882,14 @@ const ProjectSettingsContent = ({ controller }: { controller: ProjectSettingsCon
 
 const ProjectSettingsUnsavedDialog = ({ controller }: { controller: ProjectSettingsController }) => {
   const { t } = useI18n();
-  const { pendingAction, setPendingAction, proceed, saveAndProceed, saving } = controller;
+  const { pendingAction, cancelPending, proceed, saveAndProceed, resolving, saving, policySaving } = controller;
+  const busy = resolving || saving || policySaving;
 
   return (
     <ModalWindow
       open={pendingAction !== null}
       onOpenChange={(open) => {
-        if (!open) setPendingAction(null);
+        if (!open && !busy) cancelPending();
       }}
       title={t("settings.unsavedTitle")}
       description={t("settings.unsavedConfirm")}
@@ -873,7 +901,8 @@ const ProjectSettingsUnsavedDialog = ({ controller }: { controller: ProjectSetti
           <Button
             look="outlined"
             variant="neutral"
-            onClick={() => setPendingAction(null)}
+            onClick={cancelPending}
+            disabled={busy}
             data-testid="mzs-unsaved-keep"
           >
             {t("settings.unsavedKeep")}
@@ -882,11 +911,12 @@ const ProjectSettingsUnsavedDialog = ({ controller }: { controller: ProjectSetti
             look="outlined"
             variant="negative"
             onClick={() => pendingAction && proceed(pendingAction)}
+            disabled={busy}
             data-testid="mzs-unsaved-discard"
           >
             {t("settings.unsavedDiscard")}
           </Button>
-          <Button onClick={saveAndProceed} waiting={saving} data-testid="mzs-unsaved-save">
+          <Button onClick={saveAndProceed} waiting={busy} data-testid="mzs-unsaved-save">
             {t("settings.unsavedSave")}
           </Button>
         </div>

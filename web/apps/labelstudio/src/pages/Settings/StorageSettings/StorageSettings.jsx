@@ -38,15 +38,10 @@ export const StorageSettings = () => {
   // Handle auto-open query parameter
   useEffect(() => {
     const urlParams = new URLSearchParams(location.search);
-    if (urlParams.get("open") === "source" && isLoaded) {
-      // Auto-trigger "Add Source Storage" modal
-      setTimeout(() => {
-        sourceStorageRef.current?.openAddModal();
-      }, 100); // Small delay to ensure component is mounted
-
-      // Clean URL by removing the query parameter
-      history.replace(location.pathname);
-    }
+    if (urlParams.get("open") !== "source" || !isLoaded || !sourceStorageRef.current) return;
+    sourceStorageRef.current.openAddModal();
+    urlParams.delete("open");
+    history.replace({ ...location, search: urlParams.toString() });
   }, [location, history, isLoaded]);
 
   return (

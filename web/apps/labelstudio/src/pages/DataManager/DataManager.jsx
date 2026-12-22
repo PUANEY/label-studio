@@ -40,7 +40,11 @@ export const DataManagerPage = ({ ...props }) => {
   const history = useHistory();
   const api = useAPI();
   const { project, fetchProject } = useProject();
-  const { has } = usePermissions();
+  const { has, isLoading: accessLoading, isError: accessError } = usePermissions();
+  const canChangeSettings = !accessError && has("projects.change");
+  const canManageStorage = !accessError && has("storages.manage");
+  const settingsAccess = useRef({ canChangeSettings, canManageStorage });
+  settingsAccess.current = { canChangeSettings, canManageStorage };
   const setContextProps = useContextProps();
   const [crashed, _setCrashed] = useState(false);
   const [dmInstance, setDmInstance] = useState(null);
@@ -56,7 +60,7 @@ export const DataManagerPage = ({ ...props }) => {
   const projectId = project?.id;
 
   const init = useCallback(async () => {
-    if (!window.LabelStudio) return;
+    if (!window.LabelStudio || accessLoading) return;
     if (!window.DataManager) return;
     if (!root.current) return;
     if (!project?.id) return;
@@ -85,6 +89,8 @@ export const DataManagerPage = ({ ...props }) => {
           mzsFocus: true,
           mzsRowLabel: has("annotations.create"),
           mzsRowDelete: has("tasks.delete"),
+          projectSettings: settingsAccess.current.canChangeSettings,
+          connectSourceStorage: settingsAccess.current.canManageStorage,
         },
       },
       {
@@ -133,7 +139,7 @@ export const DataManagerPage = ({ ...props }) => {
 
     // 设置入口复用统一弹窗（审计 P1-4）；旧深链 /projects/:id/settings 仍可直接访问。
     dataManager.on("settingsClicked", () => {
-      setSettingsOpen(true);
+      if (settingsAccess.current.canChangeSettings) setSettingsOpen(true);
     });
 
     dataManager.on("importClicked", () => {
@@ -142,7 +148,12 @@ export const DataManagerPage = ({ ...props }) => {
 
     // Navigate to Storage Settings and auto-open Add Source Storage modal
     dataManager.on("openSourceStorageModal", () => {
-      history.push(buildLink("/settings/storage?open=source", { id: params?.id ?? project?.id }));
+      if (settingsAccess.current.canManageStorage) {
+        history.push({
+          pathname: buildLink("/settings/storage", { id: params?.id ?? project?.id }),
+          search: "?open=source",
+        });
+      }
     });
 
     dataManager.on("exportClicked", () => {
@@ -199,7 +210,7 @@ export const DataManagerPage = ({ ...props }) => {
     }
 
     setContextProps({ dmRef: dataManager });
-  }, [projectId]);
+  }, [projectId, accessLoading]);
 
   const destroyDM = useCallback(() => {
     initGenerationRef.current += 1;
@@ -252,7 +263,7 @@ export const DataManagerPage = ({ ...props }) => {
         <div ref={root} className={cn("datamanager").toClassName()} />
       </div>
 
-      {settingsOpen && projectId !== undefined && (
+      {canChangeSettings && settingsOpen && projectId !== undefined && (
         <ProjectSettingsModal
           projectId={projectId}
           onProjectSaved={() => fetchProject(projectId, true)}
@@ -271,6 +282,7 @@ DataManagerPage.pages = {
 DataManagerPage.context = ({ dmRef }) => {
   const { t } = useI18n();
   const { project } = useProject();
+  const { has, isError } = usePermissions();
   const [mode, setMode] = useState(dmRef?.mode ?? "explorer");
   const [instructionsTitle, setInstructionsTitle] = useState(null);
 
@@ -324,17 +336,19 @@ DataManagerPage.context = ({ dmRef }) => {
         </Button>
       )}
 
-      {Object.entries(links).map(([path, label]) => (
-        <Link
-          key={path}
-          tag={NavLink}
-          className={buttonVariant({ size: "small", look: "outlined" })}
-          to={`/projects/${project.id}${path}`}
-          data-external
-        >
-          {label}
-        </Link>
-      ))}
+      {!isError &&
+        has("projects.change") &&
+        Object.entries(links).map(([path, label]) => (
+          <Link
+            key={path}
+            tag={NavLink}
+            className={buttonVariant({ size: "small", look: "outlined" })}
+            to={`/projects/${project.id}${path}`}
+            data-external
+          >
+            {label}
+          </Link>
+        ))}
       <ModalWindow
         open={instructionsTitle !== null}
         onOpenChange={(open) => !open && setInstructionsTitle(null)}

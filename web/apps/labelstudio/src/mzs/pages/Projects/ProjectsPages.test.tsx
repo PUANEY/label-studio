@@ -5,7 +5,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route } from "react-router-dom";
+import { Router } from "react-router-dom";
+import { createMemoryHistory } from "history";
 import { ToastProvider } from "@humansignal/ui";
 
 // AsyncPage 在模块加载时读裸 `location`，本仓测试环境未定义。
@@ -17,6 +18,18 @@ const I18nModule = await import("../../i18n");
 const initialLocale = I18nModule.getLocale();
 const ApiProviderModule = await import("../../../providers/ApiProvider");
 const UIModule = await import("@humansignal/ui");
+const { LEAVE_BLOCKER_KEY, leaveBlockerCallback } = await import("../../../components/LeaveBlocker/LeaveBlocker");
+
+const productionProjectRoutes = async () => {
+  const { Pages } = await import("../../../pages");
+  const { pageSetToRoutes, resolveRoutes } = await import("../../../utils/routeHelpers");
+  return resolveRoutes(
+    pageSetToRoutes(
+      Pages.filter((page) => page.path === "/projects"),
+      { store: {} },
+    ),
+  );
+};
 
 const authState = {
   user: { id: 3, email: "admin@mzs.local", first_name: "王", last_name: "十九" },
@@ -41,13 +54,22 @@ const renderPage = async (
 
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   prepare?.(queryClient);
+  const history = createMemoryHistory({
+    initialEntries: ["/", path],
+    initialIndex: 1,
+    getUserConfirmation: (message, done) => {
+      expect(message).toBe(LEAVE_BLOCKER_KEY);
+      leaveBlockerCallback.current = done;
+    },
+  });
   return {
     queryClient,
+    history,
     ...render(
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={[path]}>
+        <Router history={history}>
           <ToastProvider>{node}</ToastProvider>
-        </MemoryRouter>
+        </Router>
       </QueryClientProvider>,
     ),
   };
@@ -67,15 +89,7 @@ describe("mzs project pages", () => {
   });
 
   it("lists projects and opens the standalone settings page with five tabs", async () => {
-    const { ProjectsListPage } = await import("./ProjectsListPage");
-    const { ProjectSettingsPage } = await import("./ProjectSettingsPage");
-    await renderPage(
-      <>
-        <Route path="/projects" component={ProjectsListPage} />
-        <Route path="/projects/:id/settings" component={ProjectSettingsPage} />
-      </>,
-      "/projects",
-    );
+    await renderPage(await productionProjectRoutes(), "/projects");
 
     expect(await screen.findByTestId("mzs-projects-table")).toBeTruthy();
     expect(screen.getByText("导入功能自动化测试")).toBeTruthy();
@@ -93,9 +107,45 @@ describe("mzs project pages", () => {
     expect(screen.getByTestId("mzs-settings-general")).toBeTruthy();
   });
 
+  it("blocks history back and push until the settings draft is resolved", async () => {
+    const { history } = await renderPage(await productionProjectRoutes(), "/projects/44/settings");
+    const title = await screen.findByTestId("mzs-settings-title");
+    await userEvent.type(title, " draft");
+    const unload = new Event("beforeunload", { cancelable: true });
+    expect(window.dispatchEvent(unload)).toBe(false);
+
+    history.goBack();
+    await userEvent.click(await screen.findByTestId("mzs-unsaved-keep"));
+    expect(history.location.pathname).toBe("/projects/44/settings");
+    expect(title).toHaveValue("导入功能自动化测试 draft");
+
+    history.push("/projects");
+    await userEvent.click(await screen.findByTestId("mzs-unsaved-discard"));
+    expect(await screen.findByTestId("mzs-projects-table")).toBeTruthy();
+    expect(history.location.pathname).toBe("/projects");
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
+  });
+
+  it.each([
+    "",
+    "/storage?open=source",
+    "/labeling",
+    "/annotation",
+    "/ml",
+    "/predictions",
+    "/webhooks",
+    "/danger-zone",
+  ])("gates the production settings route %s for a reader", async (suffix) => {
+    const { mzsKeys } = await import("../../api/hooks");
+    await renderPage(await productionProjectRoutes(), `/projects/44/settings${suffix}`, "real", (client) => {
+      client.setQueryData(mzsKeys.access, { permissions: ["projects.view"] });
+    });
+    expect(await screen.findByTestId("mzs-no-permission")).toBeTruthy();
+    expect(screen.queryByTestId("mzs-project-settings")).toBeNull();
+  });
+
   it("walks the danger zone from preview to a maintenance job", async () => {
-    const { ProjectSettingsPage } = await import("./ProjectSettingsPage");
-    await renderPage(<Route path="/projects/:id/settings" component={ProjectSettingsPage} />, "/projects/44/settings");
+    await renderPage(await productionProjectRoutes(), "/projects/44/settings");
 
     await userEvent.click(await screen.findByTestId("mzs-settings-tab-danger"));
     await userEvent.click(await screen.findByTestId("mzs-danger-preview-tasks"));

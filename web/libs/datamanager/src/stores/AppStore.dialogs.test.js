@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, mock } from "bun:test";
+import { applySnapshot } from "mobx-state-tree";
 import { AppStore } from "./AppStore";
 
 describe("AppStore dialogs", () => {
@@ -81,6 +82,15 @@ describe("AppStore dialogs", () => {
 
       expect(store._sdk.invoke).toHaveBeenCalledWith("settingsClicked");
       expect(store._sdk.setMode).not.toHaveBeenCalled();
+    });
+
+    it("shows a notice without a settings action when project settings are unavailable", () => {
+      applySnapshot(store.interfaces, { projectSettings: false });
+      store.startLabelStream({ pushState: false });
+
+      expect(store.pendingDialog.kind).toBe("notice");
+      expect(store.pendingDialog.content.onOk).toBeUndefined();
+      expect(store._sdk.invoke).not.toHaveBeenCalled();
     });
 
     it("does nothing when the dialog is dismissed", () => {

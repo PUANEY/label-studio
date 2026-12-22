@@ -299,7 +299,7 @@ export const EmptyState: FC<EmptyStateProps> = ({
     additionalContent: <StorageProviderIcons />,
     actions: (
       <>
-        {permissions.can(ABILITY.can_manage_storage) && (
+        {onOpenSourceStorageModal && permissions.can(ABILITY.can_manage_storage) && (
           <Button
             variant="primary"
             look="filled"

@@ -8,7 +8,6 @@ import { cn } from "../../../utils/bem";
 import { FF_DEV_2536, isFF } from "../../../utils/feature-flags";
 import { isActive, FF_UTC_428_CONSENSUS_CONTROL_TAG_AGREEMENT } from "@humansignal/core/lib/utils/feature-flags";
 import * as CellViews from "../../CellViews";
-import { Icon } from "../../Common/Icon/Icon";
 import { Spinner } from "../../Common/Spinner";
 import { Table } from "../../Common/Table/Table";
 import { GridView } from "../GridView/GridView";
@@ -228,7 +227,11 @@ function DataViewInner({
             <EmptyState
               // Import functionality props
               canImport={!!store.interfaces.get("import")}
-              onOpenSourceStorageModal={() => getRoot(store)?.SDK?.invoke?.("openSourceStorageModal")}
+              onOpenSourceStorageModal={
+                store.interfaces.get("connectSourceStorage") === false
+                  ? undefined
+                  : () => getRoot(store)?.SDK?.invoke?.("openSourceStorageModal")
+              }
               onOpenImportModal={() => getRoot(store)?.SDK?.invoke?.("importClicked")}
               // Role-based functionality props
               userRole={role}
