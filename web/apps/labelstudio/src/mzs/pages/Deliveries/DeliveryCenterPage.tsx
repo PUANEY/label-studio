@@ -14,7 +14,13 @@ import layout from "../../ui/layout.module.css";
 import styles from "./DeliveryCenterPage.module.css";
 import { DeliveryCreateModal } from "./DeliveryCreateModal";
 import { DeliveryDetail } from "./DeliveryDetail";
-import { type DeliveryLocationState, deliveryIdFromSearch, deliverySearch, isTaskListLocation } from "./deliveryFlow";
+import {
+  closeDeliveryDetail,
+  type DeliveryLocationState,
+  deliveryIdFromSearch,
+  deliveryTaskList,
+  openDeliveryDetail,
+} from "./deliveryFlow";
 import { activeDelivery, deliveryStatusTone, DownloadLink, STATE_LABEL } from "./deliveryStatus";
 
 const FORMATS = ["JSON", "CSV", "YOLO", "YOLO_WITH_IMAGES", "ASR_MANIFEST"];
@@ -74,19 +80,9 @@ export function DeliveryCenterPage() {
     const search = query.toString();
     history.replace({ ...location, search: search ? `?${search}` : "" });
   };
-  const openDetail = (id: string) =>
-    history.push({
-      pathname: location.pathname,
-      search: deliverySearch(location.search, id),
-      state: { deliveryOpenedHere: true },
-    });
-  const taskList = location.state?.taskList;
-  const fromTasks = !!taskList && isTaskListLocation(taskList);
-  const closeDetail = () => {
-    if (location.state?.deliveryOpenedHere) history.goBack();
-    else if (fromTasks) history.goBack();
-    else history.replace({ ...location, search: deliverySearch(location.search) });
-  };
+  const openDetail = (id: string) => openDeliveryDetail(history, id, location);
+  const fromTasks = !!deliveryTaskList(location);
+  const closeDetail = () => closeDeliveryDetail(history, location);
 
   const confirmDelete = async () => {
     if (!deleting || deletion.isLoading) return;
