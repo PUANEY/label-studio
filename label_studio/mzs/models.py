@@ -8,7 +8,7 @@ from .access.models import (  # noqa: F401
     Role,
 )
 from .delivery.models import Delivery, DeliveryFile  # noqa: F401
-from .demo_models import DemoSeed  # noqa: F401
+from .demo_models import DemoSeed, DemoSeedRow  # noqa: F401
 from .jobs.models import IdempotencyRecord, Job, JobAudit, JobDismissal, JobItem, JobOutbox  # noqa: F401
 from .model_registry.models import ModelCheck, ModelEndpoint, ProjectModelBinding  # noqa: F401
 from .prelabel.models import (  # noqa: F401

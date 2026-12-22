@@ -172,9 +172,10 @@ export const mzsFetchBlob = async (
   path: string,
   options: { signal?: AbortSignal } = {},
 ): Promise<{ blob: Blob; filename: string | null }> => {
+  const route = path.startsWith(`${MZS_API_BASE}/`) ? path.slice(MZS_API_BASE.length) : path;
   let response: Response;
   try {
-    response = await fetch(buildUrl(path), {
+    response = await fetch(buildUrl(route), {
       method: "GET",
       headers: { Accept: "*/*" },
       credentials: "same-origin",

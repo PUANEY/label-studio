@@ -5,15 +5,18 @@ from io import BytesIO, StringIO
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.core.management import call_command, get_commands
 from django.core.management.base import CommandError
 from django.db import connection, transaction
 from mzs.access.models import MemberAccess, Menu
 from mzs.delivery.models import Delivery, DeliveryFile
 from mzs.delivery.storage import artifact_path
+from mzs.demo_models import DemoSeed
 from mzs.jobs.models import TERMINAL, DispatchState, Job, State
 from mzs.model_registry.models import CheckStatus, ModelEndpoint, ProjectModelBinding
 from mzs.prelabel.models import PrelabelOutput
+from mzs.project_ops.models import PrelabelPolicy, ProjectProfile
 from mzs.project_ops.services import annotated_projects, status_of
 from organizations.models import Organization
 from projects.models import Project, ProjectMember
@@ -44,6 +47,9 @@ def seed(org, *, delivery_root=None, **kwargs):
     assert 'mzs_seed_demo' in get_commands(), 'the demo management command must be installed'
     output = StringIO()
     kwargs.setdefault('expect_database', str(connection.settings_dict['NAME']))
+    if connection.vendor == 'postgresql':
+        kwargs.setdefault('expect_database_host', connection.settings_dict['HOST'])
+        kwargs.setdefault('expect_database_port', connection.settings_dict['PORT'])
     call_command(
         'mzs_seed_demo',
         organization=org.pk,
@@ -132,6 +138,18 @@ def test_demo_chain_and_downloads(instance):
                 and all(not a['was_cancelled'] and 'prediction' not in a for a in row['annotations'])
                 for row in rows
             )
+    other_org = Organization.objects.create(title='另一组织')
+    outsider = get_user_model().objects.create_superuser(
+        'outsider@example.com', 'test-only', active_organization=other_org
+    )
+    other_org.add_user(outsider)
+    other_access, _ = MemberAccess.objects.get_or_create(member=other_org.organizationmember_set.get(user=outsider))
+    other_access.roles.add(other_org.role_set.get(key='admin'))
+    for actor, expected_status in ((annotator, 403), (outsider, 404)):
+        client.force_authenticate(actor)
+        for kind in ('package', 'manifest'):
+            assert client.get(deliveries[0][kind]['download_path']).status_code == expected_status
+    client.force_authenticate(admin)
     for job in Job.objects.filter(org=org).exclude(state=State.SUCCEEDED):
         response = client.post(
             f'/api/mzs/v1/jobs/{job.pk}/actions',
@@ -200,6 +218,124 @@ def test_reset_refuses_unowned_job_and_in_place_rebinding(instance):
     assert Project.objects.filter(pk=existing.pk).exists()
 
 
+@pytest.mark.parametrize('record', [Project, ModelEndpoint])
+def test_reset_refuses_rows_moved_to_another_organization(instance, record):
+    org, _, existing = instance
+    seed(org)
+    foreign_org = Organization.objects.create(title='另一组织')
+    row = record.objects.filter(organization=org).exclude(pk=existing.pk if record is Project else None).last()
+    record.objects.filter(pk=row.pk).update(organization=foreign_org)
+    saved_keys = list(DeliveryFile.objects.values_list('storage_key', flat=True))
+    with pytest.raises(CommandError, match='Reset refused'):
+        seed(org, reset=True)
+    assert record.objects.get(pk=row.pk).organization_id == foreign_org.pk
+    assert all(artifact_path(key).is_file() for key in saved_keys)
+
+
+@pytest.mark.parametrize('model', [ProjectProfile, PrelabelPolicy])
+def test_reset_refuses_identical_replacement_with_same_primary_key(instance, model):
+    org, _, _ = instance
+    seed(org)
+    before = model.objects.filter(project__organization=org).values().first()
+    model.objects.filter(pk=before['project_id']).delete()
+    model.objects.create(**before)
+    with pytest.raises(CommandError, match='unowned replacement'):
+        seed(org, reset=True)
+    assert model.objects.get(pk=before['project_id']).project.organization_id == org.pk
+
+
+@pytest.mark.parametrize('drift', ['unknown_file', 'external_reference', 'changed_file'])
+def test_reset_refuses_unowned_delivery_artifacts(instance, drift):
+    org, _, _ = instance
+    seed(org)
+    file = DeliveryFile.objects.first()
+    path = artifact_path(file.storage_key)
+    if drift == 'unknown_file':
+        unknown = path.parent / 'operator-note.txt'
+        unknown.write_text('keep me')
+    elif drift == 'changed_file':
+        path.write_text('operator replacement')
+    else:
+        other_org = Organization.objects.create(title='另一组织')
+        other_job = Job.objects.create(org=other_org, number='other', kind='delivery')
+        other_delivery = Delivery.objects.create(
+            org=other_org, job=other_job, project_id=987654, task_count=0, selection={}, include_media=False
+        )
+        attrs = {key: value for key, value in vars(file).items() if key not in {'id', 'delivery_id', '_state'}}
+        DeliveryFile.objects.create(delivery=other_delivery, **attrs)
+    with pytest.raises(CommandError, match='Demo seed integrity check failed'):
+        seed(org)
+    with pytest.raises(CommandError, match='Reset refused'):
+        seed(org, reset=True)
+    assert path.is_file()
+    if drift == 'unknown_file':
+        assert unknown.read_text() == 'keep me'
+    elif drift == 'changed_file':
+        assert path.read_text() == 'operator replacement'
+
+
+def test_unchanged_refuses_missing_task(instance):
+    org, _, existing = instance
+    seed(org)
+    Task.objects.filter(project__organization=org).exclude(project=existing).last().delete()
+    with pytest.raises(CommandError, match='Demo seed'):
+        seed(org)
+
+
+def test_legacy_ledger_is_not_adopted(instance):
+    org, _, _ = instance
+    seed(org)
+    ledger = DemoSeed.objects.get(organization=org)
+    ledger.claims.all().delete()
+    ledger.artifact_keys = sorted({key.rsplit('/', 1)[0] for key in ledger.artifact_keys})
+    ledger.save(update_fields=['artifact_keys'])
+    for reset in (True, False):
+        with pytest.raises(CommandError, match='legacy ledger'):
+            seed(org, reset=reset)
+    assert all(artifact_path(key).is_dir() for key in ledger.artifact_keys)
+
+
+def test_reset_rollback_preserves_previous_seed_and_allows_retry(instance, settings, monkeypatch):
+    from pathlib import Path
+
+    from mzs.demo_builder import DemoBuilder
+
+    org, _, _ = instance
+    seed(org)
+    ledger = DemoSeed.objects.get(organization=org)
+    claim_count = ledger.claims.count()
+    before = sorted(path for path in Path(settings.MZS_DELIVERY_ROOT).rglob('*'))
+    build = DemoBuilder.build
+
+    def fail_after_build(self):
+        build(self)
+        raise RuntimeError('failed rebuild')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(DemoBuilder, 'build', fail_after_build)
+        with pytest.raises(RuntimeError, match='failed rebuild'):
+            seed(org, reset=True)
+    assert ledger.claims.count() == claim_count
+    assert sorted(Path(settings.MZS_DELIVERY_ROOT).rglob('*')) == before
+    assert 'unchanged' in seed(org)
+    assert 'reset' in seed(org, reset=True)
+    assert all(not path.exists() for path in before)
+
+
+def test_postgresql_requires_matching_endpoint(instance):
+    if connection.vendor != 'postgresql':
+        pytest.skip('PostgreSQL endpoint check')
+    org, _, _ = instance
+    for options, message in (
+        ({'expect_database_host': None}, 'requires'),
+        ({'expect_database_host': 'another-host'}, 'mismatch'),
+        ({'expect_database_port': 1}, 'mismatch'),
+    ):
+        with pytest.raises(CommandError, match=message):
+            seed(org, **options)
+    assert not DemoSeed.objects.filter(organization=org).exists()
+
+
 def test_unexpected_database_refused(instance):
     org, _, _ = instance
     with pytest.raises(CommandError, match='Database target mismatch'):
@@ -220,15 +356,48 @@ def test_post_commit_error_does_not_remove_committed_deliveries(instance, monkey
         transaction.on_commit(fail)
         return build(self)
 
+    seed(org)
+    old_keys = list(DeliveryFile.objects.values_list('storage_key', flat=True))
+    cache_key = f'mzs:overview:storage:{org.pk}:1'
+    cache.set(cache_key, 42)
     monkeypatch.setattr(DemoBuilder, 'build', build_with_callback)
     with pytest.raises(RuntimeError, match='injected after commit'):
-        seed(org)
+        seed(org, reset=True)
+    assert all(not artifact_path(key).exists() for key in old_keys)
+    assert cache.get(cache_key) is None
     files = list(DeliveryFile.objects.filter(delivery__org=org))
     assert len(files) == 8 and all(artifact_path(file.storage_key).is_file() for file in files)
     assert 'unchanged' in seed(org)
     artifact_path(files[0].storage_key).unlink()
     with pytest.raises(CommandError, match='missing, expired or withdrawn'):
         seed(org)
+
+
+def test_seeding_refuses_caller_managed_transaction(instance):
+    org, _, _ = instance
+    transaction.set_autocommit(False)
+    try:
+        with pytest.raises(CommandError, match='requires database autocommit'):
+            seed(org)
+    finally:
+        transaction.rollback()
+        transaction.set_autocommit(True)
+    assert not DemoSeed.objects.filter(organization=org).exists()
+
+
+def test_artifact_rename_failure_leaves_no_empty_delivery_directory(instance, settings, monkeypatch):
+    from pathlib import Path
+
+    from mzs.delivery import storage
+
+    def fail_rename(*args, **kwargs):
+        raise OSError('injected rename failure')
+
+    org, _, _ = instance
+    monkeypatch.setattr(storage.os, 'rename', fail_rename)
+    with pytest.raises(OSError, match='injected rename failure'):
+        seed(org)
+    assert not list(Path(settings.MZS_DELIVERY_ROOT).iterdir())
 
 
 def test_artifact_rename_is_tracked_on_sync_failure(instance, settings, monkeypatch):

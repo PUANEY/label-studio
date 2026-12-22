@@ -10,12 +10,18 @@
 export DJANGO_DB=sqlite BASE_DATA_DIR=/private/tmp/ls-ui-data
 DB="$BASE_DATA_DIR/label_studio.sqlite3"
 DELIVERY="$BASE_DATA_DIR/mzs-delivery"
-.venv/bin/python label_studio/manage.py migrate mzs 0015_demo_seed --noinput
+.venv/bin/python label_studio/manage.py migrate mzs 0016_demo_seed_row --noinput
 .venv/bin/python label_studio/manage.py mzs_seed_demo --organization 1 \
   --expect-database "$DB" --expect-delivery-root "$DELIVERY"
 ```
 
-正常重复执行不造数；命令以 `unchanged` 回报，若文件已过期、丢失或交付被撤回则明确失败，不悄悄重置。演示交付沿用站点的快照和文件保留期（默认 7 天）。需要重建时加 `--reset`：它按组织的台账清理自己创建的记录和私有文件；若有新任务、新标注、新绑定、真实 Job 等外部关联，则拒绝而不是级联删除。不要用 `--reset` 当作清理用户资料的工具。
+PostgreSQL 还必须传 `--expect-database-host` 和 `--expect-database-port`。命令核对实际连接的数据库名、主机（或本地 socket 目录）和端口。
+
+重复执行时，命令核验台账里的行身份、当前组织、项目与任务关系、模型绑定以及有效交付文件。核验通过才报告 `unchanged`。演示交付沿用站点的快照和文件保留期（默认 7 天）。
+
+`--reset` 在事务内锁定并核验演示记录。跨组织迁移、父子关系变更、同主键替换、外部引用和用户新增的关联记录都会导致拒绝。私有交付目录按文件键和校验值登记，遇到未登记文件、文件内容变更或其他交付引用时会拒绝重置。已过期清理或丢失的文件允许重建。重置后只移除校验通过的旧文件和空目录。运行期间请暂停对演示交付目录的手工修改。
+
+升级前由 `0015` 版本生成的旧台账缺少可验证的行身份和文件清单。升级后命令会保留旧数据并拒绝自动接管。请使用新的演示组织，或先在备份副本中逐项核验旧数据及其引用，再由管理员处理。重建在提交前失败时，旧数据库记录和文件会保留，排除错误后可重试。若数据库已提交但回调报错，先运行不带 `--reset` 的命令核验已发布数据。若日志另有文件清理失败，请手工核对遗留文件和引用后再处理。
 
 ## 演示链路
 

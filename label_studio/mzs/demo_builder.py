@@ -16,6 +16,7 @@ from mzs.delivery.formats import check_format
 from mzs.delivery.models import Delivery, DeliveryFile
 from mzs.delivery.snapshot import SnapshotExport, freeze_ids
 from mzs.delivery.storage import stage_immutable, staging
+from mzs.demo_artifacts import remember_files
 from mzs.demo_corpus import CORPORA
 from mzs.jobs.models import DEMO_SOURCE, DispatchState, IdempotencyRecord, ItemState, JobAudit, Kind, State
 from mzs.jobs.service import audit, submit, transition
@@ -370,9 +371,11 @@ class DemoBuilder:
                 write_json_array(iter(rows), out)
             meta, converted = artifacts.convert(delivery, snapshot, work)
             files = artifacts.package(delivery, meta, converted, output)
-            key = stage_immutable(delivery, 'snapshot', snapshot, on_renamed=self.owned.artifact_keys.append)
+            key = stage_immutable(
+                delivery, 'snapshot', snapshot, on_renamed=remember_files(self.owned.artifact_keys, snapshot)
+            )
             final_key = stage_immutable(
-                delivery, f'attempt-{job.attempt}', output, on_renamed=self.owned.artifact_keys.append
+                delivery, f'attempt-{job.attempt}', output, on_renamed=remember_files(self.owned.artifact_keys, output)
             )
             for name, fields in files:
                 self.add(

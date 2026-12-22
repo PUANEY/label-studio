@@ -33,11 +33,25 @@ def staging():
 def stage_immutable(delivery, name, directory, *, on_renamed=None):
     key = f"{delivery.id.hex}/{name}-{uuid4().hex}"
     target = artifact_path(key)
-    target.parent.mkdir(mode=0o700, exist_ok=True)
     for path in directory.iterdir():
         with path.open("rb") as stream:
             os.fsync(stream.fileno())
-    os.rename(directory, target)
+    created_parent = False
+    try:
+        target.parent.mkdir(mode=0o700)
+        created_parent = True
+    except FileExistsError:
+        pass
+    try:
+        os.rename(directory, target)
+    except OSError:
+        if created_parent:
+            # A concurrent publisher may already have used the directory. Only remove it if empty.
+            try:
+                target.parent.rmdir()
+            except OSError:
+                pass
+        raise
     if on_renamed is not None:
         on_renamed(key)
     for parent in (target, target.parent, target.parent.parent):
