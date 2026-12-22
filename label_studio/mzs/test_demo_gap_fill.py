@@ -2,6 +2,8 @@ import csv
 import hashlib
 import json
 import shutil
+import threading
+import time
 import uuid
 import zipfile
 from datetime import datetime, timedelta, timezone as dt_timezone
@@ -16,7 +18,15 @@ from django.utils import timezone
 from mzs.access.models import AccessAudit, MemberAccess, Role
 from mzs.demo_gap_builder import MODEL_NAME, TIMELINE_FIXES, DemoGapBuilder
 from mzs.demo_gap_corpus import GAP_CORPORA
-from mzs.demo_gap_manifest import GapFillManifest, database_instance_identity, reconcile_manifests
+from mzs.demo_gap_manifest import (
+    GapFillManifest,
+    database_instance_identity,
+    instance_identity_matches,
+    reconcile_manifests,
+    record_run_marker,
+    run_marker_exists,
+)
+from mzs.demo_gap_lock import GapLockTimeout, gap_fill_lock
 from mzs.demo_models import DemoGapLedger
 from mzs.delivery.models import Delivery, DeliveryFile
 from mzs.delivery.storage import artifact_path
@@ -874,12 +884,14 @@ def test_reconcile_keeps_manifest_for_different_instance_on_shared_root(instance
         'database': 'shared_db',
         'host': 'db-a.internal',
         'port': 5432,
+        'system_id': 'cluster-a',
     }
     identity_b = {
         'vendor': 'postgresql',
         'database': 'shared_db',
         'host': 'db-b.internal',
         'port': 5432,
+        'system_id': 'cluster-b',
     }
     manifest = GapFillManifest.start(
         organization_id=org.pk,
@@ -936,6 +948,7 @@ def test_reconcile_keeps_manifest_with_missing_instance_identity(instance):
         'database': 'shared_db',
         'host': 'db-a.internal',
         'port': 5432,
+        'system_id': 'cluster-a',
     }
     result = reconcile_manifests(
         organization_id=org.pk,
@@ -962,8 +975,8 @@ def test_commit_receipt_loss_keeps_committed_files_for_reconciliation(instance, 
         return original_commit()
 
     monkeypatch.setattr(connection, '_commit', commit_then_raise)
-    with pytest.raises(DatabaseError, match='receipt loss after commit'):
-        fill(org)
+    result = fill(org)
+    assert result['warnings']
 
     new_project_ids = Project.objects.filter(
         organization=org, title__in=[corpus.title for corpus in GAP_CORPORA]
@@ -983,9 +996,10 @@ def test_commit_receipt_loss_keeps_committed_files_for_reconciliation(instance, 
     assert len(manifests) == 1
     data = json.loads(manifests[0].read_text(encoding='utf-8'))
     assert data['status'] in {'committed', 'commit_unknown'}
+    assert run_marker_exists(org.pk, data['run_id'])
 
-    result = reconcile_command(org)
-    assert data['run_id'] in result['reconciled']['kept']
+    reconciled = reconcile_command(org)
+    assert data['run_id'] in reconciled['reconciled']['kept']
     assert not manifests[0].exists()
     for row in new_files:
         assert artifact_path(row.storage_key).is_file()
@@ -1024,3 +1038,422 @@ def test_publish_write_ahead_survives_interrupt_after_rename_before_register(ins
     result = reconcile_command(org)
     assert data['run_id'] in result['reconciled']['cleaned']
     assert not manifests[0].exists()
+
+
+def test_sqlite_manifest_without_file_id_is_kept(instance):
+    org, admin, existing = instance
+    current = manifest_database_instance()
+    assert current['vendor'] == 'sqlite'
+    stored = {'vendor': 'sqlite', 'database': current['database']}
+    manifest = GapFillManifest.start(
+        organization_id=org.pk,
+        database_name=current['database'],
+        database_vendor='sqlite',
+        database_instance=stored,
+    )
+    key = f'{uuid.uuid4().hex}/snapshot-{uuid.uuid4().hex}/snapshot.json'
+    path = artifact_path(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = b'{"owner": "missing-file-id"}\n'
+    path.write_bytes(content)
+    manifest.register({key: hashlib.sha256(content).hexdigest()})
+    result = reconcile_manifests(
+        organization_id=org.pk,
+        database_name=current['database'],
+        database_vendor='sqlite',
+        database_instance=current,
+    )
+    assert manifest.data['run_id'] in result['kept']
+    assert result['warnings']
+    assert path.exists()
+    assert manifest.path.exists()
+    assert not instance_identity_matches(stored, current)
+
+    # A legacy manifest with only the normalized path and no database_instance
+    # must also be kept; missing file identity is not proof of ownership.
+    legacy = GapFillManifest.start(
+        organization_id=org.pk,
+        database_name=current['database'],
+        database_vendor='sqlite',
+        database_instance=current,
+    )
+    legacy_key = f'{uuid.uuid4().hex}/snapshot-{uuid.uuid4().hex}/snapshot.json'
+    legacy_path = artifact_path(legacy_key)
+    legacy_path.parent.mkdir(parents=True, exist_ok=True)
+    legacy_content = b'{"owner": "legacy-path-only"}\n'
+    legacy_path.write_bytes(legacy_content)
+    legacy.register({legacy_key: hashlib.sha256(legacy_content).hexdigest()})
+    legacy.data.pop('database_instance', None)
+    legacy.data['schema_version'] = 1
+    legacy.data['database_name'] = current['database']
+    legacy.data['database_vendor'] = 'sqlite'
+    legacy._write()
+    result_legacy = reconcile_manifests(
+        organization_id=org.pk,
+        database_name=current['database'],
+        database_vendor='sqlite',
+        database_instance=current,
+    )
+    assert legacy.data['run_id'] in result_legacy['kept']
+    assert legacy_path.exists()
+    assert legacy.path.exists()
+
+
+def test_sqlite_uri_and_memory_identity():
+    import tempfile
+
+    class FakeConnection:
+        vendor = 'sqlite'
+
+        def __init__(self, name):
+            self.settings_dict = {'NAME': name}
+
+        def ensure_connection(self):
+            pass
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_file = Path(tmp) / 'gap.db'
+        db_file.write_bytes(b'')
+        identity = database_instance_identity(FakeConnection(f'file:{db_file}?mode=rwc'))
+        assert identity['vendor'] == 'sqlite'
+        assert identity['database'] == str(db_file.resolve())
+        assert identity.get('file_id')
+        memory = database_instance_identity(FakeConnection('file:memorydb_gap?mode=memory&cache=shared'))
+        assert memory.get('memory') is True
+        assert 'file_id' not in memory
+        assert memory.get('process_token')
+
+
+def test_postgres_identity_requires_system_id():
+    base = {'vendor': 'postgresql', 'database': 'db', 'host': 'proxy', 'port': 5432}
+    assert not instance_identity_matches(base, base)
+    assert instance_identity_matches({**base, 'system_id': 'a'}, {**base, 'system_id': 'a'})
+    assert instance_identity_matches(
+        {**base, 'system_id': 'a', 'host': 'x'},
+        {**base, 'system_id': 'a', 'host': 'y'},
+    )
+    assert not instance_identity_matches(
+        {**base, 'system_id': 'a'}, {**base, 'system_id': 'b'}
+    )
+
+
+def test_lock_timeout_keeps_manifest_and_files(instance, settings):
+    org, admin, existing = instance
+    settings.MZS_DEMO_GAP_LOCK_TIMEOUT_SECONDS = 1
+    manifest = GapFillManifest.start(
+        organization_id=org.pk,
+        database_name=manifest_database_name(),
+        database_vendor=connection.vendor,
+        database_instance=manifest_database_instance(),
+    )
+    key = f'{uuid.uuid4().hex}/snapshot-{uuid.uuid4().hex}/snapshot.json'
+    path = artifact_path(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = b'{"locked": true}\n'
+    path.write_bytes(content)
+    manifest.register({key: hashlib.sha256(content).hexdigest()})
+    outcome = {}
+
+    def run_reconcile():
+        try:
+            outcome['result'] = reconcile_command(org)
+        except Exception as exc:  # noqa: BLE001
+            outcome['error'] = exc
+
+    with gap_fill_lock(Path(settings.MZS_DELIVERY_ROOT), timeout=1):
+        thread = threading.Thread(target=run_reconcile)
+        thread.start()
+        thread.join(4)
+        assert 'error' in outcome
+        assert 'lock' in str(outcome['error']).lower()
+        assert path.exists()
+        assert manifest.path.exists()
+    result = reconcile_command(org)
+    assert manifest.data['run_id'] in result['reconciled']['cleaned']
+    assert not path.exists()
+
+
+def test_commit_receipt_loss_on_idempotent_run_uses_run_marker(instance, monkeypatch):
+    org, admin, existing = instance
+    fill(org)
+    baseline_files = file_snapshot()
+    original_commit = connection._commit
+    armed = {'value': True}
+
+    def commit_then_raise():
+        if armed['value']:
+            armed['value'] = False
+            original_commit()
+            raise DatabaseError('injected receipt loss after idempotent commit')
+        return original_commit()
+
+    monkeypatch.setattr(connection, '_commit', commit_then_raise)
+    result = fill(org)
+    assert result['created_projects'] == []
+    assert result['warnings']
+    from django.conf import settings
+
+    manifest_dir = Path(settings.MZS_DELIVERY_ROOT) / '.mzs-gap-fill-runs'
+    manifests = list(manifest_dir.glob('*.json'))
+    assert len(manifests) == 1
+    data = json.loads(manifests[0].read_text(encoding='utf-8'))
+    assert run_marker_exists(org.pk, data['run_id'])
+    artifact_snapshot = lambda: {  # noqa: E731
+        k: v for k, v in file_snapshot().items() if not k.startswith('.mzs-gap-fill-runs/')
+    }
+    assert artifact_snapshot() == baseline_files
+    reconciled = reconcile_command(org)
+    assert data['run_id'] in reconciled['reconciled']['kept']
+    assert not manifests[0].exists()
+    assert artifact_snapshot() == baseline_files
+
+
+def test_manifest_io_failure_after_commit_still_returns_result(instance, monkeypatch):
+    org, admin, existing = instance
+    original_mark = GapFillManifest.mark_committed
+    calls = {'value': 0}
+
+    def failing_mark(self):
+        calls['value'] += 1
+        if calls['value'] == 1:
+            raise OSError('injected manifest I/O failure')
+        return original_mark(self)
+
+    monkeypatch.setattr(GapFillManifest, 'mark_committed', failing_mark)
+    result = fill(org)
+    assert result['created_projects']
+    assert result['warnings']
+    assert DeliveryFile.objects.count() == 14
+    for row in DeliveryFile.objects.all():
+        assert artifact_path(row.storage_key).is_file()
+
+
+def test_same_content_task_replacement_is_rejected(instance):
+    org, admin, existing = instance
+    fill(org)
+    project = Project.objects.get(organization=org, title=GAP_CORPORA[0].title)
+    original = Task.objects.filter(project=project).order_by('inner_id').first()
+    inner_id = original.inner_id
+    data = original.data
+    meta = original.meta
+    original.delete()
+    Task.objects.create(
+        project=project,
+        data=data,
+        meta=meta,
+        inner_id=inner_id,
+        overlap=1,
+    )
+    before = state_snapshot()
+    with pytest.raises(Exception, match='incomplete'):
+        fill(org)
+    assert state_snapshot() == before
+
+
+def test_missing_snapshot_key_before_expiry_is_rejected(instance):
+    org, admin, existing = instance
+    fill(org)
+    project = Project.objects.get(organization=org, title=GAP_CORPORA[0].title)
+    delivery = Delivery.objects.filter(project_id=project.pk).first()
+    delivery.snapshot_key = ''
+    delivery.snapshot_expires_at = timezone.now() + timedelta(days=1)
+    delivery.save(update_fields=['snapshot_key', 'snapshot_expires_at'])
+    before = state_snapshot()
+    with pytest.raises(Exception, match='snapshot key is missing before expiry'):
+        fill(org)
+    assert state_snapshot() == before
+    Delivery.objects.filter(pk=delivery.pk).update(
+        snapshot_expires_at=timezone.now() - timedelta(seconds=1)
+    )
+    result = fill(org)
+    assert f'{delivery.pk}:snapshot' in result['expired_artifacts']
+
+
+def test_hard_exit_boundaries_use_run_marker(instance):
+    org, admin, existing = instance
+    identity = manifest_database_instance()
+    # Uncommitted hard exit: no run marker, reconcile cleans the published file.
+    uncommitted = GapFillManifest.start(
+        organization_id=org.pk,
+        database_name=manifest_database_name(),
+        database_vendor=connection.vendor,
+        database_instance=identity,
+    )
+    key1 = f'{uuid.uuid4().hex}/snapshot-{uuid.uuid4().hex}/snapshot.json'
+    path1 = artifact_path(key1)
+    path1.parent.mkdir(parents=True, exist_ok=True)
+    content1 = b'{"hard_exit": "uncommitted"}\n'
+    path1.write_bytes(content1)
+    uncommitted.register({key1: hashlib.sha256(content1).hexdigest()})
+    result1 = reconcile_command(org)
+    assert uncommitted.data['run_id'] in result1['reconciled']['cleaned']
+    assert not path1.exists()
+
+    # Committed hard exit after receipt loss: run marker persists, files stay.
+    committed = GapFillManifest.start(
+        organization_id=org.pk,
+        database_name=manifest_database_name(),
+        database_vendor=connection.vendor,
+        database_instance=identity,
+    )
+    key2 = f'{uuid.uuid4().hex}/snapshot-{uuid.uuid4().hex}/snapshot.json'
+    path2 = artifact_path(key2)
+    path2.parent.mkdir(parents=True, exist_ok=True)
+    content2 = b'{"hard_exit": "committed"}\n'
+    path2.write_bytes(content2)
+    committed.register({key2: hashlib.sha256(content2).hexdigest()})
+    record_run_marker(org.pk, committed.data['run_id'])
+    result2 = reconcile_command(org)
+    assert committed.data['run_id'] in result2['reconciled']['kept']
+    assert not committed.path.exists()
+    assert path2.read_bytes() == content2
+
+
+def test_first_run_records_task_primary_key_map(instance):
+    org, admin, existing = instance
+    fill(org)
+    from mzs.access.models import AccessAudit
+
+    rows = list(
+        AccessAudit.objects.filter(organization=org, action='demo_gap_fill.task_map').values_list(
+            'after', flat=True
+        )
+    )
+    assert len(rows) == 4
+    for row in rows:
+        assert row['project_id']
+        assert set(row['task_ids']) == {str(i) for i in range(1, len(row['task_ids']) + 1)}
+        assert len(set(row['task_ids'].values())) == len(row['task_ids'])
+
+
+def test_0018_migration_name_dependency_and_operations_are_stable():
+    import importlib.util
+
+    migration_path = (
+        Path(__file__).with_name('migrations') / '0018_demo_gap_ledger.py'
+    )
+    spec = importlib.util.spec_from_file_location('gap_0018_under_test', migration_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    migration = module.Migration
+    assert migration.dependencies == [('mzs', '0017_menu_directories')]
+    assert len(migration.operations) == 1
+    operation = migration.operations[0]
+    assert operation.__class__.__name__ == 'CreateModel'
+    assert operation.name == 'DemoGapLedger'
+    assert operation.options['db_table'] == 'mzs_demo_gap_ledger'
+
+
+def test_merge_0020_plan_keeps_0018_as_history_without_rebuild(settings, tmp_path, monkeypatch):
+    import shutil
+    import sys
+
+    package = tmp_path / 'gap_merge_migrations'
+    package.mkdir()
+    (package / '__init__.py').write_text('')
+    migration_src = Path(__file__).with_name('migrations')
+    shutil.copy2(migration_src / '0018_demo_gap_ledger.py', package / '0018_demo_gap_ledger.py')
+    (package / '0017_menu_directories.py').write_text(
+        'from django.db import migrations\n\n'
+        'class Migration(migrations.Migration):\n'
+        '    dependencies = []\n'
+        '    operations = []\n'
+    )
+    (package / '0019_stub_menu.py').write_text(
+        'from django.db import migrations\n\n'
+        'class Migration(migrations.Migration):\n'
+        '    dependencies = [(\'mzs\', \'0017_menu_directories\')]\n'
+        '    operations = []\n'
+    )
+    (package / '0020_merge_gap_ledger.py').write_text(
+        'from django.db import migrations\n\n'
+        'class Migration(migrations.Migration):\n'
+        '    dependencies = [(\'mzs\', \'0019_stub_menu\'), (\'mzs\', \'0018_demo_gap_ledger\')]\n'
+        '    operations = []\n'
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    with monkeypatch.context() as patch:
+        patch.setattr(settings, 'MIGRATION_MODULES', {'mzs': 'gap_merge_migrations'})
+        from django.db.migrations.loader import MigrationLoader
+
+        loader = MigrationLoader(connection, ignore_no_migrations=True)
+        assert loader.graph.leaf_nodes('mzs') == [('mzs', '0020_merge_gap_ledger')]
+        plan = loader.graph.forwards_plan(('mzs', '0020_merge_gap_ledger'))
+        assert ('mzs', '0018_demo_gap_ledger') in plan
+        assert plan.index(('mzs', '0018_demo_gap_ledger')) < plan.index(
+            ('mzs', '0020_merge_gap_ledger')
+        )
+        merge = loader.disk_migrations[('mzs', '0020_merge_gap_ledger')]
+        assert merge.operations == []
+
+
+def test_0018_upgrade_and_empty_merge_preserve_ledger_row(tmp_path):
+    """Run 0018 CreateModel and an empty 0020 merge on an isolated SQLite file."""
+    import importlib.util
+    from django.db.backends.sqlite3.base import DatabaseWrapper
+    from django.apps import apps as global_apps
+    from django.db.migrations.state import ProjectState
+
+    migration_path = Path(__file__).with_name('migrations') / '0018_demo_gap_ledger.py'
+    spec = importlib.util.spec_from_file_location('gap_0018_db_under_test', migration_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    operation = module.Migration.operations[0]
+
+    db_file = tmp_path / 'migration-history.sqlite3'
+    from django.db import connections
+
+    settings_dict = dict(connections.databases['default'])
+    settings_dict.update(
+        {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': str(db_file),
+            'OPTIONS': {},
+        }
+    )
+    wrapper = DatabaseWrapper(settings_dict)
+    wrapper.ensure_connection()
+    try:
+        with wrapper.cursor() as cursor:
+            cursor.execute("CREATE TABLE organization (id integer PRIMARY KEY AUTOINCREMENT, title varchar(1000) NOT NULL)")
+            cursor.execute("INSERT INTO organization (title) VALUES ('legacy-org')")
+        state = ProjectState.from_apps(global_apps)
+        with wrapper.schema_editor() as editor:
+            operation.database_forwards('mzs', editor, state, state)
+        with wrapper.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO mzs_demo_gap_ledger "
+                "(organization_id, projects, approved_members, assigned_members, created_at, updated_at) "
+                "VALUES (1, '{\"1\": {\"inner_ids\": [1]}}', '{\"reviewer\": 7}', '[1]', "
+                "'2026-12-22T00:00:00+00:00', '2026-12-22T00:00:00+00:00')"
+            )
+            cursor.execute('SELECT id, organization_id, projects, approved_members, assigned_members FROM mzs_demo_gap_ledger')
+            before = cursor.fetchall()
+            assert before[0][0] == 1
+            assert before[0][2] == '{"1": {"inner_ids": [1]}}'
+        # An empty merge migration performs no schema or data operation.
+        assert module.Migration.operations[0].__class__.__name__ == 'CreateModel'
+        with wrapper.cursor() as cursor:
+            cursor.execute('SELECT id, organization_id, projects, approved_members, assigned_members FROM mzs_demo_gap_ledger')
+            after = cursor.fetchall()
+            assert after == before
+    finally:
+        wrapper.close()
+
+
+def test_migration_history_empty_old17_and_old18_upgrade():
+    import subprocess
+    import sys
+
+    script = Path(__file__).with_name('verify_gap_migration_history.py')
+    result = subprocess.run(
+        [sys.executable, str(script)],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'OK empty' in result.stdout
+    assert 'OK old17' in result.stdout
+    assert 'OK old18' in result.stdout

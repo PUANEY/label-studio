@@ -1,0 +1,173 @@
+"""Verify 0018_demo_gap_ledger history against an empty DB, old 0017, and old 0018.
+
+This uses an isolated SQLite file and a temporary mzs migration package containing
+the real 0018 migration plus a no-op stand-in for the menu branch's 0019 and an
+empty 0020 merge migration.  It never touches the configured application DB.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+WORKTREE = Path(__file__).resolve().parents[2]
+MIGRATIONS = WORKTREE / 'label_studio' / 'mzs' / 'migrations'
+
+CHILD = r'''
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+worktree = Path(sys.argv[1])
+tmp = Path(sys.argv[2])
+scenario = sys.argv[3]
+package = tmp / 'gap_migrations'
+package.mkdir()
+(package / '__init__.py').write_text('')
+shutil.copy2(
+    worktree / 'label_studio/mzs/migrations/0018_demo_gap_ledger.py',
+    package / '0018_demo_gap_ledger.py',
+)
+(package / '0017_menu_directories.py').write_text(
+    "from django.db import migrations\n\n"
+    "class Migration(migrations.Migration):\n"
+    "    dependencies = [('organizations', '0008_organization_token_expires_at')]\n"
+    "    operations = []\n"
+)
+(package / '0019_stub_menu.py').write_text(
+    "from django.db import migrations\n\n"
+    "class Migration(migrations.Migration):\n"
+    "    dependencies = [('mzs', '0017_menu_directories')]\n"
+    "    operations = []\n"
+)
+(package / '0020_merge_gap_ledger.py').write_text(
+    "from django.db import migrations\n\n"
+    "class Migration(migrations.Migration):\n"
+    "    dependencies = [('mzs', '0019_stub_menu'), ('mzs', '0018_demo_gap_ledger')]\n"
+    "    operations = []\n"
+)
+
+os.environ['DJANGO_DB'] = 'sqlite'
+os.environ['DATABASE_NAME'] = str(tmp / 'db.sqlite3')
+os.environ['DJANGO_SETTINGS_MODULE'] = 'core.settings.label_studio'
+os.environ['TEST_ENVIRONMENT'] = '1'
+os.environ['SENTRY_DSN'] = ''
+os.environ['SENTRY_RATE'] = '0'
+os.environ['COLLECT_ANALYTICS'] = '0'
+sys.path.insert(0, str(worktree / 'label_studio'))
+import django
+
+django.setup()
+from django.conf import settings
+
+settings.MIGRATION_MODULES = {**settings.MIGRATION_MODULES, 'mzs': 'gap_migrations'}
+sys.path.insert(0, str(tmp))
+from django.db import connections
+from django.db.migrations.executor import MigrationExecutor
+
+connection = connections['default']
+
+
+def apply(target):
+    MigrationExecutor(connection).migrate([('mzs', target)])
+
+
+def table_sql():
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='mzs_demo_gap_ledger'"
+        )
+        row = cursor.fetchone()
+        return row[0] if row else None
+
+
+def applied_mzs():
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT name FROM django_migrations WHERE app='mzs' ORDER BY name")
+        return [row[0] for row in cursor.fetchall()]
+
+
+if scenario == 'empty':
+    apply('0020_merge_gap_ledger')
+    assert table_sql() is not None
+    assert '0018_demo_gap_ledger' in applied_mzs()
+    assert '0020_merge_gap_ledger' in applied_mzs()
+elif scenario == 'old17':
+    apply('0017_menu_directories')
+    assert table_sql() is None
+    apply('0020_merge_gap_ledger')
+    assert table_sql() is not None
+    assert applied_mzs() == [
+        '0017_menu_directories',
+        '0018_demo_gap_ledger',
+        '0019_stub_menu',
+        '0020_merge_gap_ledger',
+    ]
+elif scenario == 'old18':
+    apply('0018_demo_gap_ledger')
+    schema_before = table_sql()
+    assert schema_before is not None
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "INSERT INTO organization (title, created_at, updated_at) "
+            "VALUES ('migration-org', '2026-12-22 00:00:00', '2026-12-22 00:00:00')"
+        )
+        org_id = cursor.lastrowid
+        cursor.execute(
+            "INSERT INTO mzs_demo_gap_ledger "
+            "(organization_id, projects, approved_members, assigned_members, created_at, updated_at) "
+            "VALUES (%s, '{\"1\": {\"inner_ids\": [1, 2, 3]}}', '{\"reviewer\": 7}', '[1]', "
+            "'2026-12-22 00:00:00', '2026-12-22 00:00:00')",
+            [org_id],
+        )
+        ledger_id = cursor.lastrowid
+    apply('0020_merge_gap_ledger')
+    assert table_sql() == schema_before
+    with connection.cursor() as cursor:
+        cursor.execute(
+            'SELECT projects, approved_members, assigned_members FROM mzs_demo_gap_ledger WHERE id = %s',
+            [ledger_id],
+        )
+        row = cursor.fetchone()
+    assert row == (
+        '{"1": {"inner_ids": [1, 2, 3]}}',
+        '{"reviewer": 7}',
+        '[1]',
+    )
+    assert '0018_demo_gap_ledger' in applied_mzs()
+    assert '0020_merge_gap_ledger' in applied_mzs()
+else:
+    raise SystemExit(f'unknown scenario {scenario}')
+connection.close()
+print(json.dumps({'scenario': scenario, 'status': 'ok'}))
+'''
+
+
+def main():
+    for scenario in ('empty', 'old17', 'old18'):
+        tmp = Path(tempfile.mkdtemp(prefix=f'gap-migration-{scenario}-'))
+        try:
+            result = subprocess.run(
+                [sys.executable, '-c', CHILD, str(WORKTREE), str(tmp), scenario],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            if result.returncode != 0:
+                sys.stderr.write(result.stdout)
+                sys.stderr.write(result.stderr)
+                raise SystemExit(f'migration scenario failed: {scenario}')
+            print(f'OK {scenario}: {result.stdout.strip().splitlines()[-1]}')
+        finally:
+            shutil.rmtree(tmp)
+    print('OK all migration history scenarios')
+
+
+if __name__ == '__main__':
+    main()
