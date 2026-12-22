@@ -38,6 +38,15 @@ def _legacy_0017_applied_at(apps, schema_editor):
     )
 
 
+def _migration_applied_at(schema_editor, name):
+    recorder = MigrationRecorder(schema_editor.connection)
+    return (
+        recorder.migration_qs.filter(app='mzs', name=name)
+        .values_list('applied', flat=True)
+        .first()
+    )
+
+
 def snapshot_menu(row):
     return m0017.snapshot_menu(row)
 
@@ -69,7 +78,11 @@ def _has_subsequent_write(audits, cutoff):
     if cutoff is None:
         return False
     for audit in audits:
-        if audit.action in NON_WRITE_ACTIONS or audit.action in AUTO_JOURNAL_ACTIONS:
+        if (
+            audit.action in NON_WRITE_ACTIONS
+            or audit.action in AUTO_JOURNAL_ACTIONS
+            or audit.action in m0017.DEFAULT_SEED_ACTIONS
+        ):
             continue
         created_at = _as_aware(audit.created_at)
         if created_at is not None and created_at >= cutoff:
@@ -140,7 +153,7 @@ def _expected_legacy_0017_state(rows, row, evidence):
             'permission': (
                 evidence.get('permission')
                 if evidence.get('permission') is not None
-                else spec['permission']
+                else LEGACY_0017_DEFAULTS[key]['permission']
             ),
             'order': spec['order'],
             'enabled': evidence.get('enabled'),
@@ -185,6 +198,119 @@ def _parent_chain_has_cycle(proposed_by_pk, start_pk):
     return False
 
 
+def _post_cutoff_non_permission_write(audits, cutoff, r1_at):
+    cutoff = _as_aware(cutoff)
+    r1_at = _as_aware(r1_at)
+    if cutoff is None or r1_at is None:
+        return False
+    watched = set(m0017.MUTABLE_SNAPSHOT_FIELDS) - {'permission'}
+    for audit in audits:
+        if (
+            audit.action in NON_WRITE_ACTIONS
+            or audit.action in AUTO_JOURNAL_ACTIONS
+            or audit.action in m0017.DEFAULT_SEED_ACTIONS
+        ):
+            continue
+        created_at = _as_aware(audit.created_at)
+        if created_at is None or created_at < cutoff or created_at > r1_at:
+            continue
+        before = audit.before if isinstance(audit.before, dict) else {}
+        after = audit.after if isinstance(audit.after, dict) else {}
+        changed = {
+            field for field in set(before) | set(after)
+            if before.get(field) != after.get(field)
+        }
+        if changed & watched:
+            return True
+    return False
+
+
+def _r1_model_permission_change(
+    AccessAudit,
+    organization_id,
+    row,
+    audits,
+    *,
+    cutoff,
+    r1_applied_at,
+    using,
+):
+    """Detect an R1 0018 permission narrowing that bypassed journaling.
+
+    R1 rewrote any matching models.manage row to models.view without a journal.
+    Only an explicitly confirmed manage decision with no later authoritative
+    write is trusted for restoration; other cases are review-only.
+    """
+    current = snapshot_menu(row)
+    if current.get('type') != 'page' or current.get('route_key') != 'models':
+        return None
+    if current.get('permission') != MODEL_PERMISSION:
+        return None
+    if r1_applied_at is None:
+        return None
+    if any(audit.action in AUTO_JOURNAL_ACTIONS for audit in audits):
+        return None
+    source_all, permission_all, event_all = m0017._model_permission_source_at(
+        AccessAudit, organization_id, row.pk, using, at_time=None
+    )
+    if event_all is None:
+        return None
+    is_explicit_manage = (
+        source_all == 'explicit'
+        and permission_all == LEGACY_MODEL_PERMISSION
+    )
+    is_default_manage = (
+        source_all == 'default_seed'
+        and permission_all == LEGACY_MODEL_PERMISSION
+    )
+    if not is_explicit_manage and not is_default_manage:
+        return None
+    r1_at = _as_aware(r1_applied_at)
+    event_at = _as_aware(event_all.created_at)
+    if r1_at is not None and event_at is not None and event_at <= r1_at:
+        baseline = r1_at
+        inclusive = True
+    else:
+        # Some test databases carry an old recorder timestamp from initial
+        # migration setup.  Treat the authoritative event as the cutoff then.
+        baseline = event_at
+        inclusive = False
+    if baseline is None:
+        return None
+    later_write = False
+    for audit in audits:
+        if (
+            audit.action in NON_WRITE_ACTIONS
+            or audit.action in AUTO_JOURNAL_ACTIONS
+            or audit.action in m0017.DEFAULT_SEED_ACTIONS
+        ):
+            continue
+        created_at = _as_aware(audit.created_at)
+        if created_at is None:
+            continue
+        if (created_at >= baseline) if inclusive else (created_at > baseline):
+            later_write = True
+            break
+    if later_write:
+        return (
+            'review',
+            'model permission changed by R1 migration without journal; later write detected; manual confirmation required',
+        )
+    if is_default_manage:
+        if _post_cutoff_non_permission_write(audits, cutoff, baseline):
+            return (
+                'review',
+                'post-0017 field edits alongside R1 permission change; manual confirmation required',
+            )
+        return ('keep', None)
+    if _post_cutoff_non_permission_write(audits, cutoff, baseline):
+        return (
+            'review',
+            'post-0017 field edits alongside R1 permission change; manual confirmation required',
+        )
+    return ('restore', None)
+
+
 def evaluate_legacy_restore_candidates(
     apps,
     schema_editor,
@@ -205,6 +331,8 @@ def evaluate_legacy_restore_candidates(
     if cutoff is None:
         cutoff = _legacy_0017_applied_at(apps, schema_editor)
     cutoff = _as_aware(cutoff)
+    r1_applied_at = _migration_applied_at(schema_editor, '0018_model_menu_permission')
+    r1_at = _as_aware(r1_applied_at)
 
     rows = list(Menu.objects.using(using).filter(organization_id=organization_id))
     reviews = []
@@ -213,6 +341,7 @@ def evaluate_legacy_restore_candidates(
     excluded_row_ids = set()
     trusted_pre_row_ids = set()
     prior_auto_row_ids = set()
+    r1_restore_row_ids = set()
 
     for row in rows:
         audits = _row_audits(AccessAudit, organization_id, row.pk, using)
@@ -227,6 +356,32 @@ def evaluate_legacy_restore_candidates(
             if _complete_snapshot(after):
                 latest_complete = after
                 break
+
+        r1_decision = _r1_model_permission_change(
+            AccessAudit,
+            organization_id,
+            row,
+            audits,
+            cutoff=cutoff,
+            r1_applied_at=r1_applied_at,
+            using=using,
+        )
+        if r1_decision is not None:
+            action, reason = r1_decision
+            if action == 'review':
+                reviews.append({'row_id': row.pk, 'reason': reason})
+                details.append({'row_id': row.pk, 'status': 'pending', 'reason': reason})
+                continue
+            if action == 'keep':
+                details.append({
+                    'row_id': row.pk,
+                    'status': 'already_repaired',
+                    'evidence': latest_complete,
+                })
+                continue
+            r1_restore_row_ids.add(row.pk)
+            # Judge old-0017 reproducibility as if R1 had not narrowed manage to view.
+            current = {**current, 'permission': LEGACY_MODEL_PERMISSION}
 
         has_prior_auto = any(audit.action in AUTO_JOURNAL_ACTIONS for audit in audits)
         if has_prior_auto:
@@ -263,6 +418,21 @@ def evaluate_legacy_restore_candidates(
                     })
                 else:
                     details.append({'row_id': row.pk, 'status': 'no_change'})
+            if row.pk in r1_restore_row_ids:
+                provisional_targets[row.pk] = {
+                    'permission': LEGACY_MODEL_PERMISSION
+                }
+                details.append({
+                    'row_id': row.pk,
+                    'status': 'eligible',
+                    'evidence': latest_complete,
+                    'diff': {
+                        'permission': (
+                            snapshot_menu(row).get('permission'),
+                            LEGACY_MODEL_PERMISSION,
+                        )
+                    },
+                })
             continue
 
         evidence, error = _latest_pre_cutoff_evidence(audits, cutoff)
@@ -284,10 +454,36 @@ def evaluate_legacy_restore_candidates(
                 })
             continue
         if evidence is None:
+            if row.pk in r1_restore_row_ids:
+                provisional_targets[row.pk] = {
+                    'permission': LEGACY_MODEL_PERMISSION
+                }
+                details.append({
+                    'row_id': row.pk,
+                    'status': 'eligible',
+                    'evidence': None,
+                    'diff': {
+                        'permission': (
+                            snapshot_menu(row).get('permission'),
+                            LEGACY_MODEL_PERMISSION,
+                        )
+                    },
+                })
+                continue
+            if _has_subsequent_write(audits, cutoff):
+                reason = (
+                    'subsequent menu write after 0017 cutoff without pre-migration evidence; '
+                    'pending confirmation'
+                )
+                reviews.append({'row_id': row.pk, 'reason': reason})
+                details.append({
+                    'row_id': row.pk,
+                    'status': 'pending',
+                    'reason': reason,
+                })
             continue
         if evidence.get('key') not in BUILTIN_SPECS_BY_KEY:
             continue
-        trusted_pre_row_ids.add(row.pk)
 
         if _has_subsequent_write(audits, cutoff):
             reviews.append({
@@ -303,6 +499,8 @@ def evaluate_legacy_restore_candidates(
             })
             continue
 
+        trusted_pre_row_ids.add(row.pk)
+
         expected = _expected_legacy_0017_state(rows, row, evidence)
         if expected is None:
             reviews.append({
@@ -317,6 +515,16 @@ def evaluate_legacy_restore_candidates(
             continue
         diff = _shape_diff(current, expected)
         target = _restore_target_from_evidence(evidence)
+        if row.pk in r1_restore_row_ids:
+            # R1 itself bumped the version and only narrowed the explicit manage
+            # decision; preserve that decision while validating every other field
+            # against the frozen old-0017 transformation.
+            diff = {
+                field: change
+                for field, change in diff.items()
+                if field not in ('permission', 'version')
+            }
+            target = {**target, 'permission': LEGACY_MODEL_PERMISSION}
         if not diff:
             provisional_targets[row.pk] = target
             details.append({
@@ -391,8 +599,8 @@ def evaluate_legacy_restore_candidates(
         'details': details,
         'trusted_pre_row_ids': trusted_pre_row_ids | prior_auto_row_ids,
         'prior_auto_row_ids': prior_auto_row_ids,
+        'r1_restore_row_ids': r1_restore_row_ids,
     }
-
 
 def _record_reviews(AccessAudit, organization_id, rows_by_pk, reviews, using):
     reported = set()
@@ -538,6 +746,7 @@ def repair_existing_builtin_menus(
                 | evaluation['trusted_pre_row_ids'],
                 confirmed_model_permission_row_ids=confirmed_model_permission_row_ids,
                 restoration_targets=evaluation['targets'],
+                skip_model_permission_audit_row_ids=evaluation['r1_restore_row_ids'],
             )
     return {'skipped_organizations': skipped}
 

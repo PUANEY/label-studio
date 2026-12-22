@@ -1,4 +1,5 @@
 from django.db import migrations
+from django.utils import timezone
 
 
 # Built-in menu layout after the hierarchy migration.  ``system=True`` is the
@@ -54,6 +55,10 @@ SNAPSHOT_FIELDS = (
 )
 RESTORABLE_FIELDS = (
     'type', 'parent_id', 'title_zh', 'title_en', 'route_key',
+    'permission', 'order', 'enabled', 'system',
+)
+MUTABLE_SNAPSHOT_FIELDS = (
+    'key', 'type', 'parent_id', 'title_zh', 'title_en', 'route_key',
     'permission', 'order', 'enabled', 'system',
 )
 
@@ -307,19 +312,24 @@ EXPLICIT_PERMISSION_ACTIONS = (
 )
 
 
-def _model_permission_source(AccessAudit, organization_id, menu_id, using):
-    """Return (source, permission) for the latest authoritative permission event.
+def _model_permission_source_at(AccessAudit, organization_id, menu_id, using, *, at_time=None):
+    """Return (source, permission, audit) for the authoritative permission event.
 
-    Historical default seeds are only trusted while no later explicit edit,
-    manual confirmation, or rollback has superseded them.
+    When ``at_time`` is supplied only events at or before that timestamp are
+    considered.  Historical default seeds are only trusted while no later
+    explicit edit, manual confirmation, or rollback has superseded them.
     """
+    cutoff = _as_aware(at_time) if at_time is not None else None
     audits = AccessAudit.objects.using(using).filter(
         organization_id=organization_id,
         object_id=menu_id,
         action__startswith='menu.',
     ).order_by('created_at', 'pk')
-    latest = ('unknown', None)
+    latest = ('unknown', None, None)
     for audit in audits:
+        created_at = _as_aware(audit.created_at)
+        if cutoff is not None and (created_at is None or created_at > cutoff):
+            continue
         before = audit.before if isinstance(audit.before, dict) else {}
         after = audit.after if isinstance(audit.after, dict) else {}
         action = audit.action
@@ -331,19 +341,19 @@ def _model_permission_source(AccessAudit, organization_id, menu_id, using):
                 and after.get('permission') == LEGACY_MODEL_PERMISSION
                 and after.get('system') is True
             ):
-                latest = ('default_seed', after.get('permission'))
+                latest = ('default_seed', after.get('permission'), audit)
             continue
         if action in ('menu.migration_manual_repair', 'menu.migration_rollback'):
             if 'permission' in after:
-                latest = ('explicit', after.get('permission'))
+                latest = ('explicit', after.get('permission'), audit)
             continue
         if action in AUTO_MIGRATION_ACTIONS:
             if 'permission' in after:
-                latest = ('auto_migration', after.get('permission'))
+                latest = ('auto_migration', after.get('permission'), audit)
             continue
-        if action in ('menu.create', 'menu.migration_manual_repair', 'menu.migration_rollback'):
+        if action in ('menu.create',):
             if 'permission' in after:
-                latest = ('explicit', after.get('permission'))
+                latest = ('explicit', after.get('permission'), audit)
             continue
         if action == 'menu.update':
             if (
@@ -351,14 +361,29 @@ def _model_permission_source(AccessAudit, organization_id, menu_id, using):
                 and 'permission' in after
                 and before.get('permission') != after.get('permission')
             ):
-                latest = ('explicit', after.get('permission'))
+                latest = ('explicit', after.get('permission'), audit)
             continue
         if action == 'menu.migration_review':
             continue
         if 'permission' in before or 'permission' in after:
             if before.get('permission') != after.get('permission'):
-                latest = ('explicit', after.get('permission'))
+                latest = ('explicit', after.get('permission'), audit)
     return latest
+
+
+def _model_permission_source(AccessAudit, organization_id, menu_id, using):
+    source, permission, _audit = _model_permission_source_at(
+        AccessAudit, organization_id, menu_id, using
+    )
+    return source, permission
+
+
+def _as_aware(value):
+    if value is None:
+        return None
+    if timezone.is_naive(value):
+        return timezone.make_aware(value, timezone.get_current_timezone())
+    return value
 
 
 def _audit_permission_changed(AccessAudit, organization_id, menu_id, using):
@@ -447,6 +472,7 @@ def _apply_builtin_upgrade_for_org(
     preserve_order_row_ids=None,
     confirmed_model_permission_row_ids=None,
     restoration_targets=None,
+    skip_model_permission_audit_row_ids=None,
 ):
     """Apply a pre-resolved built-in mapping for one organization.
 
@@ -462,16 +488,14 @@ def _apply_builtin_upgrade_for_org(
     preserve_order_row_ids = set(preserve_order_row_ids or [])
     confirmed_model_permission_row_ids = set(confirmed_model_permission_row_ids or [])
     restoration_targets = restoration_targets or {}
+    skip_model_permission_audit_row_ids = set(skip_model_permission_audit_row_ids or [])
     nodes = dict(mapping)
     handled_target_ids = set()
 
     def apply_target(node, target):
-        updates = []
         for field in RESTORABLE_FIELDS:
             if field in target and getattr(node, field) != target[field]:
                 setattr(node, field, target[field])
-                updates.append(field)
-        return updates
 
     for spec in BUILTIN_MENUS:
         key = spec['key']
@@ -511,17 +535,15 @@ def _apply_builtin_upgrade_for_org(
             continue
 
         before = snapshot_menu(node)
-        updates = []
         target = restoration_targets.get(node.pk)
         if target is not None:
             handled_target_ids.add(node.pk)
-            updates.extend(apply_target(node, target))
+            apply_target(node, target)
         if key in confirmed_for_org:
             # Confirmed duplicate/double-renamed rows keep their row ID but
             # are normalised onto the built-in identity.
             if node.type != spec['menu_type']:
                 node.type = spec['menu_type']
-                updates.append('type')
             if node.key != key:
                 desired = _available_key(Menu, organization_id, using, key)
                 if desired == key and Menu.objects.using(using).filter(
@@ -529,27 +551,22 @@ def _apply_builtin_upgrade_for_org(
                 ).exclude(pk=node.pk).exists():
                     desired = f'{key}__mzs_builtin'
                 node.key = desired
-                updates.append('key')
             if node.route_key != spec['route_key']:
                 node.route_key = spec['route_key']
-                updates.append('route_key')
             if not node.system:
                 node.system = True
-                updates.append('system')
         if node.type != spec['menu_type']:
             node.type = spec['menu_type']
-            updates.append('type')
         expected_parent_id = parent.pk if parent is not None else None
         if node.parent_id != expected_parent_id:
             node.parent_id = expected_parent_id
-            updates.append('parent')
         if node.pk not in preserve_order_row_ids and node.order != spec['order']:
             node.order = spec['order']
-            updates.append('order')
         if (
             model_permission_repair == 'audit'
             and key == 'models'
             and node.permission == LEGACY_MODEL_PERMISSION
+            and node.pk not in skip_model_permission_audit_row_ids
         ):
             source, permission = _model_permission_source(
                 AccessAudit, organization_id, node.pk, using
@@ -560,7 +577,6 @@ def _apply_builtin_upgrade_for_org(
             )
             if proven_default:
                 node.permission = MODEL_PERMISSION
-                updates.append('permission')
             else:
                 reason = (
                     'model permission has explicit edit/confirmation/rollback history; manual confirmation required'
@@ -574,9 +590,12 @@ def _apply_builtin_upgrade_for_org(
                     using,
                     reason,
                 )
-        if updates:
-            unique_updates = list(dict.fromkeys(updates))
-            save_fields = ['parent' if field == 'parent_id' else field for field in unique_updates]
+        changed_fields = [
+            field for field in MUTABLE_SNAPSHOT_FIELDS
+            if before.get(field) != snapshot_menu(node).get(field)
+        ]
+        if changed_fields:
+            save_fields = ['parent' if field == 'parent_id' else field for field in changed_fields]
             node.version += 1
             node.save(update_fields=[*save_fields, 'version'])
             if journal_action:
@@ -599,10 +618,13 @@ def _apply_builtin_upgrade_for_org(
         if node is None:
             continue
         before = snapshot_menu(node)
-        updates = apply_target(node, target)
-        if updates:
-            unique_updates = list(dict.fromkeys(updates))
-            save_fields = ['parent' if field == 'parent_id' else field for field in unique_updates]
+        apply_target(node, target)
+        changed_fields = [
+            field for field in MUTABLE_SNAPSHOT_FIELDS
+            if before.get(field) != snapshot_menu(node).get(field)
+        ]
+        if changed_fields:
+            save_fields = ['parent' if field == 'parent_id' else field for field in changed_fields]
             node.version += 1
             node.save(update_fields=[*save_fields, 'version'])
             if journal_action:
@@ -631,6 +653,7 @@ def upgrade_builtin_menus(
     confirmed_model_permission_row_ids=None,
     organization_ids=None,
     excluded_row_ids_by_organization=None,
+    skip_model_permission_audit_row_ids=None,
 ):
     """Add/repair the built-in hierarchy without adopting or rewriting customer data.
 
@@ -703,6 +726,7 @@ def upgrade_builtin_menus(
             journal_action=journal_action,
             preserve_order_row_ids=preserve_order_row_ids,
             confirmed_model_permission_row_ids=confirmed_model_permission_row_ids,
+            skip_model_permission_audit_row_ids=skip_model_permission_audit_row_ids,
         )
     return {'skipped_organizations': skipped}
 
