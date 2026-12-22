@@ -4,7 +4,7 @@ import { Link, useLocation } from "react-router-dom";
 import { useAccess, useMzsMode } from "../api/hooks";
 import { pickTitle, useI18n } from "../i18n";
 import {
-  buildSidebarTree,
+  buildMenuTree,
   getMenuIcon,
   getRoutePath,
   isNavigable,
@@ -76,7 +76,7 @@ export const Sidebar = ({ collapsed, onToggleCollapsed, mobileOpen, onCloseMobil
   const { isMock } = useMzsMode();
   const [openKeys, setOpenKeys] = useState(readOpenKeys);
   const [homeOpenKeys, setHomeOpenKeys] = useState<string[]>([]);
-  const tree = useMemo(() => buildSidebarTree(access?.menu_tree ?? []).filter(isNavigable), [access]);
+  const tree = useMemo(() => buildMenuTree(access?.menu_tree ?? []).filter(isNavigable), [access]);
   const pages = useMemo(() => flattenPages(tree), [tree]);
   const selectedKeys = pages.flatMap((node) => {
     const path = getRoutePath(node);

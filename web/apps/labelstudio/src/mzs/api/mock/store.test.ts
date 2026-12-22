@@ -26,10 +26,25 @@ describe("mzs mock server", () => {
   });
 
   it("returns full permissions and the default menu for an admin member", async () => {
-    const { data } = await call<{ permissions: string[]; menu_tree: { key: string }[] }>("GET", "/me/access");
+    const { data } = await call<{
+      permissions: string[];
+      menu_tree: { key: string; type: string; parent_id: number | null }[];
+    }>("GET", "/me/access");
 
     expect(data.permissions).toContain("system.users.manage");
     expect(data.menu_tree.map((node) => node.key)).toContain("system_users");
+
+    const directories = Object.fromEntries(
+      data.menu_tree.filter((node) => node.type === "directory").map((node) => [node.key, node]),
+    );
+    expect(Object.keys(directories)).toEqual(
+      expect.arrayContaining(["data", "model_management", "delivery_management"]),
+    );
+    expect(data.menu_tree.find((node) => node.key === "projects")?.parent_id).toBe(directories.data.id);
+    expect(data.menu_tree.find((node) => node.key === "models")?.parent_id).toBe(directories.model_management.id);
+    expect(data.menu_tree.find((node) => node.key === "deliveries")?.parent_id).toBe(
+      directories.delivery_management.id,
+    );
   });
 
   it("returns no permissions and no menu when no role is assigned", async () => {
