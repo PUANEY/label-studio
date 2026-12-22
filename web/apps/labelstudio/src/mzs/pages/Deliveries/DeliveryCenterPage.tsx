@@ -7,6 +7,7 @@
 
 import { useUpdatePageTitle } from "@humansignal/core";
 import { useMemo, useState } from "react";
+import { useHistory, useLocation } from "react-router-dom";
 import {
   Badge,
   Button,
@@ -26,6 +27,7 @@ import {
   useCreateDelivery,
   useDeleteDelivery,
   useDeliveries,
+  useDelivery,
   useDeliveryFormats,
   useJobAction,
   usePermissions,
@@ -40,6 +42,8 @@ import { RowAction, TableFooter } from "../System/shared";
 import styles from "./DeliveryCenterPage.module.css";
 
 const PAGE_SIZE_DEFAULT = 20;
+const DELIVERY_ID_PARAM = "delivery_id";
+const DELIVERY_ID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 const STATES: JobState[] = ["queued", "running", "paused", "succeeded", "partial_failed", "failed", "canceled"];
 
@@ -72,6 +76,10 @@ export const DeliveryCenterPage = () => {
   const toast = useToast();
   const errorMessage = useErrorMessage();
   const { has, isLoading: accessLoading } = usePermissions();
+  const history = useHistory();
+  const location = useLocation();
+  const requestedId = new URLSearchParams(location.search).get(DELIVERY_ID_PARAM);
+  const deliveryId = requestedId && DELIVERY_ID_PATTERN.test(requestedId) ? requestedId.toLowerCase() : undefined;
 
   const canView = has("deliveries.view");
   const canCreate = has("deliveries.create");
@@ -94,8 +102,16 @@ export const DeliveryCenterPage = () => {
   const [taskIds, setTaskIds] = useState("");
   const [includeMedia, setIncludeMedia] = useState<boolean | undefined>(undefined);
 
-  const [detail, setDetail] = useState<Delivery | null>(null);
   const [deleting, setDeleting] = useState<Delivery | null>(null);
+
+  const selectDelivery = (id?: string) => {
+    const search = new URLSearchParams(location.search);
+    if (id) search.set(DELIVERY_ID_PARAM, id);
+    else search.delete(DELIVERY_ID_PARAM);
+    const nextLocation = { ...location, search: search.toString() };
+    if (id) history.push(nextLocation);
+    else history.replace(nextLocation);
+  };
 
   const params = useMemo(
     () => ({
@@ -110,6 +126,8 @@ export const DeliveryCenterPage = () => {
   );
 
   const deliveriesQuery = useDeliveries(params, { enabled: canView });
+  const detailQuery = useDelivery(deliveryId, { enabled: canView && !accessLoading });
+  const detail = detailQuery.isSuccess ? detailQuery.data : undefined;
   const projectsQuery = useProjects({ page_size: 100 }, { enabled: canView });
   const formatsQuery = useDeliveryFormats(typeof projectId === "number" ? projectId : undefined, {
     enabled: canCreate && typeof projectId === "number",
@@ -285,7 +303,10 @@ export const DeliveryCenterPage = () => {
         size: 138,
         cell: ({ row }) => (
           <div className="flex flex-wrap items-center gap-tightest">
-            <RowAction onClick={() => setDetail(row.original)} testId={`mzs-delivery-detail-${row.original.number}`}>
+            <RowAction
+              onClick={() => selectDelivery(row.original.id)}
+              testId={`mzs-delivery-detail-${row.original.number}`}
+            >
               {t("deliveries.detail")}
             </RowAction>
             {canDownload && row.original.package && (
@@ -333,7 +354,7 @@ export const DeliveryCenterPage = () => {
         ),
       },
     ],
-    [t, canDownload, canManage, projectName, download, actJob],
+    [t, canDownload, canManage, projectName, download, actJob, selectDelivery],
   );
 
   if (accessLoading) return <LoadingState rows={6} />;
@@ -571,21 +592,28 @@ export const DeliveryCenterPage = () => {
       </ModalWindow>
 
       <ModalWindow
-        open={detail !== null}
+        open={!!deliveryId}
         onOpenChange={(open) => {
-          if (!open) setDetail(null);
+          if (!open) selectDelivery();
         }}
         title={t("deliveries.detailTitle")}
         size="small"
         dataTestId="mzs-delivery-detail-modal"
         footer={
           <div className="flex justify-end gap-tight">
-            <Button look="outlined" variant="neutral" onClick={() => setDetail(null)}>
+            <Button
+              look="outlined"
+              variant="neutral"
+              onClick={() => selectDelivery()}
+              data-testid="mzs-delivery-detail-close"
+            >
               {t("common.close")}
             </Button>
           </div>
         }
       >
+        {deliveryId && detailQuery.isLoading && <LoadingState rows={3} />}
+        {detailQuery.isError && <ErrorState error={detailQuery.error} onRetry={() => detailQuery.refetch()} />}
         {detail && (
           <dl className="flex flex-col gap-tight text-sm">
             <div className="flex justify-between gap-tight">

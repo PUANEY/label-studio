@@ -1,6 +1,6 @@
 /**
  * 两步式新建项目（对照截图 03）：
- * 第 1 步 基本信息 + 智能预标注配置（M1 只能保存关闭态）；第 2 步 模板/标注配置预览与最终提交。
+ * 第 1 步 基本信息 + 智能预标注配置；第 2 步 模板/标注配置预览与最终提交。
  *
  * - 不预建草稿项目，最后提交才创建；导入在进入数据管理后进行。
  * - 异常不丢输入：表单状态写入 sessionStorage，提交失败留在当前步骤。
@@ -15,22 +15,20 @@ import {
   Card,
   ConfirmDialog,
   Input,
-  NumberInput,
   Radio,
   RadioGroup,
-  Select,
   TextArea,
-  Toggle,
   Typography,
   useToast,
   ToastType,
 } from "@humansignal/ui";
 import { ArrowLeftIcon } from "@phosphor-icons/react";
 import { MzsApiError } from "../../api/client";
-import { useCreateProject, useModels, usePermissions } from "../../api/hooks";
+import { useCheckCompatibility, useCreateProject, useModels, useMzsMode, usePermissions } from "../../api/hooks";
 import { useErrorMessage } from "../../components/StateViews";
-import { pickTitle, useI18n, type I18nKey } from "../../i18n";
-import type { PrelabelTrigger } from "../../types";
+import { PrelabelPolicySection, type PrelabelPolicyDraft } from "../../features/prelabel";
+import { pickTitle, useI18n } from "../../i18n";
+import type { CreateProjectInput, PrelabelTrigger } from "../../types";
 import { parseLabels, PROJECT_TEMPLATES, validateLabelConfig } from "./templates";
 
 const DRAFT_KEY = "mzs.create-project.draft";
@@ -43,6 +41,9 @@ interface Draft {
   trigger: PrelabelTrigger;
   displayThreshold: number;
   acceptThreshold: number;
+  prelabelEnabled: boolean;
+  modelId: number | null;
+  autoAccept: boolean;
 }
 
 const defaultDraft = (): Draft => ({
@@ -53,6 +54,9 @@ const defaultDraft = (): Draft => ({
   trigger: "manual",
   displayThreshold: 0.35,
   acceptThreshold: 0.9,
+  prelabelEnabled: false,
+  modelId: null,
+  autoAccept: false,
 });
 
 const readDraft = (): Draft => {
@@ -65,17 +69,19 @@ const readDraft = (): Draft => {
   }
 };
 
-const TRIGGERS: PrelabelTrigger[] = ["import_sync", "manual", "on_open"];
-
 export const CreateProjectPage = () => {
   const { t, locale } = useI18n();
   useUpdatePageTitle(t("create.title"));
   const history = useHistory();
   const toast = useToast();
   const errorMessage = useErrorMessage();
-  const { has } = usePermissions();
+  const { hasAll, has } = usePermissions();
+  const { mode } = useMzsMode();
+  const canConfigure = mode === "real" && hasAll(["projects.create", "models.view", "models.bind", "prelabel.manage"]);
+  const canAutoAccept = canConfigure && has("prelabel.auto_accept");
   const createProject = useCreateProject();
-  const modelsQuery = useModels({ page_size: 100 }, { enabled: has("models.view") });
+  const checkCompatibility = useCheckCompatibility();
+  const modelsQuery = useModels({ page_size: 100 }, { enabled: canConfigure });
 
   const [step, setStep] = useState<1 | 2>(1);
   const [draft, setDraft] = useState<Draft>(readDraft);
@@ -84,13 +90,22 @@ export const CreateProjectPage = () => {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [discardOpen, setDiscardOpen] = useState(false);
   const [retryNote, setRetryNote] = useState<string | null>(null);
+  const submitting = useRef(false);
   /**
    * 幂等键跟随「提交内容」：内容不变就复用同一个键，
    * 只有内容变更、明确成功或被服务端明确拒绝时才换新键（评审 P0-3）。
    */
-  const submission = useRef<{ key: string; signature: string } | null>(null);
+  const submission = useRef<{ key: string; signature: string; input: CreateProjectInput } | null>(null);
+  const policy: PrelabelPolicyDraft = {
+    enabled: canConfigure && draft.prelabelEnabled,
+    model_id: canConfigure ? draft.modelId : null,
+    trigger: draft.trigger,
+    display_threshold: draft.displayThreshold,
+    accept_threshold: draft.acceptThreshold,
+    auto_accept: canAutoAccept && draft.prelabelEnabled && draft.autoAccept,
+  };
 
-  const dirty = draft.title.trim() !== "" || draft.description.trim() !== "";
+  const dirty = JSON.stringify(draft) !== JSON.stringify(defaultDraft());
 
   useEffect(() => {
     try {
@@ -111,7 +126,7 @@ export const CreateProjectPage = () => {
   }, [dirty]);
 
   const labels = useMemo(() => parseLabels(draft.labelConfig), [draft.labelConfig]);
-  const models = modelsQuery.data?.results ?? [];
+  const busy = checkCompatibility.isLoading || createProject.isLoading;
 
   const leave = () => {
     try {
@@ -153,28 +168,58 @@ export const CreateProjectPage = () => {
       return;
     }
 
+    if (submitting.current) return;
     setSubmitError(null);
+    setRetryNote(null);
+    const { model_id, ...prelabel } = policy;
+    if (
+      prelabel.display_threshold < 0 ||
+      prelabel.display_threshold > prelabel.accept_threshold ||
+      prelabel.accept_threshold > 1
+    ) {
+      setSubmitError(t("error.INVALID_PARAMETER"));
+      return;
+    }
+    if (prelabel.enabled && model_id === null) {
+      setSubmitError(t("create.prelabel.modelPlaceholder"));
+      return;
+    }
 
-    const input = {
+    const input: CreateProjectInput = {
       title: draft.title.trim(),
       description: draft.description.trim(),
       label_config: draft.labelConfig,
-      // M1 只能保存关闭态；开启由服务端以 PRELABEL_UNAVAILABLE 拒绝。
-      prelabel: {
-        enabled: false,
-        trigger: draft.trigger,
-        display_threshold: draft.displayThreshold,
-        auto_accept: false,
-        accept_threshold: draft.acceptThreshold,
-      },
+      prelabel,
     };
-    const signature = JSON.stringify(input);
-    if (!submission.current || submission.current.signature !== signature) {
-      submission.current = { key: crypto.randomUUID(), signature };
-    }
+    const signature = JSON.stringify([input, prelabel.enabled ? model_id : null]);
 
+    submitting.current = true;
     try {
-      const result = await createProject.mutateAsync({ input, idempotencyKey: submission.current.key });
+      if (submission.current?.signature !== signature) {
+        if (prelabel.enabled && model_id !== null) {
+          const compatibility = await checkCompatibility.mutateAsync({ id: model_id, labelConfig: input.label_config });
+          const requiredMode = prelabel.trigger === "on_open" ? "interactive" : "batch";
+          if (!compatibility.compatible || !compatibility.capabilities.modes.includes(requiredMode)) {
+            setSubmitError(
+              t("models.bindIncompatible", {
+                reason: compatibility.issues[0]?.message ?? t("error.INCOMPATIBLE_CONFIG"),
+              }),
+            );
+            return;
+          }
+          input.prelabel = {
+            ...prelabel,
+            model_id,
+            label_map: compatibility.proposed_label_map,
+            expected_endpoint_revision: compatibility.endpoint_revision,
+          };
+        }
+        submission.current = { key: crypto.randomUUID(), signature, input };
+      }
+      const result = await createProject.mutateAsync({
+        input: submission.current.input,
+        idempotencyKey: submission.current.key,
+      });
       try {
         window.sessionStorage.removeItem(DRAFT_KEY);
       } catch {
@@ -188,6 +233,7 @@ export const CreateProjectPage = () => {
     } catch (error) {
       // 失败留在当前步骤，输入保持不变。
       setSubmitError(errorMessage(error));
+      if (submission.current?.signature !== signature) return;
       const status = error instanceof MzsApiError ? error.status : 0;
       const definitelyRejected = status >= 400 && status < 500 && status !== 408 && status !== 429;
       if (definitelyRejected) {
@@ -198,6 +244,8 @@ export const CreateProjectPage = () => {
         // 结果未知（超时/网络/5xx）：保留同一个键，重试不会重复创建。
         setRetryNote(t("create.retrySafe"));
       }
+    } finally {
+      submitting.current = false;
     }
   };
 
@@ -272,75 +320,29 @@ export const CreateProjectPage = () => {
           </Card>
 
           <Card size="compact" title={t("create.prelabel.title")}>
-            <div className="flex flex-col gap-wide">
-              <div className="flex items-start justify-between gap-wide rounded-small border border-neutral-border-subtle p-tight">
-                <div className="flex flex-col gap-tightest">
-                  <span className="font-medium">{t("create.prelabel.enable")}</span>
-                  <span className="text-sm text-neutral-content-subtler">{t("create.prelabel.enableHint")}</span>
-                </div>
-                <Toggle checked={false} disabled onChange={() => undefined} aria-label={t("create.prelabel.enable")} />
-              </div>
-
-              <label className="flex flex-col gap-tightest text-sm">
-                <span>{t("create.prelabel.model")}</span>
-                <Select
-                  value={undefined}
-                  disabled
-                  placeholder={t("create.prelabel.modelPlaceholder")}
-                  options={models.map((model) => ({ value: model.id, label: model.name }))}
-                  onChange={() => undefined}
-                  dataTestid="mzs-create-model"
-                />
-                <span className="text-xs text-neutral-content-subtler">{t("create.prelabel.modelHint")}</span>
-              </label>
-
-              <div className="flex flex-col gap-tightest">
-                <span className="text-sm">{t("create.prelabel.trigger")}</span>
-                <RadioGroup
-                  name="mzs-create-trigger"
-                  value={draft.trigger}
-                  onValueChange={(value) => setDraft({ ...draft, trigger: value as PrelabelTrigger })}
-                  disabled
-                >
-                  {TRIGGERS.map((trigger) => (
-                    <Radio
-                      key={trigger}
-                      value={trigger}
-                      label={t(`create.prelabel.trigger.${trigger}` as I18nKey)}
-                      description={t(`create.prelabel.trigger.${trigger}.hint` as I18nKey)}
-                    />
-                  ))}
-                </RadioGroup>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-wide">
-                <label className="flex flex-col gap-tightest text-sm">
-                  <span>{t("create.prelabel.display")}</span>
-                  <NumberInput
-                    value={draft.displayThreshold}
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    precision={2}
-                    disabled
-                    onValueChange={(value) => setDraft({ ...draft, displayThreshold: value ?? 0 })}
-                  />
-                </label>
-                <div className="flex items-center justify-between gap-tight rounded-small border border-neutral-border-subtle p-tight">
-                  <span className="text-sm">{t("create.prelabel.autoAccept")}</span>
-                  <Toggle
-                    checked={false}
-                    disabled
-                    onChange={() => undefined}
-                    aria-label={t("create.prelabel.autoAccept")}
-                  />
-                </div>
-              </div>
-
+            <PrelabelPolicySection
+              value={policy}
+              onChange={(next) =>
+                setDraft((current) => ({
+                  ...current,
+                  prelabelEnabled: next.enabled,
+                  modelId: next.model_id,
+                  trigger: next.trigger,
+                  displayThreshold: next.display_threshold,
+                  acceptThreshold: next.accept_threshold,
+                  autoAccept: next.auto_accept,
+                }))
+              }
+              models={canConfigure ? (modelsQuery.data?.results ?? []) : []}
+              loading={canConfigure && modelsQuery.isLoading}
+              disabled={!canConfigure}
+              canAutoAccept={canAutoAccept && policy.enabled}
+            />
+            {mode === "mock" && (
               <p className="rounded-small bg-primary-background text-primary-content p-tight text-sm" role="note">
                 {t("create.prelabel.m1Notice")}
               </p>
-            </div>
+            )}
           </Card>
 
           <div className="flex justify-end gap-tight">
@@ -434,10 +436,16 @@ export const CreateProjectPage = () => {
           </Card>
 
           <div className="flex justify-between gap-tight">
-            <Button look="outlined" variant="neutral" onClick={() => setStep(1)} data-testid="mzs-create-prev">
+            <Button
+              look="outlined"
+              variant="neutral"
+              onClick={() => setStep(1)}
+              disabled={busy}
+              data-testid="mzs-create-prev"
+            >
               {t("create.back")}
             </Button>
-            <Button onClick={submit} waiting={createProject.isPending} data-testid="mzs-create-submit">
+            <Button onClick={submit} waiting={busy} data-testid="mzs-create-submit">
               {t("create.submit")}
             </Button>
           </div>

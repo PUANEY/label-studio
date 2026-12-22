@@ -1,26 +1,19 @@
-/**
- * 模型仓库（对照截图 04）：模型列表、接入与编辑、连通测试、兼容性检查、项目绑定/解绑。
- *
- * 权限：models.view 看列表；models.manage 接入/编辑/删除/连通测试；models.bind 绑定项目。
- * 端点地址与凭证引用按契约只在 models.manage 时下发（没有就显示占位，不前端猜）。
- */
-
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { LinkOutlined, PlusOutlined, ReloadOutlined } from "ant-design-icons5";
 import {
-  Badge,
+  Alert,
   Button,
-  ConfirmDialog,
-  DataTable,
+  Flex,
+  Form,
   Input,
-  ModalWindow,
-  SearchInput,
+  Modal,
   Select,
-  Toggle,
-  useToast,
-  ToastType,
-  type ExtendedDataTableColumnDef,
-} from "@humansignal/ui";
-import { ArrowsClockwiseIcon, LinkIcon } from "@phosphor-icons/react";
+  Skeleton,
+  Switch,
+  Typography,
+  notification,
+  type TableColumnsType,
+} from "antd5";
 import {
   useCheckCompatibility,
   useCreateModel,
@@ -34,97 +27,90 @@ import {
   useUpdateModel,
   useUpdateModelBinding,
 } from "../../api/hooks";
-import { PageLayout } from "../../components/PageLayout";
-import { ErrorState, LoadingState, NoPermissionState, useErrorMessage } from "../../components/StateViews";
-import { formatDateTime, useI18n, type I18nKey } from "../../i18n";
-import type { Compatibility, ModelEndpoint, ModelStatus } from "../../types";
-import { RowAction, TableFooter } from "../System/shared";
-
-const PAGE_SIZE_DEFAULT = 20;
+import { NoPermissionState, useErrorMessage } from "../../components/StateViews";
+import { formatDateTime, useI18n } from "../../i18n";
+import type { Compatibility, ModelAdapter, ModelEndpoint, ModelStatus } from "../../types";
+import {
+  DangerConfirm,
+  DataTable,
+  EmptyState,
+  FilterBar,
+  FormModal,
+  PageHeader,
+  StatusTag,
+  type StatusTone,
+} from "../../ui";
+import layout from "../../ui/layout.module.css";
 
 const ADAPTERS = ["native_v1", "ls_ml"] as const;
-const STATUSES: ModelStatus[] = ["healthy", "unhealthy", "stale", "unknown", "disabled"];
-
-type TaskLabelKey =
-  | "models.task.detection"
-  | "models.task.segmentation"
-  | "models.task.classification"
-  | "models.task.text"
-  | "models.task.generic";
-
-/** 控件类型 → 任务类型展示名。 */
-const TASK_LABEL: Record<string, TaskLabelKey> = {
+const STATUSES = ["healthy", "unhealthy", "stale", "unknown", "disabled"] as const;
+const HEALTH_TONES: Record<ModelEndpoint["health"], StatusTone> = {
+  healthy: "success",
+  unhealthy: "error",
+  stale: "warning",
+  unknown: "neutral",
+};
+const TASK_LABEL = {
   RectangleLabels: "models.task.detection",
   BoundingBoxLabels: "models.task.detection",
   PolygonLabels: "models.task.segmentation",
   Choices: "models.task.classification",
   TextArea: "models.task.text",
-};
+} as const;
 
-interface ModelFormState {
-  id: number | null;
+interface ModelFormValues {
   name: string;
   endpoint: string;
-  adapter: "native_v1" | "ls_ml";
+  adapter: ModelAdapter;
   modelKey: string;
-  credentialRef: string;
+  credentialRef?: string;
   enabled: boolean;
-  version: number;
 }
 
-const emptyForm = (): ModelFormState => ({
-  id: null,
-  name: "",
-  endpoint: "",
-  adapter: "native_v1",
-  modelKey: "",
-  credentialRef: "",
-  enabled: true,
-  version: 1,
-});
+const NEW_MODEL: ModelFormValues = { name: "", endpoint: "", adapter: "native_v1", modelKey: "", enabled: true };
+
+const parseLabelMap = (text: string): Record<string, string> =>
+  Object.fromEntries(
+    text.split("\n").flatMap((line) => {
+      const [key, value] = line.split(/[:=]/).map((part) => part.trim());
+      return key && value ? [[key, value]] : [];
+    }),
+  );
 
 export const ModelRegistryPage = () => {
   const { t } = useI18n();
-  const toast = useToast();
+  const [notice, noticeHolder] = notification.useNotification();
   const errorMessage = useErrorMessage();
   const { has, isLoading: accessLoading } = usePermissions();
-
-  const canView = has("models.view");
-  const canManage = has("models.manage");
-  const canBind = has("models.bind");
+  const canView = !accessLoading && has("models.view");
+  const canManage = canView && has("models.manage");
+  const canBind = canView && has("models.bind");
 
   const [query, setQuery] = useState("");
-  const [adapter, setAdapter] = useState<string>("");
-  const [status, setStatus] = useState<string>("");
+  const [adapter, setAdapter] = useState<ModelAdapter>();
+  const [status, setStatus] = useState<ModelStatus>();
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(PAGE_SIZE_DEFAULT);
-
-  const [form, setForm] = useState<ModelFormState | null>(null);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState<ModelEndpoint | null>(null);
-
-  const [bindModel, setBindModel] = useState<ModelEndpoint | null>(null);
-  const [bindProjectId, setBindProjectId] = useState<number | "">("");
+  const [pageSize, setPageSize] = useState(20);
+  const [editing, setEditing] = useState<ModelEndpoint | null>();
+  const [formError, setFormError] = useState<string>();
+  const [deleting, setDeleting] = useState<ModelEndpoint>();
+  const [bindModel, setBindModel] = useState<ModelEndpoint>();
+  const [bindProjectId, setBindProjectId] = useState<number>();
   const [labelMapText, setLabelMapText] = useState("");
-  const [compatibility, setCompatibility] = useState<Compatibility | null>(null);
+  const [compatibility, setCompatibility] = useState<Compatibility>();
   const [unbinding, setUnbinding] = useState(false);
-
-  const [pendingCheck, setPendingCheck] = useState<{ modelId: number; checkId: string } | null>(null);
-  const reportedChecks = useRef(new Set<string>());
+  const [pendingCheck, setPendingCheck] = useState<{ modelId: number; checkId: string }>();
 
   const params = useMemo(
-    () => ({
-      q: query.trim() || undefined,
-      adapter: adapter === "" ? undefined : (adapter as "native_v1" | "ls_ml"),
-      status: status === "" ? undefined : (status as ModelStatus),
-      page,
-      page_size: pageSize,
-    }),
+    () => ({ q: query.trim() || undefined, adapter, status, page, page_size: pageSize }),
     [query, adapter, status, page, pageSize],
   );
-
   const modelsQuery = useModels(params, { enabled: canView });
-  const projectsQuery = useProjects({ page_size: 100 }, { enabled: canView });
+  const projectsQuery = useProjects({ page_size: 100 }, { enabled: canBind && !!bindModel });
+  const bindingQuery = useProjectModelBinding(bindProjectId, { enabled: canBind && !!bindModel });
+  const checkReport = useModelCheck(pendingCheck?.modelId, pendingCheck?.checkId, {
+    enabled: canManage && !!pendingCheck,
+  });
   const createModel = useCreateModel();
   const updateModel = useUpdateModel();
   const deleteModel = useDeleteModel();
@@ -132,515 +118,429 @@ export const ModelRegistryPage = () => {
   const checkCompatibility = useCheckCompatibility();
   const updateBinding = useUpdateModelBinding();
 
-  const bindingQuery = useProjectModelBinding(typeof bindProjectId === "number" ? bindProjectId : undefined, {
-    enabled: canView && bindModel !== null,
-  });
-
-  const checkReport = useModelCheck(pendingCheck?.modelId, pendingCheck?.checkId, { enabled: !!pendingCheck });
-
-  // 连通测试结束后刷新列表（健康状态、耗时、版本），每个 check_id 只提示一次。
   useEffect(() => {
-    const report = checkReport.data;
-    if (!report || !pendingCheck) return;
-    if (report.status !== "succeeded" && report.status !== "failed") return;
-    if (reportedChecks.current.has(report.check_id)) return;
-    reportedChecks.current.add(report.check_id);
+    if (canManage) return;
+    setEditing(undefined);
+    setDeleting(undefined);
+    setPendingCheck(undefined);
+  }, [canManage]);
 
-    void modelsQuery.refetch();
-    const model = modelsQuery.data?.results.find((item) => item.id === pendingCheck.modelId);
-    toast?.show({
-      message:
-        report.status === "succeeded"
-          ? t("models.checkPassed", { n: model?.latency_ms ?? 0 })
-          : t("models.checkFailed"),
-      type: report.status === "succeeded" ? ToastType.info : ToastType.error,
+  useEffect(() => {
+    if (canBind) return;
+    setBindModel(undefined);
+    setUnbinding(false);
+  }, [canBind]);
+
+  const { refetch: refetchModels } = modelsQuery;
+  useEffect(() => {
+    if (!canManage || !pendingCheck) return;
+    const status = checkReport.data?.status;
+    if (!checkReport.isError && status !== "succeeded" && status !== "failed") return;
+    setPendingCheck(undefined);
+    void refetchModels().then(({ data }) => {
+      if (status === "succeeded") {
+        const model = data?.results.find(({ id }) => id === pendingCheck.modelId);
+        notice.success({ message: t("models.checkPassed", { n: model?.latency_ms ?? 0 }) });
+      } else {
+        notice.error({ message: t("models.checkFailed") });
+      }
     });
-  }, [checkReport.data, pendingCheck, modelsQuery.data, t, toast]);
-
-  const projects = projectsQuery.data?.results ?? [];
-  const models = modelsQuery.data?.results ?? [];
-  const projectName = (id: number) => projects.find((project) => project.id === id)?.title ?? String(id);
-
-  const healthVariant = (model: ModelEndpoint) => {
-    if (!model.enabled) return "neutral" as const;
-    if (model.health === "healthy") return "positive" as const;
-    if (model.health === "unhealthy") return "negative" as const;
-    if (model.health === "stale") return "warning" as const;
-    return "neutral" as const;
-  };
-
-  const healthLabel = (model: ModelEndpoint) =>
-    model.enabled ? t(`models.health.${model.health}` as I18nKey) : t("models.disabled");
+  }, [canManage, checkReport.data, checkReport.isError, notice, pendingCheck, refetchModels, t]);
 
   const runCheck = async (model: ModelEndpoint) => {
     try {
-      const accepted = await startCheck.mutateAsync(model.id);
-      setPendingCheck({ modelId: model.id, checkId: accepted.check_id });
+      const { check_id } = await startCheck.mutateAsync(model.id);
+      setPendingCheck({ modelId: model.id, checkId: check_id });
     } catch (error) {
-      toast?.show({ message: errorMessage(error), type: ToastType.error });
+      notice.error({ message: errorMessage(error) });
     }
   };
 
-  const openCreate = () => {
-    setFormError(null);
-    setForm(emptyForm());
+  const openEditor = (model: ModelEndpoint | null) => {
+    setFormError(undefined);
+    setEditing(model);
   };
 
-  const openEdit = (model: ModelEndpoint) => {
-    setFormError(null);
-    setForm({
-      id: model.id,
-      name: model.name,
-      endpoint: model.endpoint ?? "",
-      adapter: model.adapter,
-      modelKey: model.model_key,
-      credentialRef: "",
-      enabled: model.enabled,
-      version: model.version,
-    });
-  };
-
-  const submitForm = async () => {
-    if (!form) return;
-    setFormError(null);
+  const submitForm = async (values: ModelFormValues) => {
+    if (!canManage || editing === undefined) return;
+    setFormError(undefined);
+    const credentialRef = values.credentialRef?.trim();
+    const patch = {
+      name: values.name.trim(),
+      endpoint: values.endpoint.trim(),
+      adapter: values.adapter,
+      model_key: values.modelKey.trim(),
+      enabled: values.enabled,
+      ...(credentialRef ? { credential_ref: credentialRef } : {}),
+    };
     try {
-      if (form.id === null) {
-        await createModel.mutateAsync({
-          name: form.name.trim(),
-          endpoint: form.endpoint.trim(),
-          adapter: form.adapter,
-          model_key: form.modelKey.trim(),
-          enabled: form.enabled,
-          ...(form.credentialRef.trim() ? { credential_ref: form.credentialRef.trim() } : {}),
-        });
-        toast?.show({ message: t("models.created", { name: form.name.trim() }), type: ToastType.info });
+      if (editing) {
+        await updateModel.mutateAsync({ id: editing.id, version: editing.version, patch });
       } else {
-        await updateModel.mutateAsync({
-          id: form.id,
-          version: form.version,
-          patch: {
-            name: form.name.trim(),
-            endpoint: form.endpoint.trim(),
-            adapter: form.adapter,
-            model_key: form.modelKey.trim(),
-            enabled: form.enabled,
-            ...(form.credentialRef.trim() ? { credential_ref: form.credentialRef.trim() } : {}),
-          },
-        });
-        toast?.show({ message: t("models.updated", { name: form.name.trim() }), type: ToastType.info });
+        await createModel.mutateAsync(patch);
       }
-      setForm(null);
+      notice.success({ message: t(editing ? "models.updated" : "models.created", { name: patch.name }) });
+      setEditing(undefined);
     } catch (error) {
       setFormError(errorMessage(error));
     }
   };
 
   const confirmDelete = async () => {
-    if (!deleting) return;
-    const target = deleting;
-    setDeleting(null);
+    if (!canManage || !deleting) return;
     try {
-      await deleteModel.mutateAsync({ id: target.id, version: target.version });
-      toast?.show({ message: t("models.deleted", { name: target.name }), type: ToastType.info });
+      await deleteModel.mutateAsync({ id: deleting.id, version: deleting.version });
+      notice.success({ message: t("models.deleted", { name: deleting.name }) });
+      setDeleting(undefined);
     } catch (error) {
-      toast?.show({ message: errorMessage(error), type: ToastType.error });
+      notice.error({ message: errorMessage(error) });
     }
+  };
+
+  const openBinding = (model: ModelEndpoint) => {
+    setBindModel(model);
+    setBindProjectId(undefined);
+    setLabelMapText("");
+    setCompatibility(undefined);
   };
 
   const runCompatibility = async () => {
-    if (!bindModel || typeof bindProjectId !== "number") return;
+    if (!canBind || !bindModel || bindProjectId === undefined) return;
     try {
       const result = await checkCompatibility.mutateAsync({ id: bindModel.id, projectId: bindProjectId });
       setCompatibility(result);
-      if (Object.keys(result.proposed_label_map).length && !labelMapText.trim()) {
-        setLabelMapText(
-          Object.entries(result.proposed_label_map)
-            .map(([key, value]) => `${key}=${value}`)
-            .join("\n"),
-        );
-      }
+      setLabelMapText((current) =>
+        current.trim()
+          ? current
+          : Object.entries(result.proposed_label_map)
+              .map(([key, value]) => `${key}=${value}`)
+              .join("\n"),
+      );
     } catch (error) {
-      setCompatibility(null);
-      toast?.show({ message: errorMessage(error), type: ToastType.error });
+      setCompatibility(undefined);
+      notice.error({ message: errorMessage(error) });
     }
   };
 
-  const parseLabelMap = (text: string): Record<string, string> => {
-    const labelMap: Record<string, string> = {};
-    for (const line of text.split("\n")) {
-      const [key, value] = line.split(/[:=]/).map((part) => (part ?? "").trim());
-      if (key && value) labelMap[key] = value;
-    }
-    return labelMap;
-  };
-
-  const submitBind = async () => {
-    if (!bindModel || typeof bindProjectId !== "number") return;
+  const submitBinding = async (unbind: boolean) => {
+    if (!canBind || !bindModel || bindProjectId === undefined) return;
     const labelMap = parseLabelMap(labelMapText);
     try {
-      await updateBinding.mutateAsync({
-        id: bindProjectId,
-        modelId: bindModel.id,
-        labelMap: Object.keys(labelMap).length ? labelMap : undefined,
-        expectedEndpointRevision: compatibility?.endpoint_revision ?? bindModel.version,
-      });
-      toast?.show({ message: t("models.bindDone"), type: ToastType.info });
-      setBindModel(null);
-      setCompatibility(null);
-    } catch (error) {
-      toast?.show({ message: errorMessage(error), type: ToastType.error });
-    }
-  };
-
-  const confirmUnbind = async () => {
-    if (typeof bindProjectId !== "number") return;
-    try {
-      await updateBinding.mutateAsync({ id: bindProjectId, modelId: null });
-      toast?.show({ message: t("models.unbound"), type: ToastType.info });
+      await updateBinding.mutateAsync(
+        unbind
+          ? { id: bindProjectId, modelId: null }
+          : {
+              id: bindProjectId,
+              modelId: bindModel.id,
+              labelMap: Object.keys(labelMap).length ? labelMap : undefined,
+              expectedEndpointRevision: compatibility?.endpoint_revision ?? bindModel.version,
+            },
+      );
+      notice.success({ message: t(unbind ? "models.unbound" : "models.bindDone") });
       setUnbinding(false);
-      setBindModel(null);
-      setCompatibility(null);
+      setBindModel(undefined);
     } catch (error) {
-      toast?.show({ message: errorMessage(error), type: ToastType.error });
+      notice.error({ message: errorMessage(error) });
     }
   };
 
-  const columns = useMemo<ExtendedDataTableColumnDef<ModelEndpoint>[]>(
-    () => [
-      {
-        id: "name",
-        header: t("models.column.name"),
-        size: 210,
-        cell: ({ row }) => (
-          <div className="flex flex-col gap-tightest">
-            <span className="font-medium truncate">{row.original.name}</span>
-            <span className="text-xs text-neutral-content-subtler truncate">{row.original.endpoint ?? "—"}</span>
-          </div>
-        ),
-      },
-      {
-        id: "adapter",
-        header: t("models.column.adapter"),
-        size: 120,
-        cell: ({ row }) => (
-          <Badge variant="neutral" look="ghost">
-            {t(`models.adapter.${row.original.adapter}` as I18nKey)}
-          </Badge>
-        ),
-      },
-      {
-        id: "capabilities",
-        header: t("models.column.capabilities"),
-        size: 152,
-        cell: ({ row }) => (
-          <div className="flex flex-wrap gap-tightest">
-            {row.original.capabilities.control_types.length === 0 ? (
-              <span className="text-neutral-content-subtler">—</span>
-            ) : (
-              row.original.capabilities.control_types.map((type) => (
-                <Badge key={type} variant="primary" look="ghost">
-                  {t(TASK_LABEL[type] ?? "models.task.generic")}
-                </Badge>
-              ))
-            )}
-          </div>
-        ),
-      },
-      {
-        id: "version",
-        header: t("models.column.version"),
-        size: 108,
-        cell: ({ row }) => (
-          <div className="flex flex-col">
-            <span className="truncate">{row.original.model_version ?? "—"}</span>
-            <span className="text-xs text-neutral-content-subtler">
-              {t("models.bound", { n: row.original.bound_project_count })}
-            </span>
-          </div>
-        ),
-      },
-      {
-        id: "health",
-        header: t("models.column.health"),
-        size: 155,
-        cell: ({ row }) => (
-          <div className="flex flex-col gap-tightest">
-            <div className="flex items-center gap-tightest">
-              <Badge variant={healthVariant(row.original)}>{healthLabel(row.original)}</Badge>
-              {row.original.latency_ms !== null && (
-                <span className="text-xs text-neutral-content-subtle">
-                  {t("models.latency", { n: row.original.latency_ms })}
-                </span>
-              )}
-            </div>
-            {row.original.health === "stale" && (
-              <span className="text-xs text-warning-content">{t("models.staleHint")}</span>
-            )}
-            {row.original.checked_at && (
-              <span className="text-xs text-neutral-content-subtler">{formatDateTime(row.original.checked_at)}</span>
-            )}
-          </div>
-        ),
-      },
-      {
-        id: "actions",
-        header: t("common.actions"),
-        size: 220,
-        cell: ({ row }) => (
-          <div className="flex flex-wrap items-center gap-tightest">
-            {canManage && (
-              <Button
-                size="small"
-                look="ghost"
-                variant="neutral"
-                className="px-tightest h-6"
-                onClick={() => runCheck(row.original)}
-                disabled={startCheck.isPending}
-                aria-label={`${row.original.name} ${t("models.check")}`}
-                data-testid={`mzs-model-check-${row.original.id}`}
-              >
-                <ArrowsClockwiseIcon className="w-4 h-4" />
-              </Button>
-            )}
-            {canBind && (
-              <RowAction
-                onClick={() => {
-                  setBindModel(row.original);
-                  setBindProjectId("");
-                  setLabelMapText("");
-                  setCompatibility(null);
-                }}
-                testId={`mzs-model-bind-${row.original.id}`}
-              >
-                {t("models.bind")}
-              </RowAction>
-            )}
-            {canManage && (
-              <RowAction onClick={() => openEdit(row.original)} testId={`mzs-model-edit-${row.original.id}`}>
-                {t("common.edit")}
-              </RowAction>
-            )}
-            {canManage && (
-              <RowAction
-                danger
-                onClick={() => setDeleting(row.original)}
-                testId={`mzs-model-delete-${row.original.id}`}
-              >
-                {t("common.delete")}
-              </RowAction>
-            )}
-          </div>
-        ),
-      },
-    ],
-    [t, canManage, canBind, startCheck.isPending],
-  );
-
-  if (accessLoading) return <LoadingState rows={6} />;
+  if (accessLoading) return <Skeleton active />;
   if (!canView) return <NoPermissionState />;
 
-  const data = modelsQuery.data;
+  const models = modelsQuery.data?.results ?? [];
+  const projects = projectsQuery.data?.results ?? [];
+  const currentBinding = bindingQuery.data;
+  const currentModelName =
+    currentBinding &&
+    (models.find(({ id }) => id === currentBinding.model_id)?.name ?? String(currentBinding.model_id));
+  const bindingBusy = checkCompatibility.isLoading || updateBinding.isLoading;
+  const adapterOptions = ADAPTERS.map((value) => ({ value, label: t(`models.adapter.${value}`) }));
+  const healthLabel = (value: ModelStatus) =>
+    value === "disabled" ? t("models.disabled") : t(`models.health.${value}`);
+  const required = [{ required: true, whitespace: true, message: t("common.required") }];
+  const columns: TableColumnsType<ModelEndpoint> = [
+    {
+      title: t("models.column.name"),
+      key: "name",
+      width: 240,
+      render: (_, model) => (
+        <Flex vertical>
+          <Typography.Text strong>{model.name}</Typography.Text>
+          {canManage && (
+            <Typography.Text type="secondary" ellipsis>
+              {model.endpoint ?? "—"}
+            </Typography.Text>
+          )}
+        </Flex>
+      ),
+    },
+    {
+      title: t("models.column.adapter"),
+      key: "adapter",
+      render: (_, model) => <StatusTag>{t(`models.adapter.${model.adapter}`)}</StatusTag>,
+    },
+    {
+      title: t("models.column.capabilities"),
+      key: "capabilities",
+      render: (_, model) =>
+        model.capabilities.control_types.length ? (
+          <Flex wrap gap={4}>
+            {model.capabilities.control_types.map((type) => (
+              <StatusTag key={type} tone="processing">
+                {t(TASK_LABEL[type as keyof typeof TASK_LABEL] ?? "models.task.generic")}
+              </StatusTag>
+            ))}
+          </Flex>
+        ) : (
+          "—"
+        ),
+    },
+    {
+      title: t("models.column.version"),
+      key: "version",
+      render: (_, model) => (
+        <Flex vertical>
+          <Typography.Text>{model.model_version ?? "—"}</Typography.Text>
+          <Typography.Text type="secondary">{t("models.bound", { n: model.bound_project_count })}</Typography.Text>
+        </Flex>
+      ),
+    },
+    {
+      title: t("models.column.health"),
+      key: "health",
+      render: (_, model) => (
+        <Flex vertical gap={4}>
+          <Flex align="center" wrap gap={4}>
+            <StatusTag tone={model.enabled ? HEALTH_TONES[model.health] : "neutral"}>
+              {healthLabel(model.enabled ? model.health : "disabled")}
+            </StatusTag>
+            {model.latency_ms !== null && (
+              <Typography.Text type="secondary">{t("models.latency", { n: model.latency_ms })}</Typography.Text>
+            )}
+          </Flex>
+          {model.health === "stale" && <Typography.Text type="warning">{t("models.staleHint")}</Typography.Text>}
+          {model.checked_at && <Typography.Text type="secondary">{formatDateTime(model.checked_at)}</Typography.Text>}
+        </Flex>
+      ),
+    },
+  ];
+  if (canManage || canBind) {
+    columns.push({
+      title: t("common.actions"),
+      key: "actions",
+      width: canManage ? 220 : undefined,
+      render: (_, model) => (
+        <Flex wrap align="center">
+          {canManage && (
+            <Button
+              type="text"
+              size="small"
+              icon={<ReloadOutlined />}
+              onClick={() => runCheck(model)}
+              disabled={startCheck.isLoading || !!pendingCheck}
+              loading={pendingCheck?.modelId === model.id}
+              aria-label={`${model.name} ${t("models.check")}`}
+              data-testid={`mzs-model-check-${model.id}`}
+            />
+          )}
+          {canBind && (
+            <Button
+              type="link"
+              size="small"
+              onClick={() => openBinding(model)}
+              data-testid={`mzs-model-bind-${model.id}`}
+            >
+              {t("models.bind")}
+            </Button>
+          )}
+          {canManage && (
+            <Button
+              type="link"
+              size="small"
+              onClick={() => openEditor(model)}
+              data-testid={`mzs-model-edit-${model.id}`}
+            >
+              {t("common.edit")}
+            </Button>
+          )}
+          {canManage && (
+            <Button
+              type="link"
+              size="small"
+              danger
+              onClick={() => setDeleting(model)}
+              data-testid={`mzs-model-delete-${model.id}`}
+            >
+              {t("common.delete")}
+            </Button>
+          )}
+        </Flex>
+      ),
+    });
+  }
 
   return (
-    <PageLayout
-      title={t("models.title")}
-      description={t("models.description")}
-      actions={
-        canManage ? (
-          <Button onClick={openCreate} data-testid="mzs-model-create">
-            {t("models.create")}
-          </Button>
-        ) : undefined
-      }
-      filters={
-        <>
-          <SearchInput
-            size="small"
-            value={query}
-            placeholder={t("models.search")}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setPage(1);
-            }}
-            data-testid="mzs-model-search"
-          />
-          <Select
-            size="small"
-            value={adapter}
-            options={[
-              { value: "", label: t("models.filter.adapter") },
-              ...ADAPTERS.map((value) => ({ value, label: t(`models.adapter.${value}` as I18nKey) })),
-            ]}
-            onChange={(value: string) => {
-              setAdapter(value);
-              setPage(1);
-            }}
-            dataTestid="mzs-model-adapter-filter"
-            aria-label={t("models.column.adapter")}
-          />
-          <Select
-            size="small"
-            value={status}
-            options={[
-              { value: "", label: t("models.filter.status") },
-              ...STATUSES.map((value) => ({
-                value,
-                label: value === "disabled" ? t("models.disabled") : t(`models.health.${value}` as I18nKey),
-              })),
-            ]}
-            onChange={(value: string) => {
-              setStatus(value);
-              setPage(1);
-            }}
-            dataTestid="mzs-model-status-filter"
-            aria-label={t("models.column.health")}
-          />
-        </>
-      }
-      footer={
-        data ? (
-          <TableFooter
-            total={data.count}
-            page={page}
-            pageSize={pageSize}
-            onPageChange={setPage}
-            onPageSizeChange={(next) => {
-              setPageSize(next);
-              setPage(1);
-            }}
-          />
-        ) : undefined
-      }
-    >
-      {modelsQuery.isLoading ? (
-        <LoadingState rows={5} />
-      ) : modelsQuery.isError ? (
-        <ErrorState error={modelsQuery.error} onRetry={() => modelsQuery.refetch()} />
-      ) : (
-        <DataTable
-          data={models}
-          columns={columns}
-          enableSorting={false}
-          layoutScroll="page"
-          getRowId={(row) => String(row.id)}
-          emptyState={{ title: t("state.empty.title"), description: t("state.empty.description") }}
-          dataTestId="mzs-models-table"
+    <div className={layout.pageStack}>
+      {noticeHolder}
+      <PageHeader
+        title={t("models.title")}
+        description={t("models.description")}
+        actions={
+          canManage && (
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={() => openEditor(null)}
+              data-testid="mzs-model-create"
+            >
+              {t("models.create")}
+            </Button>
+          )
+        }
+      />
+      <FilterBar label={t("models.title")}>
+        <Input.Search
+          allowClear
+          value={query}
+          aria-label={t("models.search")}
+          placeholder={t("models.search")}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setPage(1);
+          }}
+          data-testid="mzs-model-search"
         />
+        <Select
+          allowClear
+          value={adapter}
+          options={adapterOptions}
+          placeholder={t("models.filter.adapter")}
+          onChange={(value) => {
+            setAdapter(value);
+            setPage(1);
+          }}
+          aria-label={t("models.column.adapter")}
+          data-testid="mzs-model-adapter-filter"
+          style={{ minWidth: 160 }}
+        />
+        <Select
+          allowClear
+          value={status}
+          options={STATUSES.map((value) => ({ value, label: healthLabel(value) }))}
+          placeholder={t("models.filter.status")}
+          onChange={(value) => {
+            setStatus(value);
+            setPage(1);
+          }}
+          aria-label={t("models.column.health")}
+          data-testid="mzs-model-status-filter"
+          style={{ minWidth: 140 }}
+        />
+      </FilterBar>
+      {modelsQuery.isError ? (
+        <Alert
+          showIcon
+          type="error"
+          message={errorMessage(modelsQuery.error)}
+          action={<Button onClick={() => refetchModels()}>{t("common.retry")}</Button>}
+        />
+      ) : (
+        <div data-testid={modelsQuery.data ? "mzs-models-table" : undefined}>
+          <DataTable
+            rowKey="id"
+            dataSource={models}
+            columns={columns}
+            loading={modelsQuery.isFetching}
+            scroll={{ x: 850 }}
+            locale={{
+              emptyText: modelsQuery.isLoading ? null : (
+                <EmptyState
+                  description={
+                    <Flex vertical>
+                      <Typography.Text>{t("state.empty.title")}</Typography.Text>
+                      <Typography.Text type="secondary">{t("state.empty.description")}</Typography.Text>
+                    </Flex>
+                  }
+                />
+              ),
+            }}
+            pagination={{
+              current: page,
+              pageSize,
+              total: modelsQuery.data?.count ?? 0,
+              showSizeChanger: true,
+              pageSizeOptions: [10, 20, 50, 100],
+              onChange: (nextPage, nextSize) => {
+                setPage(nextSize === pageSize ? nextPage : 1);
+                setPageSize(nextSize);
+              },
+            }}
+          />
+        </div>
       )}
 
-      <ModalWindow
-        open={form !== null}
-        onOpenChange={(open) => {
-          if (!open) setForm(null);
-        }}
-        title={form?.id === null ? t("models.createTitle") : t("models.editTitle")}
-        size="small"
-        dataTestId="mzs-model-modal"
-        footer={
-          <div className="flex justify-end gap-tight">
-            <Button look="outlined" variant="neutral" onClick={() => setForm(null)}>
+      {canManage && editing !== undefined && (
+        <FormModal<ModelFormValues>
+          open
+          title={t(editing ? "models.editTitle" : "models.createTitle")}
+          okText={t("common.save")}
+          cancelText={t("common.cancel")}
+          loading={createModel.isLoading || updateModel.isLoading}
+          onCancel={() => setEditing(undefined)}
+          onSubmit={submitForm}
+          formProps={{
+            initialValues: editing
+              ? {
+                  name: editing.name,
+                  endpoint: editing.endpoint ?? "",
+                  adapter: editing.adapter,
+                  modelKey: editing.model_key,
+                  enabled: editing.enabled,
+                }
+              : NEW_MODEL,
+          }}
+        >
+          <Form.Item name="name" label={t("models.field.name")} rules={required}>
+            <Input data-testid="mzs-model-name" />
+          </Form.Item>
+          <Form.Item name="endpoint" label={t("models.field.endpoint")} rules={required}>
+            <Input placeholder="http://127.0.0.1:9091" data-testid="mzs-model-endpoint" />
+          </Form.Item>
+          <Form.Item name="adapter" label={t("models.field.adapter")}>
+            <Select options={adapterOptions} data-testid="mzs-model-adapter" />
+          </Form.Item>
+          <Form.Item name="modelKey" label={t("models.field.modelKey")} rules={required}>
+            <Input data-testid="mzs-model-key" />
+          </Form.Item>
+          <Form.Item name="credentialRef" label={t("models.field.credential")} extra={t("models.credentialHint")}>
+            <Input data-testid="mzs-model-credential" />
+          </Form.Item>
+          <Form.Item name="enabled" label={t("models.field.enabled")} valuePropName="checked">
+            <Switch data-testid="mzs-model-enabled" />
+          </Form.Item>
+          {formError && <Alert type="error" showIcon message={formError} data-testid="mzs-model-form-error" />}
+        </FormModal>
+      )}
+
+      {canBind && bindModel && (
+        <Modal
+          open
+          title={t("models.bindTitle")}
+          maskClosable={false}
+          keyboard={!bindingBusy}
+          closable={!bindingBusy}
+          onCancel={() => {
+            if (!bindingBusy) setBindModel(undefined);
+          }}
+          footer={[
+            <Button key="cancel" disabled={bindingBusy} onClick={() => setBindModel(undefined)}>
               {t("common.cancel")}
-            </Button>
-            <Button
-              onClick={submitForm}
-              waiting={createModel.isPending || updateModel.isPending}
-              data-testid="mzs-model-save"
-            >
-              {t("common.save")}
-            </Button>
-          </div>
-        }
-      >
-        {form && (
-          <div className="flex flex-col gap-wide">
-            <label className="flex flex-col gap-tightest text-sm">
-              <span>
-                {t("models.field.name")} <span className="text-negative-content">*</span>
-              </span>
-              <Input
-                value={form.name}
-                onChange={(event) => setForm({ ...form, name: event.target.value })}
-                data-testid="mzs-model-name"
-              />
-            </label>
-
-            <label className="flex flex-col gap-tightest text-sm">
-              <span>
-                {t("models.field.endpoint")} <span className="text-negative-content">*</span>
-              </span>
-              <Input
-                value={form.endpoint}
-                placeholder="http://127.0.0.1:9091"
-                onChange={(event) => setForm({ ...form, endpoint: event.target.value })}
-                data-testid="mzs-model-endpoint"
-              />
-            </label>
-
-            <label className="flex flex-col gap-tightest text-sm">
-              <span>{t("models.field.adapter")}</span>
-              <Select
-                value={form.adapter}
-                options={ADAPTERS.map((value) => ({ value, label: t(`models.adapter.${value}` as I18nKey) }))}
-                onChange={(value: "native_v1" | "ls_ml") => setForm({ ...form, adapter: value })}
-                dataTestid="mzs-model-adapter"
-                aria-label={t("models.field.adapter")}
-              />
-            </label>
-
-            <label className="flex flex-col gap-tightest text-sm">
-              <span>
-                {t("models.field.modelKey")} <span className="text-negative-content">*</span>
-              </span>
-              <Input
-                value={form.modelKey}
-                onChange={(event) => setForm({ ...form, modelKey: event.target.value })}
-                data-testid="mzs-model-key"
-              />
-            </label>
-
-            <label className="flex flex-col gap-tightest text-sm">
-              <span>{t("models.field.credential")}</span>
-              <Input
-                value={form.credentialRef}
-                onChange={(event) => setForm({ ...form, credentialRef: event.target.value })}
-                data-testid="mzs-model-credential"
-              />
-              <span className="text-xs text-neutral-content-subtler">{t("models.credentialHint")}</span>
-            </label>
-
-            <Toggle
-              checked={form.enabled}
-              onChange={(event) => setForm({ ...form, enabled: event.target.checked })}
-              label={t("models.field.enabled")}
-              data-testid="mzs-model-enabled"
-            />
-
-            {formError && (
-              <p className="text-sm text-negative-content" role="alert" data-testid="mzs-model-form-error">
-                {formError}
-              </p>
-            )}
-          </div>
-        )}
-      </ModalWindow>
-
-      <ModalWindow
-        open={bindModel !== null}
-        onOpenChange={(open) => {
-          if (!open) setBindModel(null);
-        }}
-        title={t("models.bindTitle")}
-        size="small"
-        dataTestId="mzs-model-bind-modal"
-        footer={
-          <div className="flex justify-end gap-tight">
-            <Button look="outlined" variant="neutral" onClick={() => setBindModel(null)}>
-              {t("common.cancel")}
-            </Button>
-            {bindingQuery.data && typeof bindProjectId === "number" ? (
+            </Button>,
+            currentBinding ? (
               <Button
-                variant="negative"
-                look="outlined"
+                key="unbind"
+                danger
+                disabled={bindingBusy}
                 onClick={() => setUnbinding(true)}
                 data-testid="mzs-model-unbind"
               >
@@ -648,123 +548,135 @@ export const ModelRegistryPage = () => {
               </Button>
             ) : (
               <Button
-                onClick={submitBind}
-                waiting={updateBinding.isPending}
-                disabled={compatibility ? !compatibility.compatible : false}
+                key="bind"
+                type="primary"
+                onClick={() => submitBinding(false)}
+                loading={updateBinding.isLoading}
+                disabled={
+                  bindProjectId === undefined ||
+                  !bindingQuery.isSuccess ||
+                  bindingBusy ||
+                  compatibility?.compatible === false
+                }
                 data-testid="mzs-model-bind-confirm"
               >
                 {t("models.bindConfirm")}
               </Button>
-            )}
-          </div>
-        }
-      >
-        {bindModel && (
-          <div className="flex flex-col gap-wide">
-            <label className="flex flex-col gap-tightest text-sm">
-              <span>{t("models.bindProject")}</span>
+            ),
+          ]}
+        >
+          <Form layout="vertical" disabled={bindingBusy}>
+            <Form.Item label={t("models.bindProject")} htmlFor="mzs-model-bind-project">
               <Select
+                id="mzs-model-bind-project"
                 value={bindProjectId}
-                options={[
-                  { value: "" as const, label: t("models.bindProjectPlaceholder") },
-                  ...projects.map((project) => ({ value: project.id, label: project.title })),
-                ]}
-                onChange={(value: number | "") => {
+                placeholder={t("models.bindProjectPlaceholder")}
+                loading={projectsQuery.isFetching}
+                options={projects.map(({ id, title }) => ({ value: id, label: title }))}
+                onChange={(value) => {
                   setBindProjectId(value);
-                  setCompatibility(null);
+                  setCompatibility(undefined);
+                  setLabelMapText("");
                 }}
-                dataTestid="mzs-model-bind-project"
-                aria-label={t("models.bindProject")}
+                data-testid="mzs-model-bind-project"
               />
-            </label>
-
-            {typeof bindProjectId === "number" && bindingQuery.data && (
-              <p className="text-sm" data-testid="mzs-model-bind-current">
-                {t("models.bindCurrent", { name: projectName(bindingQuery.data.model_id) })}
-              </p>
+            </Form.Item>
+            {projectsQuery.isError && (
+              <Alert
+                type="error"
+                message={errorMessage(projectsQuery.error)}
+                action={<Button onClick={() => projectsQuery.refetch()}>{t("common.retry")}</Button>}
+              />
             )}
-
-            <div className="flex flex-col gap-tightest">
-              <span className="text-sm">{t("models.bindLabelMap")}</span>
-              <textarea
-                className="min-h-[80px] rounded-small border border-neutral-border bg-neutral-surface p-tight text-sm"
+            {bindingQuery.isError && (
+              <Alert
+                type="error"
+                message={errorMessage(bindingQuery.error)}
+                action={<Button onClick={() => bindingQuery.refetch()}>{t("common.retry")}</Button>}
+              />
+            )}
+            {currentBinding && (
+              <p data-testid="mzs-model-bind-current">{t("models.bindCurrent", { name: currentModelName })}</p>
+            )}
+            <Form.Item
+              label={t("models.bindLabelMap")}
+              htmlFor="mzs-model-label-map"
+              extra={t("models.bindLabelMapHint")}
+            >
+              <Input.TextArea
+                id="mzs-model-label-map"
+                rows={3}
                 value={labelMapText}
                 placeholder="车辆=car"
                 onChange={(event) => setLabelMapText(event.target.value)}
                 data-testid="mzs-model-label-map"
               />
-              <span className="text-xs text-neutral-content-subtler">{t("models.bindLabelMapHint")}</span>
-            </div>
-
-            <div className="flex items-center gap-tight">
+            </Form.Item>
+            <Flex vertical gap={8} align="start">
               <Button
-                look="outlined"
-                size="small"
-                variant="neutral"
-                leading={<LinkIcon className="w-4 h-4" />}
+                icon={<LinkOutlined />}
                 onClick={runCompatibility}
-                disabled={typeof bindProjectId !== "number"}
+                loading={checkCompatibility.isLoading}
+                disabled={bindProjectId === undefined}
                 data-testid="mzs-model-compat-check"
               >
                 {t("models.bindCheck")}
               </Button>
               {compatibility && (
-                <span
-                  className={`text-sm ${compatibility.compatible ? "text-positive-content" : "text-negative-content"}`}
+                <Alert
+                  showIcon
+                  type={compatibility.compatible ? "success" : "error"}
                   data-testid="mzs-model-compat-result"
-                >
-                  {compatibility.compatible
-                    ? t("models.bindCompatible", { count: compatibility.capabilities.control_types.length })
-                    : t("models.bindIncompatible", {
-                        reason: compatibility.issues.map((issue) => issue.message).join("；"),
-                      })}
-                </span>
+                  message={
+                    compatibility.compatible
+                      ? t("models.bindCompatible", { count: compatibility.capabilities.control_types.length })
+                      : t("models.bindIncompatible", {
+                          reason: compatibility.issues.map((issue) => issue.message).join("；"),
+                        })
+                  }
+                />
               )}
-            </div>
-          </div>
-        )}
-      </ModalWindow>
+            </Flex>
+          </Form>
+        </Modal>
+      )}
 
-      <ConfirmDialog
-        open={unbinding}
-        onOpenChange={(open) => {
-          if (!open) setUnbinding(false);
-        }}
-        title={t("models.unbind")}
-        okText={t("models.unbind")}
-        cancelText={t("common.cancel")}
-        buttonLook="negative"
-        onOk={confirmUnbind}
-        dataTestId="mzs-model-unbind-dialog"
-      >
-        {bindModel && typeof bindProjectId === "number"
-          ? t("models.unbindConfirm", { model: bindModel.name, project: projectName(bindProjectId) })
-          : ""}
-      </ConfirmDialog>
-
-      <ConfirmDialog
-        open={deleting !== null}
-        onOpenChange={(open) => {
-          if (!open) setDeleting(null);
-        }}
-        title={t("models.deleteTitle")}
-        okText={t("common.delete")}
-        cancelText={t("common.cancel")}
-        buttonLook="negative"
-        onOk={confirmDelete}
-        dataTestId="mzs-model-delete-dialog"
-      >
-        {deleting ? (
-          <span className="flex flex-col gap-tight">
-            <span>{t("models.deleteConfirm", { name: deleting.name })}</span>
+      {canBind && bindModel && bindProjectId !== undefined && (
+        <DangerConfirm
+          open={unbinding}
+          title={t("models.unbind")}
+          confirmText={t("models.unbind")}
+          cancelText={t("common.cancel")}
+          loading={updateBinding.isLoading}
+          onConfirm={() => submitBinding(true)}
+          onCancel={() => setUnbinding(false)}
+        >
+          {t("models.unbindConfirm", {
+            model: currentModelName ?? bindModel.name,
+            project: projects.find(({ id }) => id === bindProjectId)?.title ?? String(bindProjectId),
+          })}
+        </DangerConfirm>
+      )}
+      {canManage && deleting && (
+        <DangerConfirm
+          open
+          title={t("models.deleteTitle")}
+          confirmText={t("common.delete")}
+          cancelText={t("common.cancel")}
+          loading={deleteModel.isLoading}
+          onConfirm={confirmDelete}
+          onCancel={() => setDeleting(undefined)}
+        >
+          <Flex vertical gap={8}>
+            <Typography.Text>{t("models.deleteConfirm", { name: deleting.name })}</Typography.Text>
             {deleting.bound_project_count > 0 && (
-              <span className="text-negative-content">
+              <Typography.Text type="danger">
                 {t("models.deleteBoundHint", { n: deleting.bound_project_count })}
-              </span>
+              </Typography.Text>
             )}
-          </span>
-        ) : null}
-      </ConfirmDialog>
-    </PageLayout>
+          </Flex>
+        </DangerConfirm>
+      )}
+    </div>
   );
 };

@@ -1362,6 +1362,14 @@ class MockServer {
     return "projects.purge";
   }
 
+  private visibleJob(job: Job): Job {
+    const data = clone(job);
+    if (!this.permissions().includes(this.jobDomainPermission(job.kind))) {
+      data.allowed_actions = data.allowed_actions.filter((action) => action === "dismiss");
+    }
+    return data;
+  }
+
   private jobs(
     method: string,
     rest: string[],
@@ -1395,7 +1403,7 @@ class MockServer {
         return {
           status: 200,
           data: paginate(
-            filtered.map((job) => clone(job)),
+            filtered.map((job) => this.visibleJob(job)),
             params,
           ),
           version: null,
@@ -1422,8 +1430,9 @@ class MockServer {
 
     if (sub === "actions" && method === "POST") {
       this.requirePermission("jobs.view");
-      this.requirePermission(this.jobDomainPermission(job.kind));
+      if (!this.jobVisible(job)) fail(404, "NOT_FOUND", "job not found");
       const action = String(body.action ?? "") as JobActionCode;
+      if (action !== "dismiss") this.requirePermission(this.jobDomainPermission(job.kind));
       const allowed = job.allowed_actions.length ? job.allowed_actions : this.allowedActions(job);
       if (!["pause", "resume", "cancel", "retry", "dismiss"].includes(action)) {
         fail(400, "INVALID_PARAMETER", "unknown action", { action: ["动作不合法"] });
@@ -1470,7 +1479,7 @@ class MockServer {
       this.requirePermission("jobs.view");
       if (!this.jobVisible(job)) fail(404, "NOT_FOUND", "job not found");
       this.advanceJob(job);
-      return { status: 200, data: clone(job), version: job.version };
+      return { status: 200, data: this.visibleJob(job), version: job.version };
     }
 
     fail(400, "INVALID_PARAMETER", `method ${method} not allowed`);

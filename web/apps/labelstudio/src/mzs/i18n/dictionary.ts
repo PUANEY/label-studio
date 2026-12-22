@@ -296,6 +296,7 @@ export const zhCN = {
   "settings.prelabel.title": "智能预标注设置",
   "settings.prelabel.hint": "配置模型、触发时机与置信度策略，让高置信度结果自动完成标注。",
   "settings.prelabel.gotoRegistry": "去模型仓库接入",
+  "settings.prelabel.reloadPolicy": "放弃当前修改并加载最新策略",
   "settings.prelabel.noModel": "模型仓库中暂无支持该输入的已连接模型，请先在模型仓库接入合适的模型。",
   "settings.prelabel.off": "已关闭",
   "settings.prelabel.on": "已开启",
@@ -897,6 +898,7 @@ export const enUS: Record<I18nKey, string> = {
   "settings.prelabel.hint":
     "Configure the model, trigger and confidence policy so high-confidence results complete annotations.",
   "settings.prelabel.gotoRegistry": "Open the model registry",
+  "settings.prelabel.reloadPolicy": "Discard changes and load latest policy",
   "settings.prelabel.noModel":
     "No connected model in the registry supports this input yet. Connect a suitable model first.",
   "settings.prelabel.off": "Off",

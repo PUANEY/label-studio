@@ -79,6 +79,7 @@ if (typeof window === "undefined") {
 (globalThis as any).FocusEvent = (window as any).FocusEvent;
 (globalThis as any).WheelEvent = (window as any).WheelEvent;
 (globalThis as any).SVGElement = (window as any).SVGElement;
+(globalThis as any).ShadowRoot = (window as any).ShadowRoot;
 (globalThis as any).HTMLIFrameElement = (window as any).HTMLIFrameElement;
 (globalThis as any).HTMLInputElement = (window as any).HTMLInputElement;
 (globalThis as any).HTMLTextAreaElement = (window as any).HTMLTextAreaElement;

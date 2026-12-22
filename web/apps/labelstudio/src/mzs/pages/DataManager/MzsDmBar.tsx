@@ -7,7 +7,8 @@
  * - 开始标注复用 DM 既有的 startLabelStream；智能标注打开预标注触发弹窗。
  */
 
-import { useEffect, useReducer, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { observer } from "mobx-react";
 import { Button, useToast, ToastType } from "@humansignal/ui";
 import { PlayIcon, SparkleIcon } from "@phosphor-icons/react";
@@ -96,14 +97,55 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle }: MzsDmBarProps
   const focus = dm.focus;
   const taskId = focus?.task?.id;
   const taskGeneration = focus?.taskGeneration;
+  const navigationGeneration = focus?.generation;
+  const mode = dm.store?.mode ?? "explorer";
   const context = `${projectId}:${taskId}:${taskGeneration}`;
+  const editorTaskId = taskId == null ? undefined : Number(taskId);
+  const showEditorEntry = canRunPrelabel && mode !== "explorer" && Number.isSafeInteger(editorTaskId);
+  const anchor = useRef<HTMLSpanElement>(null);
+  const [focusBar, setFocusBar] = useState<HTMLElement | null>(null);
+  const editorSession = useMemo(
+    () =>
+      showEditorEntry && !focus?.busy
+        ? { dm, focus, taskId, taskGeneration, navigationGeneration, mode, context }
+        : undefined,
+    [showEditorEntry, dm, focus, focus?.busy, taskId, taskGeneration, navigationGeneration, mode, context],
+  );
+  const currentEditor = useRef(editorSession);
+  const [editorDialog, setEditorDialog] = useState<typeof editorSession>();
+
+  useLayoutEffect(() => {
+    currentEditor.current = editorSession;
+    setEditorDialog((open) => (open === editorSession ? open : undefined));
+    return () => {
+      currentEditor.current = undefined;
+    };
+  }, [editorSession]);
+
+  // DM mounts its native focus bar in a separate React root.
+  useLayoutEffect(() => {
+    const wrapper = anchor.current?.parentElement;
+    setFocusBar(null);
+    if (!wrapper || !showEditorEntry) return;
+    let target: HTMLElement | null = null;
+    const locate = () => {
+      if (target && wrapper.contains(target)) return;
+      target = wrapper.querySelector<HTMLElement>('[data-testid="mzs-focus"]');
+      setFocusBar(target);
+    };
+    locate();
+    const observer = new MutationObserver(locate);
+    observer.observe(wrapper, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [dm, showEditorEntry]);
+
   const prelabelPolicy = usePrelabelPolicy(projectId, { enabled: taskId != null && canRunPrelabel });
   const jobStartContext = useRef<string>();
   const openedPrelabelKey = useRef<string>();
   type TrackedJob = { id: string; context?: string };
   const [manual, setManual] = useState<TrackedJob>();
   const [opened, setOpened] = useState<TrackedJob>();
-  const { data: manualJob } = useJob(manual?.id);
+  const { data: manualJob } = useJob(manual && (!manual.context || manual.context === context) ? manual.id : undefined);
   const { data: openedJob } = useJob(opened?.context === context ? opened.id : undefined);
   const completed = (tracked?: TrackedJob, job?: Job) =>
     job &&
@@ -177,7 +219,6 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle }: MzsDmBarProps
   const store = dm.store;
   const project = store?.project;
   const view = store?.currentView;
-  const mode = store?.mode ?? "explorer";
   const total = store?.taskStore?.total ?? 0;
 
   // 筛选保存在 DM 视图中；刷新、切换视图或在原生筛选器中清除后仍以实际值为准。
@@ -237,7 +278,55 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle }: MzsDmBarProps
     }
   };
 
-  if (mode !== "explorer") return null;
+  if (mode !== "explorer") {
+    return (
+      <>
+        <span ref={anchor} hidden />
+        {showEditorEntry &&
+          focusBar &&
+          createPortal(
+            <Button
+              size="small"
+              look="outlined"
+              variant="neutral"
+              disabled={!editorSession}
+              onClick={() => setEditorDialog(editorSession)}
+              leading={<SparkleIcon />}
+              data-testid="mzs-dm-editor-prelabel"
+            >
+              {t("dm.prelabel")}
+            </Button>,
+            focusBar,
+          )}
+        {editorSession && editorDialog === editorSession && (
+          <PrelabelTriggerModal
+            projectId={projectId}
+            projectTitle={projectTitle}
+            taskId={editorTaskId}
+            open
+            onOpenChange={(open) => {
+              if (!open) setEditorDialog((dialog) => (dialog === editorSession ? undefined : dialog));
+            }}
+            onSubmitted={(id) => {
+              // The request can resolve before React commits a navigation render.
+              const { dm, focus, mode, taskId, taskGeneration, navigationGeneration, context } = editorSession;
+              if (
+                currentEditor.current === editorSession &&
+                dm.focus === focus &&
+                dm.store?.mode === mode &&
+                !focus?.busy &&
+                focus?.generation === navigationGeneration &&
+                focus?.taskGeneration === taskGeneration &&
+                focus?.task?.id === taskId
+              ) {
+                setManual({ id, context });
+              }
+            }}
+          />
+        )}
+      </>
+    );
+  }
 
   const selectedIds = view?.selected?.snapshot?.all ? undefined : view?.selected?.snapshot?.included;
 
