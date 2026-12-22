@@ -11,6 +11,12 @@
 
 独立推理接入时先使用 ONNX Runtime CPU，GPU 与国产化适配按客户提供的硬件清单实测。端到端验收沿用 W0 的可配置批量和保留期口径，见 [W0 契约](../../docs/maizhishu/contracts/README.md)。
 
+## 邮件与遥测
+
+默认发件地址为 `no-reply@localhost`。启用真实 SMTP 前，请在应用运行环境显式设置 `FROM_EMAIL` 为经 SMTP 服务验证的组织域名邮箱，并配置邮件后端与服务器。保留 dummy 后端时，找回密码邮件不会递送。使用现场测试账号核对重置邮件送达和发件地址后再开放密码找回。
+
+使用遥测及前后端 Sentry 默认关闭。请保持 `COLLECT_ANALYTICS`（旧配置也可能使用 `collect_analytics`）关闭，且不配置 `SENTRY_DSN`、`FRONTEND_SENTRY_DSN`，除非部署方有明确的监控安排。显式开启 `COLLECT_ANALYTICS` 会发往 `tele.labelstud.io`，载荷仅含固定路由名、HTTP 方法、状态码和是否运行于 Docker。旧订阅字段只保留历史值与 API 兼容，当前页面不提供订阅，应用不向原厂传递订阅偏好。
+
 ## 生产发布门槛
 
 以下 `ops` 指仓库根目录的 `scripts/mzs/ops`。`deploy/migrate/upgrade/rollback/backup/restore` 默认只展示计划，变更须 `--run` 并在调用进程设置 `MZS_CONFIRM_MUTATION=YES`。确认变量仅当次传入，不要写入常驻环境或示例。镜像、环境文件、项目名和宿主目录在操作期间保持不变，先核对 shell 覆盖值。禁用直接 `compose up` 发布。

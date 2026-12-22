@@ -32,6 +32,20 @@ QUEUE_MAXSIZE = 256
 SEND_TIMEOUT = 3.0
 
 
+def _public_payload(payload):
+    """Allow only operational metadata at the transport boundary, including for new callers."""
+    public = {key: payload[key] for key in ('is_docker', 'status_code') if type(payload.get(key)) in (bool, int)}
+    if payload.get('method') in ('GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'):
+        public['method'] = payload['method']
+    view_name = payload.get('view_name')
+    if isinstance(view_name, str) and view_name in (ContextLog._log_payloads or {}):
+        public['view_name'] = view_name
+    elif isinstance(view_name, str) and view_name.startswith('event:'):
+        # Event names come from client JSON, so only report the static collector name.
+        public['view_name'] = 'collect_metrics'
+    return public
+
+
 def encode_payload(payload):
     """Serialize a payload to (body, headers), trimming oversized fields and gzipping large bodies."""
     body = json.dumps(payload, default=str).encode('utf-8')
@@ -97,10 +111,12 @@ class _Sender:
                 self._queue.task_done()
 
     def post(self, payload):
+        if not settings.COLLECT_ANALYTICS:
+            return
         if self._session is None or self._pid != os.getpid():
             self._ensure_started()
-        body, headers = encode_payload(payload)
-        self._session.post(CONTEXTLOG_URL, data=body, headers=headers, timeout=SEND_TIMEOUT)
+        body, headers = encode_payload(_public_payload(payload))
+        self._session.post(CONTEXTLOG_URL, data=body, headers=headers, timeout=SEND_TIMEOUT, allow_redirects=False)
 
 
 _sender = _Sender()
@@ -305,7 +321,7 @@ class ContextLog(object):
                 pass
             elif settings.DEBUG_CONTEXTLOG:
                 logger.debug('In DEBUG mode, contextlog is not sent.')
-                logger.debug(json.dumps(payload, indent=2))
+                logger.debug(json.dumps(_public_payload(payload), indent=2))
             elif settings.CONTEXTLOG_SYNC:
                 self.send_job(request, response, body)
             else:
@@ -321,17 +337,6 @@ class ContextLog(object):
         )
 
     def create_payload(self, request, response, body):
-        advanced_json = None
-        user_id, user_email = None, None
-        if hasattr(request, 'user') and hasattr(request.user, 'id'):
-            user_id = request.user.id
-            if hasattr(request.user, 'email'):
-                user_email = request.user.email
-        if hasattr(request, 'advanced_json'):
-            advanced_json = request.advanced_json
-        elif hasattr(request, 'user') and hasattr(request.user, 'advanced_json'):
-            advanced_json = request.user.advanced_json
-
         url = request.build_absolute_uri()
         view_name = request.resolver_match.view_name if request.resolver_match else None
         metrics_payload = request.GET.get('__')
@@ -363,8 +368,6 @@ class ContextLog(object):
         payload = {
             'url': url,
             'server_id': self.server_id,
-            'user_id': user_id,
-            'user_email': user_email,
             'server_time': self._get_timestamp_now(),
             'session_id': request.session.get('uid', None),
             'client_ip': get_client_ip(request),
@@ -377,7 +380,6 @@ class ContextLog(object):
             'method': request.method,
             'values': values,
             'json': body,
-            'advanced_json': advanced_json,
             'language': request.LANGUAGE_CODE,
             'content_type': content_type,
             'content_length': (

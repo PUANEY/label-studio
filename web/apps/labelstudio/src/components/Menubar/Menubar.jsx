@@ -17,7 +17,7 @@ import { useConfig } from "../../providers/ConfigProvider";
 import { useContextComponent, useFixedLocation } from "../../providers/RoutesProvider";
 import { useAuth } from "@humansignal/core/providers/AuthProvider";
 import { cn } from "../../utils/bem";
-import { absoluteURL, isDefined } from "../../utils/helpers";
+import { absoluteURL } from "../../utils/helpers";
 import { Breadcrumbs } from "../Breadcrumbs/Breadcrumbs";
 import { Dropdown } from "@humansignal/ui";
 import { Hamburger } from "../Hamburger/Hamburger";
@@ -81,7 +81,6 @@ export const Menubar = ({ enabled, defaultOpened, defaultPinned, children, onSid
   const sidebarClass = cn("sidebar");
   const contentClass = cn("content-wrapper");
   const contextItem = menubarClass.elem("context-item");
-  const showNewsletterDot = !isDefined(user?.allow_newsletters);
 
   const sidebarPin = useCallback(
     (e) => {
@@ -207,18 +206,6 @@ export const Menubar = ({ enabled, defaultOpened, defaultPinned, children, onSid
                     }
                   }}
                 />
-                {showNewsletterDot && (
-                  <>
-                    <Menu.Divider />
-                    <Menu.Item
-                      className={cn("newsletter-menu-item").toClassName()}
-                      href={pages.AccountSettingsPage.path}
-                    >
-                      <span>Please check new notification settings in the Account & Settings page</span>
-                      <span className={cn("newsletter-menu-badge").toClassName()} />
-                    </Menu.Item>
-                  </>
-                )}
               </Menu>
             }
           >
@@ -231,12 +218,7 @@ export const Menubar = ({ enabled, defaultOpened, defaultPinned, children, onSid
                 aria-haspopup="menu"
                 aria-expanded={accountMenuOpened}
               >
-                <Avatar
-                  size="large"
-                  user={user}
-                  isInProgress={isLoading}
-                  indicator={showNewsletterDot && { variant: "primary", label: "Newsletter sign-up" }}
-                />
+                <Avatar size="large" user={user} isInProgress={isLoading} />
               </Button>
             </div>
           </Dropdown.Trigger>

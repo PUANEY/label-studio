@@ -1,14 +1,7 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Checkbox, Spinner } from "@humansignal/ui";
 import { useAuth } from "@humansignal/core/providers/AuthProvider";
 import { useAPI } from "@humansignal/core";
-import { accountT, useAccountSettingsI18n } from "../accountSettingsI18n";
-
-/**
- * FIXME: This is legacy imports. We're not supposed to use such statements
- * each one of these eventually has to be migrated to core/ui
- */
-import { useConfig } from "apps/labelstudio/src/providers/ConfigProvider";
 
 type NotificationCheckboxProps = {
   id: string;
@@ -31,23 +24,16 @@ const NotificationCheckbox = ({ id, label, checked, onToggle }: NotificationChec
 };
 
 export const EmailPreferences = () => {
-  const { locale } = useAccountSettingsI18n();
-  void locale;
   const isEnterpriseEmailNotificationsEnabled = window.APP_SETTINGS?.billing?.enterprise;
-  const config = useConfig();
   const { user, refetch } = useAuth();
   const api = useAPI();
-  const [isAllowNewsLetter, setIsAllowNewsLetter] = useState(config.user.allow_newsletters);
   const [emailNotificationSettings, setEmailNotificationSettings] = useState(
     user?.lse_fields?.email_notification_settings ?? {},
   );
   const emailNotificationSettingsRef = useRef(emailNotificationSettings);
 
   const toggleHandler = useCallback(
-    async (e: any, name: string, setIsLoading: (isLoading: boolean) => void, callApiBody: any) => {
-      if (name === "allow_newsletters") {
-        setIsAllowNewsLetter(e.target.checked);
-      }
+    async (setIsLoading: (isLoading: boolean) => void, callApiBody: any) => {
       setIsLoading(true);
       const response = await api.callApi("updateUser", {
         params: {
@@ -68,25 +54,8 @@ export const EmailPreferences = () => {
     [user],
   );
 
-  const message = useMemo(() => {
-    return window.APP_SETTINGS?.whitelabel_is_active
-      ? accountT("account.newsletterWhitelabel")
-      : accountT("account.newsletter");
-  }, []);
-
   return (
     <div id="email-preferences" className="flex flex-col gap-base">
-      <NotificationCheckbox
-        id="allow_newsletters"
-        label={message}
-        checked={isAllowNewsLetter}
-        onToggle={(e, id, setIsLoading) =>
-          toggleHandler(e, id, setIsLoading, {
-            allow_newsletters: e.target.checked ? 1 : 0,
-          })
-        }
-      />
-
       {isEnterpriseEmailNotificationsEnabled && (
         <>
           {Object.entries(emailNotificationSettings).map(([id, { value, label }]: [string, any]) => {
@@ -103,7 +72,7 @@ export const EmailPreferences = () => {
                   newEmailNotificationSettings[key] = value;
                 }
               });
-              toggleHandler(e, id, setIsLoading, {
+              toggleHandler(setIsLoading, {
                 email_notification_settings: newEmailNotificationSettings,
               });
             };

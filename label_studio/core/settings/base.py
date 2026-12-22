@@ -761,7 +761,7 @@ TASK_API_STATUS_PAGE_SIZE_MAX = int(get_env('TASK_API_STATUS_PAGE_SIZE_MAX', 500
 TASK_API_RESULTS_PAGE_SIZE_MAX = int(get_env('TASK_API_RESULTS_PAGE_SIZE_MAX', 200))
 
 # Email backend
-FROM_EMAIL = get_env('FROM_EMAIL', 'MZS <no-reply@localhost>')
+FROM_EMAIL = get_env('FROM_EMAIL', 'no-reply@localhost')
 EMAIL_BACKEND = get_env('EMAIL_BACKEND', 'django.core.mail.backends.dummy.EmailBackend')
 
 ENABLE_LOCAL_FILES_STORAGE = get_bool_env('ENABLE_LOCAL_FILES_STORAGE', default=True)
@@ -964,7 +964,7 @@ FEATURE_FLAGS_OFFLINE = get_bool_env('FEATURE_FLAGS_OFFLINE', True)
 FEATURE_FLAGS_DEFAULT_VALUE = False
 
 # Whether to send analytics telemetry data. Fall back to old lowercase name for legacy compatibility.
-COLLECT_ANALYTICS = get_bool_env('COLLECT_ANALYTICS', get_bool_env('collect_analytics', True))
+COLLECT_ANALYTICS = get_bool_env('COLLECT_ANALYTICS', get_bool_env('collect_analytics', False))
 
 # Strip harmful content from SVG files by default
 SVG_SECURITY_CLEANUP = get_bool_env('SVG_SECURITY_CLEANUP', False)

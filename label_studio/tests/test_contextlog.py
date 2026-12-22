@@ -99,17 +99,19 @@ def test_encode_payload_oversized_drops_json_and_response(monkeypatch):
 
 
 @responses.activate
-def test_sender_reuses_one_session_and_sends_gzip():
+def test_sender_reuses_one_session_and_posts_only_operational_fields(settings):
+    settings.COLLECT_ANALYTICS = True
     responses.add(responses.POST, contextlog.CONTEXTLOG_URL, status=200)
     sender = contextlog._Sender()
 
-    for i in range(3):
-        sender.submit(lambda i=i: {'n': i, 'pad': 'a' * 2000})
+    for status in (200, 201, 202):
+        sender.submit(lambda status=status: {'status_code': status, 'pad': 'a' * 2000})
     sender._queue.join()
 
     assert len(responses.calls) == 3
-    assert sorted(_decode_body(c.request)['n'] for c in responses.calls) == [0, 1, 2]
-    assert all(c.request.headers['Content-Encoding'] == 'gzip' for c in responses.calls)
+    assert [_decode_body(call.request) for call in responses.calls] == [
+        {'status_code': status} for status in (200, 201, 202)
+    ]
 
 
 def test_sender_drops_events_when_queue_is_full(monkeypatch):

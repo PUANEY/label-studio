@@ -13,11 +13,6 @@ export const accountSettingsStrings = {
   "account.connectedAccount": { "zh-CN": "已连接账号", "en-US": "Connected Account" },
   "account.connectedSince": { "zh-CN": "连接时间", "en-US": "Connected Since" },
   "account.emailPreferences": { "zh-CN": "邮件偏好", "en-US": "Email Preferences" },
-  "account.newsletter": {
-    "zh-CN": "接收迈智数的产品动态和使用技巧",
-    "en-US": "Receive news and tips about 迈智数",
-  },
-  "account.newsletterWhitelabel": { "zh-CN": "订阅新闻和技巧", "en-US": "Subscribe for news and tips" },
   "account.membershipInfo": { "zh-CN": "成员信息", "en-US": "Membership Info" },
   "account.userId": { "zh-CN": "用户 ID", "en-US": "User ID" },
   "account.registrationDate": { "zh-CN": "注册日期", "en-US": "Registration date" },

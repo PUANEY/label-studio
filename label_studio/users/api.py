@@ -247,18 +247,7 @@ class UserAPI(viewsets.ModelViewSet):
             if field in request.data:
                 raise MethodNotAllowed('PATCH', detail=f'Cannot update read-only field: {field}')
 
-        result = super(UserAPI, self).partial_update(request, *args, **kwargs)
-
-        # newsletters
-        if 'allow_newsletters' in request.data and kwargs.get('pk') == str(request.user.pk):
-            user = User.objects.get(id=request.user.id)  # we need an updated user
-            request.user.advanced_json = {  # request.user instance will be unchanged in request all the time
-                'email': user.email,
-                'allow_newsletters': user.allow_newsletters,
-                'update-notifications': 1,
-                'new-user': 0,
-            }
-        return result
+        return super(UserAPI, self).partial_update(request, *args, **kwargs)
 
     def destroy(self, request, *args, **kwargs):
         if enforced():

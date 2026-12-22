@@ -52,7 +52,7 @@ export const accountSettingsSections = (
       component: HotkeysManager,
       rendersOwnCards: true,
     },
-    {
+    window.APP_SETTINGS?.billing?.enterprise && {
       title: accountT("account.emailPreferences"),
       id: "email-preferences",
       component: EmailPreferences,

@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% load static mzs_i18n %}
+{% load static %}
 
 {% block head %}
 <link rel="stylesheet" href="{{ settings.HOSTNAME }}{% static 'css/users.css' %}">
@@ -25,21 +25,16 @@
   function smart_submit(done, form_id) {
     // use form id or take closest form to the event target
     var f = typeof form_id === 'string' ? $(form_id) : $(event.target).closest('form');
-    console.log('smart_submit found form to use', f);
-
-    if (typeof f === 'undefined') {
-      console.log('smart_submit event target', event.target);
-      alert("Closest form not found for smart_submit")
+    if (!f.length) {
+      alert("Closest form not found for smart_submit");
+      return false;
     }
-    console.log('YYYYYYY' +  $(f).serialize());
     var params = {
       url: $(f).attr('action'),
       type: $(f).attr('method'),
       data: $(f).serialize(),
 
       error: function (result, textStatus, errorThrown) {
-        console.log('smart_submit ajax error', result);
-
         // call done function if it's defined and ignore all the rest
         if (typeof done === "function") {
           done(result)
@@ -67,15 +62,12 @@
       }
     };
 
-    console.log('smart_submit ajax params', params);
     $.ajax(params);
     event.preventDefault();
     return false;
   }
 
   function message_from_response(result) {
-    console.log(result);
-
     // result is dict
     if (result.hasOwnProperty('detail') && result.detail)
       return result.detail;
@@ -181,35 +173,7 @@
 
     </form>
 
-    <!-- Notifications -->
-    {% block notifications %}
-    <form action="{% url 'user-detail' pk=user.pk %}?update-notifications=1" method="patch" class="notifications block-info" id="notifications">
-      <header>
-        Notifications
-        <br>
-        <sub>Email and other notifications</sub>
-      </header>
-
-      <table>
-        <tr><td style="{% if user.allow_newsletters is None %}border: 1px red solid; border-radius: 5px{% endif %}">
-
-          <input name="allow_newsletters" type="hidden"
-                 value="{% if user.allow_newsletters is None %}true{% else %}{{ user.allow_newsletters|yesno:"false,true" }}{% endif %}">
-
-          <input name="allow_newsletters_visual" id="allow_newsletters_visual" type="checkbox"
-                 style="width: auto;"
-                 {% if user.allow_newsletters %}checked="true"{% endif %}
-                 onclick="smart_submit()">
-
-          <label for="allow_newsletters_visual" style="display: inline-block; cursor: pointer; margin-top: -10px">
-            {% mzs_t 'login.account_newsletter' %}
-          </label>
-
-        </td></tr>
-      </table>
-
-    </form>
-    {% endblock %}
+    {% block notifications %}{% endblock %}
   </div>
     
 

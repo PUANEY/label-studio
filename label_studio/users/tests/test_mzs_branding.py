@@ -28,15 +28,18 @@ def test_signup_uses_mzs_brand_without_newsletter_promotion(template, rf):
 
 
 @pytest.mark.django_db
-def test_account_keeps_the_email_preference_and_branded_shell(rf):
+@pytest.mark.parametrize('locale', ['en-US', 'zh-CN'])
+def test_account_has_no_newsletter_controls_or_profile_logging(rf, locale):
     user = OrganizationFactory().created_by
     request = rf.get('/user/account/')
     request.user = user
-    request.COOKIES['mzs_locale'] = 'en-US'
+    request.COOKIES['mzs_locale'] = locale
     page = render_to_string('users/user_account.html', {'user': user}, request=request)
-    assert 'Receive MZS product updates by email' in page
-    assert 'name="allow_newsletters"' in page
-    assert 'name="allow_newsletters_visual"' in page
+    assert 'product updates' not in page
+    assert '产品动态' not in page
+    assert 'allow_newsletters' not in page
+    assert 'console.log' not in page
+    assert 'name="first_name"' in page
     assert '<title>迈智数</title>' in page
     assert 'page_title: "迈智数"' in page
     assert 'app_name: "迈智数"' in page
@@ -84,6 +87,7 @@ def test_referral_labels_keep_the_submitted_value(client, locale, label):
 def test_password_reset_email_uses_mzs_brand(client, settings, locale):
     settings.HOSTNAME = 'https://example.test'
     settings.EMAIL_BACKEND = 'django.core.mail.backends.locmem.EmailBackend'
+    settings.FROM_EMAIL = 'MZS <mail@example.test>'
     email = 'branding-reset@example.test'
     User.objects.create_user(email=email, password='test-only-password')
     client.cookies['mzs_locale'] = locale
@@ -93,7 +97,7 @@ def test_password_reset_email_uses_mzs_brand(client, settings, locale):
     assert response.status_code == 302
     (message,) = mail.outbox
     assert message.subject.endswith(' · MZS')
-    assert message.from_email.startswith('MZS <')
+    assert message.from_email == 'MZS <mail@example.test>'
     assert 'MZS' in message.body
     assert 'https://example.test/user/reset/' in message.body
 

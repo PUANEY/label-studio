@@ -14,7 +14,6 @@ STRINGS: dict[str, dict[str, str]] = {
     # 登录 / 注册
     'login.brand_name': {'zh-CN': '迈智数 MZS', 'en-US': 'MZS'},
     'login.brand_tagline': {'zh-CN': '数据标注平台', 'en-US': 'Data annotation platform'},
-    'login.account_newsletter': {'zh-CN': '接收迈智数产品动态邮件', 'en-US': 'Receive MZS product updates by email'},
     'login.forgot': {'zh-CN': '忘记密码？', 'en-US': 'Forgot password?'},
     'login.reset': {'zh-CN': '找回密码', 'en-US': 'Reset password'},
     'login.reset_hint': {
