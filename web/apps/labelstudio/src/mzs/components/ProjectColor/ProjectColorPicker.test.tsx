@@ -1,0 +1,119 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { getLocale, setLocale } from "../../i18n";
+import {
+  normalizeProjectColor,
+  ProjectColorDot,
+  ProjectColorPicker,
+  PROJECT_COLOR_PRESETS,
+} from "./ProjectColorPicker";
+
+const originalLocale = getLocale();
+
+const luminance = (hex: string) => {
+  const base = hex.slice(0, 7);
+  const channels = [1, 3, 5].map((index) => {
+    const channel = Number.parseInt(base.slice(index, index + 2), 16) / 255;
+    return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+};
+
+const contrast = (a: string, b: string) => {
+  const la = luminance(a);
+  const lb = luminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+};
+
+describe("ProjectColorPicker", () => {
+  beforeEach(() => {
+    setLocale("zh-CN");
+  });
+
+  afterEach(() => {
+    setLocale(originalLocale);
+  });
+
+  it("renders eight native radios in one named group instead of raw buttons", () => {
+    render(<ProjectColorPicker value="#FF750F" onChange={() => {}} aria-label="项目颜色" />);
+
+    const radios = screen.getAllByRole("radio") as HTMLInputElement[];
+    expect(radios).toHaveLength(8);
+    expect(radios.every((radio) => radio.type === "radio")).toBe(true);
+    expect(new Set(radios.map((radio) => radio.name)).size).toBe(1);
+    expect(screen.getByRole("radiogroup", { name: "项目颜色" })).toBeTruthy();
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+
+    const orange = radios.find((radio) => radio.getAttribute("aria-label") === "橙色");
+    expect(orange?.checked).toBe(true);
+    expect(radios.filter((radio) => radio.checked)).toHaveLength(1);
+  });
+
+  it("reports preset and custom colour changes", () => {
+    const onChange = mock();
+    render(<ProjectColorPicker value="#FF750F" onChange={onChange} aria-label="项目颜色" />);
+
+    fireEvent.click(screen.getByRole("radio", { name: "绿色" }));
+    expect(onChange).toHaveBeenLastCalledWith("#9AC422");
+
+    fireEvent.change(screen.getByLabelText("自定义颜色"), { target: { value: "#123456" } });
+    expect(onChange).toHaveBeenLastCalledWith("#123456");
+  });
+
+  it("shows non-preset six- and eight-digit values as the current custom colour", () => {
+    const { rerender } = render(<ProjectColorPicker value="#FFFFFF" onChange={() => {}} aria-label="项目颜色" />);
+
+    expect(screen.getByRole("radio", { name: "白色" })).not.toBeChecked();
+    let custom = screen.getByTestId("mzs-project-color-custom");
+    expect(custom.getAttribute("data-checked")).not.toBeNull();
+    expect(custom.getAttribute("data-color")).toBe("#FFFFFF");
+    expect(custom.querySelector("svg")).not.toBeNull();
+
+    rerender(<ProjectColorPicker value="#ff750f80" onChange={() => {}} aria-label="项目颜色" />);
+    custom = screen.getByTestId("mzs-project-color-custom");
+    expect(custom.getAttribute("data-color")).toBe("#FF750F80");
+    expect(screen.getByRole("radio", { name: "橙色" })).not.toBeChecked();
+  });
+
+  it("normalizes existing six- and eight-digit hex colours without rejecting alpha", () => {
+    expect(normalizeProjectColor(" #ff750f ")).toBe("#FF750F");
+    expect(normalizeProjectColor("#ff750f80")).toBe("#FF750F80");
+    expect(normalizeProjectColor("#FFF")).toBeNull();
+    expect(normalizeProjectColor("red")).toBeNull();
+    expect(normalizeProjectColor(null)).toBeNull();
+  });
+
+  it("keeps eight-digit hex on list dots and falls back only for invalid values", () => {
+    const { rerender } = render(<ProjectColorDot color="#FF750F80" />);
+    const dot = screen.getByTestId("mzs-project-color-dot");
+    expect(dot.getAttribute("data-color")).toBe("#FF750F80");
+    expect((dot as HTMLElement).style.getPropertyValue("--swatch")).toBe("#FF750F80");
+
+    rerender(<ProjectColorDot color="#12345" />);
+    expect(screen.getByTestId("mzs-project-color-dot").getAttribute("data-color")).toBe("#D9D9D9");
+  });
+
+  it("uses the higher-contrast check foreground for every preset and clears 3:1", () => {
+    render(<ProjectColorPicker value={null} onChange={() => {}} aria-label="项目颜色" />);
+    const radios = screen.getAllByRole("radio") as HTMLInputElement[];
+    const foreground = { dark: "#1F1F1F", light: "#FFFFFF" } as const;
+
+    for (const preset of PROJECT_COLOR_PRESETS) {
+      const radio = radios.find((item) => item.value === preset.value);
+      expect(radio).toBeTruthy();
+      const dot = radio?.closest("label")?.querySelector("span");
+      expect(dot).not.toBeNull();
+      const tone = dot?.getAttribute("data-tone") as "dark" | "light";
+      const chosen = foreground[tone];
+      const other = tone === "dark" ? foreground.light : foreground.dark;
+      const ratio = contrast(preset.value, chosen);
+      expect(ratio).toBeGreaterThanOrEqual(3);
+      expect(ratio).toBeGreaterThanOrEqual(contrast(preset.value, other));
+    }
+  });
+
+  it("disables every preset and the custom colour input", () => {
+    render(<ProjectColorPicker value="#FF750F" onChange={() => {}} disabled aria-label="项目颜色" />);
+    for (const radio of screen.getAllByRole("radio")) expect(radio).toBeDisabled();
+    expect(screen.getByLabelText("自定义颜色")).toBeDisabled();
+  });
+});

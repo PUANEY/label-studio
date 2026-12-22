@@ -139,11 +139,22 @@ const GeneralTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) =>
             <span id="mzs-settings-color-label" className="text-sm">
               {t("settings.general.color")}
             </span>
-            <ProjectColorPicker
-              value={color}
-              onChange={(next) => change({ color: next })}
-              aria-labelledby="mzs-settings-color-label"
-            />
+            <div className="flex flex-wrap items-center gap-tight">
+              <ProjectColorPicker
+                value={color}
+                onChange={(next) => change({ color: next })}
+                aria-labelledby="mzs-settings-color-label"
+              />
+              <Button
+                type="link"
+                size="small"
+                disabled={!color}
+                onClick={() => change({ color: "" })}
+                data-testid="mzs-settings-color-clear"
+              >
+                {t("settings.general.color.clear")}
+              </Button>
+            </div>
           </div>
 
           <div className="flex flex-col gap-tightest">

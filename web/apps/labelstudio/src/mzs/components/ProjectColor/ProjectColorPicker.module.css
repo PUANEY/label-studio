@@ -1,3 +1,11 @@
+.picker {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+}
+
 .group {
   display: inline-flex;
   flex-wrap: wrap;
@@ -7,28 +15,40 @@
 }
 
 .swatch {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 36px;
   height: 36px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  cursor: pointer;
   flex: 0 0 auto;
+  border-radius: 50%;
+  cursor: pointer;
 }
 
-.swatch:disabled {
+.swatch[data-disabled] {
   cursor: not-allowed;
   opacity: 0.5;
 }
 
-.swatch:focus-visible {
-  outline: 2px solid #2f6fe0;
+/* The native radio / colour input covers the swatch, invisible: it keeps the click, keyboard and name. */
+.input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: inherit;
+  appearance: none;
+}
+
+.input:focus-visible + .dot {
+  outline: 2px solid var(--color-primary-content);
   outline-offset: 2px;
-  border-radius: 50%;
 }
 
 .dot {
@@ -39,11 +59,24 @@
   height: 28px;
   border-radius: 50%;
   background: var(--swatch);
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(var(--color-neutral-shadow-raw) / 16%);
   font-size: 14px;
   transition:
     box-shadow 150ms ease-out,
     transform 150ms ease-out;
+}
+
+.dot[data-custom="idle"] {
+  background: conic-gradient(
+    from 90deg at 50% 50%,
+    var(--color-accent-persimmon-base) 0deg,
+    var(--color-accent-canteloupe-base) 51.43deg,
+    var(--color-accent-kale-base) 102.86deg,
+    var(--color-accent-blueberry-base) 154.29deg,
+    var(--color-accent-grape-base) 205.71deg,
+    var(--color-accent-fig-base) 257.14deg,
+    var(--color-accent-persimmon-base) 360deg
+  );
 }
 
 .dot[data-tone="dark"] {
@@ -56,16 +89,9 @@
 
 .swatch[data-checked] .dot {
   box-shadow:
-    inset 0 0 0 1px rgba(0, 0, 0, 0.16),
-    0 0 0 2px #ffffff,
-    0 0 0 4px #2f6fe0;
-}
-
-:global([data-color-scheme="dark"]) .swatch[data-checked] .dot {
-  box-shadow:
-    inset 0 0 0 1px rgba(0, 0, 0, 0.16),
-    0 0 0 2px #101723,
-    0 0 0 4px #529eee;
+    inset 0 0 0 1px rgba(var(--color-neutral-shadow-raw) / 16%),
+    0 0 0 2px var(--color-neutral-surface),
+    0 0 0 4px var(--color-primary-content);
 }
 
 .listDot {
@@ -75,5 +101,5 @@
   border-radius: 50%;
   background: var(--swatch);
   flex: 0 0 auto;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(var(--color-neutral-shadow-raw) / 16%);
 }

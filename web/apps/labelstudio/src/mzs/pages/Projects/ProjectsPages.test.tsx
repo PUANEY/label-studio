@@ -513,6 +513,27 @@ describe("mzs project pages", () => {
     });
   });
 
+  it("clears the project colour from settings and saves null", async () => {
+    await renderPage(await productionProjectRoutes(), "/projects");
+    await screen.findByTestId("mzs-projects-table");
+
+    await userEvent.click(await screen.findByTestId("mzs-project-settings-44"));
+    expect(await screen.findByTestId("mzs-settings-general")).toBeTruthy();
+    const clear = screen.getByTestId("mzs-settings-color-clear");
+    expect(clear).not.toBeDisabled();
+
+    await userEvent.click(clear);
+    expect(clear).toBeDisabled();
+    await userEvent.click(screen.getByTestId("mzs-settings-general-save"));
+    await waitFor(() => expect(screen.getByTestId("mzs-settings-general")).toBeTruthy());
+    await userEvent.click(screen.getByTestId("mzs-settings-close"));
+
+    await waitFor(() => {
+      const dots = screen.getAllByTestId("mzs-project-color-dot");
+      expect(dots.some((dot) => dot.getAttribute("data-color") === "#D9D9D9")).toBe(true);
+    });
+  });
+
   it("keeps the project filters inside the table card", async () => {
     await renderPage(await productionProjectRoutes(), "/projects");
     await screen.findByTestId("mzs-projects-table");
