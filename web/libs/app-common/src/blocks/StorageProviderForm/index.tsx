@@ -100,8 +100,8 @@ export const StorageProviderForm = ({
     return first ? createValues(first, project, defaultValues?.[first.name]) : { project, provider: "" };
   });
   const schema = useMemo(
-    () => wizardSchema({ providers, isEditMode, target, step: () => currentStep.current }),
-    [providers, isEditMode, target],
+    () => wizardSchema({ providers, isEditMode, target, step: () => currentStep.current, isZh: copy(false, true) }),
+    [providers, isEditMode, target, copy],
   );
   const api = useStorageApi({ target: givenTarget, storage, project, providers });
 

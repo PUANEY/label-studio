@@ -6,7 +6,15 @@ import { StorageSummary } from "./StorageSummary";
 import { IconEllipsisVertical } from "@humansignal/icons";
 import { useSettingsCopy } from "../settingsCopy";
 
-export const StorageCard = ({ rootClass, target, storage, onEditStorage, onDeleteStorage, storageTypes }) => {
+export const StorageCard = ({
+  rootClass,
+  target,
+  storage,
+  onEditStorage,
+  onDeleteStorage,
+  storageTypes,
+  providerTitle,
+}) => {
   const copy = useSettingsCopy();
   const syncStorage = copy("Sync Storage", "同步存储");
   const [syncing, setSyncing] = useState(false);
@@ -42,7 +50,9 @@ export const StorageCard = ({ rootClass, target, storage, onEditStorage, onDelet
 
   return (
     <Card
-      header={storageData.title ?? copy(`Untitled ${storageData.type}`, `未命名的 ${storageData.type} 存储`)}
+      header={
+        storageData.title ?? copy(`Untitled ${storageData.type}`, `未命名（${providerTitle ?? storageData.type}）`)
+      }
       extra={
         <Dropdown.Trigger
           align="right"
@@ -64,6 +74,7 @@ export const StorageCard = ({ rootClass, target, storage, onEditStorage, onDelet
         storage={storageData}
         className={rootClass.elem("summary").toClassName()}
         storageTypes={storageTypes}
+        providerTitle={providerTitle}
       />
       <div className={rootClass.elem("sync").toClassName()}>
         <div className="mt-base">

@@ -19,7 +19,15 @@ afterAll(() => {
 });
 
 mock.module("@humansignal/app-common/blocks/StorageProviderForm", () => ({
-  StorageProviderForm: ({ dataTestId, title }) => <div data-testid={dataTestId}>{title}</div>,
+  StorageProviderForm: ({ dataTestId, title, providers }) => (
+    <div data-testid={dataTestId}>
+      {title}
+      <div data-testid="s3-bucket-label">{providers.s3.fields.find(({ name }) => name === "bucket").label}</div>
+      <div data-testid="local-files-title">{providers.localfiles.title}</div>
+      {providers.s3s.badge}
+      {providers.s3s.fields[0].content}
+    </div>
+  ),
 }));
 
 const { StorageSet } = await import("../StorageSet");
@@ -56,8 +64,15 @@ describe("StorageSet storage dialog", () => {
     openAddSourceStorage();
 
     expect(screen.getByTestId("storage-form-modal")).toHaveTextContent("连接源存储");
+    expect(screen.getByTestId("s3-bucket-label")).toHaveTextContent("存储桶名称");
+    expect(screen.getByTestId("local-files-title")).toHaveTextContent("本地文件");
+    expect(screen.getByText("企业版", { exact: true })).toBeInTheDocument();
+    expect(screen.getByText("企业版功能", { exact: true })).toBeInTheDocument();
     act(() => setLocale("en-US"));
     expect(screen.getByTestId("storage-form-modal")).toHaveTextContent("Connect Source Storage");
+    expect(screen.getByTestId("s3-bucket-label")).toHaveTextContent("Bucket Name");
+    expect(screen.getByTestId("local-files-title")).toHaveTextContent("Local Files");
+    expect(screen.getByText("Enterprise Feature", { exact: true })).toBeInTheDocument();
   });
 
   it("opens the localized source dialog from the existing query parameter and preserves other URL params", async () => {

@@ -2,6 +2,7 @@ import { SAVED_SECRET_MASK } from "./saved-secret-mask";
 import { type ControlSize, controlIconWeight } from "../../ds-manifest/control-sizes";
 import { CheckIcon, CopyIcon, EyeIcon, EyeSlashIcon, XIcon } from "@humansignal/icons";
 import { useCopyText } from "@humansignal/core";
+import { useI18n } from "@humansignal/core/lib/i18n";
 import clsx from "clsx";
 import {
   type ChangeEvent,
@@ -114,6 +115,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
         setRevealing(false);
       }
     };
+    const { isZh } = useI18n();
     const [copy, copied] = useCopyText();
     const { focusVisible, handlers } = useFieldFocus<HTMLInputElement>(onFocus, onBlur);
 
@@ -188,7 +190,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
             role="textbox"
             aria-readonly="true"
             aria-disabled="true"
-            aria-roledescription="saved secret"
+            aria-roledescription={isZh ? "已保存的密钥" : "saved secret"}
             aria-label={typeof label === "string" ? label : props["aria-label"]}
             data-testid={(props as Record<string, unknown>)["data-testid"] as string | undefined}
             className={clsx(styles.input, styles.savedSecret, className)}
@@ -229,7 +231,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
             onClick={saved ? startReplacing : cancelReplacing}
             data-testid={saved ? "stored-secret-change" : "stored-secret-cancel"}
           >
-            {saved ? "Change" : "Cancel"}
+            {isZh ? (saved ? "更改" : "取消") : saved ? "Change" : "Cancel"}
           </Button>
         )}
         {showClear && !saved && (
@@ -239,7 +241,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
             variant="neutral"
             size="smaller"
             className={styles.action}
-            aria-label="Clear"
+            aria-label={isZh ? "清空" : "Clear"}
             icon={<XIcon weight={controlIconWeight(size)} />}
             onClick={clear}
           />
@@ -251,7 +253,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
             variant="neutral"
             size="smaller"
             className={styles.action}
-            aria-label={revealed ? "Hide password" : "Show password"}
+            aria-label={isZh ? (revealed ? "隐藏密码" : "显示密码") : revealed ? "Hide password" : "Show password"}
             aria-pressed={revealed}
             icon={
               revealed ? (
@@ -272,7 +274,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
             variant="neutral"
             size="smaller"
             className={styles.action}
-            aria-label={copied ? "Copied" : "Copy"}
+            aria-label={isZh ? (copied ? "已复制" : "复制") : copied ? "Copied" : "Copy"}
             icon={
               copied ? <CheckIcon weight={controlIconWeight(size)} /> : <CopyIcon weight={controlIconWeight(size)} />
             }

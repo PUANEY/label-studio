@@ -50,7 +50,7 @@ const SyncErrorBody = ({ message, log, codeClassName }) => {
   );
 };
 
-export const StorageSummary = ({ target, storage, className, storageTypes = [] }) => {
+export const StorageSummary = ({ target, storage, className, storageTypes = [], providerTitle }) => {
   const copy = useSettingsCopy();
   const status = storage.status.replace(/_/g, " ").replace(/(^\w)/, (match) => match.toUpperCase());
   const storageStatus = copy(status, ZH_STATUS[storage.status] ?? status);
@@ -67,15 +67,30 @@ export const StorageSummary = ({ target, storage, className, storageTypes = [] }
       : 0;
 
   // help text for tasks and annotations
-  const tasks_added_help = `${last_sync_count} new tasks added during the last sync.`;
+  const tasks_added_help = copy(
+    `${last_sync_count} new tasks added during the last sync.`,
+    `上次同步新增了 ${last_sync_count} 个任务。`,
+  );
   const tasks_total_help = [
-    `${tasks_existed} tasks that have been found and already synced will not be added to the project again.`,
-    `${tasks_existed + last_sync_count} tasks have been added in total for this storage.`,
+    copy(
+      `${tasks_existed} tasks that have been found and already synced will not be added to the project again.`,
+      `已同步的 ${tasks_existed} 个任务不会重复添加到项目。`,
+    ),
+    copy(
+      `${tasks_existed + last_sync_count} tasks have been added in total for this storage.`,
+      `此存储共添加了 ${tasks_existed + last_sync_count} 个任务。`,
+    ),
   ].join("\n");
-  const annotations_help = `${last_sync_count} annotations successfully saved during the last sync.`;
+  const annotations_help = copy(
+    `${last_sync_count} annotations successfully saved during the last sync.`,
+    `上次同步成功保存了 ${last_sync_count} 条标注。`,
+  );
   const total_annotations_help =
     typeof storage.meta?.total_annotations !== "undefined"
-      ? `${storage.meta.total_annotations} total annotations seen in the project at the sync moment.`
+      ? copy(
+          `${storage.meta.total_annotations} total annotations seen in the project at the sync moment.`,
+          `同步时项目共有 ${total_annotations} 条标注。`,
+        )
       : "";
 
   const [errorLog, setErrorLog] = useState(null);
@@ -94,12 +109,13 @@ export const StorageSummary = ({ target, storage, className, storageTypes = [] }
     <div className={className}>
       <DescriptionList>
         <DescriptionList.Item term={copy("Type", "类型")}>
-          {(storageTypes ?? []).find((s) => s.name === storage.type)?.title ?? storage.type}
+          {copy(undefined, providerTitle) ??
+            (storageTypes ?? []).find((s) => s.name === storage.type)?.title ??
+            storage.type}
         </DescriptionList.Item>
 
         <Oneof value={storage.type}>
-          <SummaryS3 case={["s3", "s3s"]} storage={storage} />
-          <GSCStorage case="gcs" storage={storage} />
+          <SummaryS3 case={["s3", "s3s", "gcs"]} storage={storage} />
           <AzureStorage case="azure" storage={storage} />
           <RedisStorage case="redis" storage={storage} />
           <LocalStorage case="localfiles" storage={storage} />
@@ -108,12 +124,18 @@ export const StorageSummary = ({ target, storage, className, storageTypes = [] }
         <DescriptionList.Item
           term={copy("Status", "状态")}
           help={[
-            "Initialized: storage was added, but never synced; sufficient for starting URI link resolving",
-            "Queued: sync job is in the queue, but not yet started",
-            "In progress: sync job is running",
-            "Failed: sync job stopped, some errors occurred",
-            "Completed with errors: sync job completed but some tasks had validation errors",
-            "Completed: sync job completed successfully",
+            copy(
+              "Initialized: storage was added, but never synced; sufficient for starting URI link resolving",
+              "已初始化：存储已添加，尚未同步，当前已可解析 URI 链接。",
+            ),
+            copy("Queued: sync job is in the queue, but not yet started", "已排队：同步作业正在等待执行。"),
+            copy("In progress: sync job is running", "进行中：同步作业正在运行。"),
+            copy("Failed: sync job stopped, some errors occurred", "失败：同步作业因出错而停止。"),
+            copy(
+              "Completed with errors: sync job completed but some tasks had validation errors",
+              "完成但有错误：同步作业已完成，部分任务未通过验证。",
+            ),
+            copy("Completed: sync job completed successfully", "已完成：同步作业成功完成。"),
           ].join("\n")}
         >
           {hasSyncErrors ? (
@@ -199,22 +221,21 @@ export const StorageSummary = ({ target, storage, className, storageTypes = [] }
 };
 
 const SummaryS3 = ({ storage }) => {
-  return <DescriptionList.Item term="Bucket">{storage.bucket}</DescriptionList.Item>;
-};
-
-const GSCStorage = ({ storage }) => {
-  return <DescriptionList.Item term="Bucket">{storage.bucket}</DescriptionList.Item>;
+  const copy = useSettingsCopy();
+  return <DescriptionList.Item term={copy("Bucket", "存储桶")}>{storage.bucket}</DescriptionList.Item>;
 };
 
 const AzureStorage = ({ storage }) => {
-  return <DescriptionList.Item term="Container">{storage.container}</DescriptionList.Item>;
+  const copy = useSettingsCopy();
+  return <DescriptionList.Item term={copy("Container", "容器")}>{storage.container}</DescriptionList.Item>;
 };
 
 const RedisStorage = ({ storage }) => {
+  const copy = useSettingsCopy();
   return (
     <>
-      <DescriptionList.Item term="Path">{storage.path}</DescriptionList.Item>
-      <DescriptionList.Item term="Host">
+      <DescriptionList.Item term={copy("Path", "路径")}>{storage.path}</DescriptionList.Item>
+      <DescriptionList.Item term={copy("Host", "主机")}>
         {storage.host}
         {storage.port ? `:${storage.port}` : ""}
       </DescriptionList.Item>
@@ -223,5 +244,6 @@ const RedisStorage = ({ storage }) => {
 };
 
 const LocalStorage = ({ storage }) => {
-  return <DescriptionList.Item term="Path">{storage.path}</DescriptionList.Item>;
+  const copy = useSettingsCopy();
+  return <DescriptionList.Item term={copy("Path", "路径")}>{storage.path}</DescriptionList.Item>;
 };

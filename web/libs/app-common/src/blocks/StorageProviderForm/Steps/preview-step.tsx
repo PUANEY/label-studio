@@ -15,14 +15,14 @@ interface PreviewStepProps {
 }
 
 const regexFilters = [
-  { title: "Images", regex: ".*.(jpe?g|png|gif)$", blob: true },
-  { title: "Videos", regex: ".*\\.(mp4|avi|mov|wmv|webm)$", blob: true },
-  { title: "Audio", regex: ".*\\.(mp3|wav|ogg|flac)$", blob: true },
-  { title: "Tabular", regex: ".*\\.(csv|tsv)$", blob: true },
-  { title: "JSON", regex: ".*\\.json$", blob: false },
-  { title: "JSONL", regex: ".*\\.jsonl$", blob: false },
-  { title: "Parquet", regex: ".*\\.parquet$", blob: false },
-  { title: "All Tasks Files", regex: ".*\\.(json|jsonl|parquet)$", blob: false },
+  { title: "Images", titleZh: "图片", regex: ".*.(jpe?g|png|gif)$", blob: true },
+  { title: "Videos", titleZh: "视频", regex: ".*\\.(mp4|avi|mov|wmv|webm)$", blob: true },
+  { title: "Audio", titleZh: "音频", regex: ".*\\.(mp3|wav|ogg|flac)$", blob: true },
+  { title: "Tabular", titleZh: "表格", regex: ".*\\.(csv|tsv)$", blob: true },
+  { title: "JSON", titleZh: "JSON", regex: ".*\\.json$", blob: false },
+  { title: "JSONL", titleZh: "JSONL", regex: ".*\\.jsonl$", blob: false },
+  { title: "Parquet", titleZh: "Parquet", regex: ".*\\.parquet$", blob: false },
+  { title: "All Tasks Files", titleZh: "全部任务文件", regex: ".*\\.(json|jsonl|parquet)$", blob: false },
 ] as const;
 
 const importMethods = [
@@ -173,8 +173,11 @@ export const PreviewStep = ({ form, type, filesPreview, formatSize }: PreviewSte
             )}
             placeholder={
               importsFiles
-                ? ".*\\.(jpg|png)$ - imports only JPG, PNG files"
-                : ".*\\.(json|jsonl|parquet)$ - imports task definitions"
+                ? copy(".*\\.(jpg|png)$ - imports only JPG, PNG files", ".*\\.(jpg|png)$（仅导入 JPG、PNG 文件）")
+                : copy(
+                    ".*\\.(json|jsonl|parquet)$ - imports task definitions",
+                    ".*\\.(json|jsonl|parquet)$（导入任务定义）",
+                  )
             }
           />
           <div className="flex flex-wrap items-center gap-tighter">
@@ -191,7 +194,7 @@ export const PreviewStep = ({ form, type, filesPreview, formatSize }: PreviewSte
                   size="smaller"
                   onClick={() => form.setValue("regex_filter", filter.regex)}
                 >
-                  {filter.title}
+                  {copy(filter.title, filter.titleZh)}
                 </Button>
               ))}
           </div>

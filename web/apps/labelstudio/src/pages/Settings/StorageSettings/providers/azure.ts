@@ -2,24 +2,26 @@ import type { ProviderConfig } from "@humansignal/app-common/blocks/StorageProvi
 import { IconCloudProviderAzure } from "@humansignal/icons";
 import { z } from "zod";
 
-export const azureProvider: ProviderConfig = {
+import { presignCopy, presignTtlLabel, type StorageCopy } from "./copy";
+
+export const azureProvider = (copy: StorageCopy): ProviderConfig => ({
   name: "azure",
   title: "Azure Blob Storage",
-  description: "Configure your Azure Blob Storage connection for 迈智数",
+  description: copy("Configure your Azure Blob Storage connection for 迈智数", "为迈智数配置 Azure Blob Storage 连接"),
   icon: IconCloudProviderAzure,
   fields: [
     {
       name: "container",
       type: "text",
-      label: "Container Name",
+      label: copy("Container Name", "容器名称"),
       required: true,
       placeholder: "my-azure-container",
-      schema: z.string().min(1, "Container name is required"),
+      schema: z.string().min(1, copy("Container name is required", "请输入容器名称")),
     },
     {
       name: "prefix",
       type: "text",
-      label: "Bucket prefix",
+      label: copy("Bucket prefix", "容器前缀"),
       placeholder: "path/to/files",
       schema: z.string().optional().default(""),
       target: "export",
@@ -27,7 +29,7 @@ export const azureProvider: ProviderConfig = {
     {
       name: "account_name",
       type: "password",
-      label: "Account Name",
+      label: copy("Account Name", "账户名称"),
       autoComplete: "off",
       accessKey: true,
       placeholder: "mystorageaccount",
@@ -36,18 +38,16 @@ export const azureProvider: ProviderConfig = {
     {
       name: "account_key",
       type: "password",
-      label: "Account Key",
+      label: copy("Account Key", "账户密钥"),
       autoComplete: "new-password",
       accessKey: true,
-      placeholder: "Your storage account key",
+      placeholder: copy("Your storage account key", "请输入存储账户密钥"),
       schema: z.string().optional().default(""),
     },
     {
       name: "presign",
       type: "toggle",
-      label: "Use pre-signed URLs (On) / Proxy through the platform (Off)",
-      description:
-        "When pre-signed URLs are enabled, all data bypasses the platform and user browsers directly read data from storage",
+      ...presignCopy(copy),
       schema: z.boolean().default(true),
       target: "import",
       resetConnection: false,
@@ -55,7 +55,7 @@ export const azureProvider: ProviderConfig = {
     {
       name: "presign_ttl",
       type: "counter",
-      label: "Expire pre-signed URLs (minutes)",
+      label: presignTtlLabel(copy),
       min: 1,
       max: 10080,
       step: 1,
@@ -69,11 +69,11 @@ export const azureProvider: ProviderConfig = {
     },
   ],
   layout: [
-    { fields: ["container"], group: "Location" },
-    { fields: ["prefix"], group: "Location" },
-    { fields: ["account_name", "account_key"], group: "Credentials" },
-    { fields: ["presign", "presign_ttl"], spans: [8, 4], group: "File access" },
+    { fields: ["container"], group: copy("Location", "存储位置") },
+    { fields: ["prefix"], group: copy("Location", "存储位置") },
+    { fields: ["account_name", "account_key"], group: copy("Credentials", "访问凭据") },
+    { fields: ["presign", "presign_ttl"], spans: [8, 4], group: copy("File access", "文件访问") },
   ],
-};
+});
 
 export default azureProvider;

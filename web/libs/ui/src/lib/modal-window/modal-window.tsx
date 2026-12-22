@@ -1,5 +1,6 @@
 "use client";
 
+import { useI18n } from "@humansignal/core/lib/i18n";
 import { XIcon } from "@humansignal/icons";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { type CSSProperties, type ReactNode, useEffect, useRef } from "react";
@@ -142,6 +143,7 @@ const escapeBelongsToDropdown = (event: KeyboardEvent) =>
   event.target instanceof Element && event.target.closest("[data-ds-dropdown][data-open]") !== null;
 
 export function ModalWindowCloseButton({ className }: { className?: string }) {
+  const { isZh } = useI18n();
   return (
     <DialogPrimitive.Close asChild>
       <Button
@@ -149,7 +151,7 @@ export function ModalWindowCloseButton({ className }: { className?: string }) {
         size="small"
         className={cnm("shrink-0", className)}
         leading={<XIcon size={16} weight="bold" />}
-        aria-label="Close"
+        aria-label={isZh ? "关闭" : "Close"}
         data-testid="modal-window-close-button"
       />
     </DialogPrimitive.Close>

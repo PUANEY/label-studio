@@ -52,14 +52,50 @@ describe("StorageProviderForm dialog", () => {
       expect(dialog.getByText("选择存放数据的云存储服务")).toBeInTheDocument();
       expect(dialog.getByText("选择存储服务商")).toBeInTheDocument();
       expect(dialog.getByRole("radio", { name: /Amazon S3/ })).toBeInTheDocument();
+      expect(dialog.getByText("必填", { exact: true })).toBeInTheDocument();
+      expect(dialog.queryByText("Required", { exact: true })).toBeNull();
+      expect(dialog.getByRole("button", { name: "关闭" })).toBeInTheDocument();
       expect(dialog.getByRole("button", { name: "下一步" })).toBeInTheDocument();
       act(() => setLocale("en-US"));
       expect(dialog.getByRole("button", { name: "Next" })).toBeInTheDocument();
       expect(dialog.getByText("Select Provider")).toBeInTheDocument();
+      expect(dialog.getByText("Required", { exact: true })).toBeInTheDocument();
     } finally {
       setLocale("en-US");
     }
   });
+  it("shows Chinese validation on an incomplete connection", async () => {
+    setLocale("zh-CN");
+    try {
+      renderForm();
+      press("下一步");
+      await screen.findByText("存储名称");
+      press("测试连接");
+      expect((await screen.findAllByText("请填写此项")).length).toBeGreaterThan(0);
+      expect(screen.queryByText(/is required/i)).toBeNull();
+    } finally {
+      setLocale("en-US");
+    }
+  });
+
+  it("localizes preview filter controls while preserving the filter value", async () => {
+    setLocale("zh-CN");
+    try {
+      renderForm(mock(), { callApi: mock(async () => ({ $meta: { ok: true, status: 200 } })) });
+      press("下一步");
+      await screen.findByText("存储名称");
+      fireEvent.change(field("title"), { target: { value: "测试源" } });
+      fireEvent.change(field("bucket"), { target: { value: "test-bucket" } });
+      press("测试连接");
+      await screen.findByRole("button", { name: "连接已验证" });
+      press("下一步");
+      fireEvent.click(await screen.findByRole("button", { name: "全部任务文件" }));
+      expect(field("regex_filter")).toHaveValue(".*\\.(json|jsonl|parquet)$");
+    } finally {
+      setLocale("en-US");
+    }
+  });
+
   it("uses the dialog header for the title and description", () => {
     renderForm();
 

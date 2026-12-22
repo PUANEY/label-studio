@@ -40,6 +40,7 @@ type WizardSchemaOptions = {
   providers: Record<string, ProviderConfig>;
   isEditMode: boolean;
   target: StorageTarget;
+  isZh?: boolean;
   /** The step on screen when the form is validated. */
   step: () => StepKind;
 };
@@ -49,11 +50,15 @@ type WizardSchemaOptions = {
  * choosing a provider only needs one chosen, every later step needs the provider's connection to be valid.
  * The values pass through as they are, so the request sends what the form holds.
  */
-export const wizardSchema = ({ providers, isEditMode, target, step }: WizardSchemaOptions) =>
+export const wizardSchema = ({ providers, isEditMode, target, step, isZh = false }: WizardSchemaOptions) =>
   z.looseObject({}).superRefine((data, ctx) => {
     const values = data as StorageValues;
     if (!values.provider) {
-      ctx.addIssue({ code: "custom", path: ["provider"], message: "Please select a storage provider" });
+      ctx.addIssue({
+        code: "custom",
+        path: ["provider"],
+        message: isZh ? "请选择存储服务商" : "Please select a storage provider",
+      });
       return;
     }
     if (step() === "provider") return;
@@ -68,6 +73,12 @@ export const wizardSchema = ({ providers, isEditMode, target, step }: WizardSche
       const path = issue.path.join(".");
       if (seen.has(path)) continue;
       seen.add(path);
-      ctx.addIssue({ code: "custom", path: issue.path as (string | number)[], message: issue.message });
+      const value = checked[path];
+      const message = isZh
+        ? value == null || value === ""
+          ? "请填写此项"
+          : "输入值不符合此字段的要求，请检查后重试"
+        : issue.message;
+      ctx.addIssue({ code: "custom", path: issue.path as (string | number)[], message });
     }
   });

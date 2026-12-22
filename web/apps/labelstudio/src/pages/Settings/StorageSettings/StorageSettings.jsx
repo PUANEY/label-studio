@@ -124,8 +124,11 @@ export const StorageSettings = () => {
                     <IconCloudProviderAzure width={32} height={32} className="text-neutral-content-subtler" />
                   </div>
                 </Tooltip>
-                <Tooltip title="Redis Storage">
-                  <div className="flex items-center justify-center p-tight" aria-label="Redis Storage">
+                <Tooltip title={copy("Redis Storage", "Redis 存储")}>
+                  <div
+                    className="flex items-center justify-center p-tight"
+                    aria-label={copy("Redis Storage", "Redis 存储")}
+                  >
                     <IconCloudProviderRedis width={32} height={32} className="text-neutral-content-subtler" />
                   </div>
                 </Tooltip>

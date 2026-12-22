@@ -6,7 +6,7 @@ import { Columns } from "../../../components";
 import { ApiContext } from "../../../providers/ApiProvider";
 import { projectAtom } from "../../../providers/ProjectProvider";
 import { useSettingsCopy } from "../settingsCopy";
-import { providers } from "./providers";
+import { useStorageProviders } from "./providers";
 import { StorageCard } from "./StorageCard";
 
 export const StorageSet = forwardRef(
@@ -34,6 +34,7 @@ export const StorageSet = forwardRef(
     const closeStorageDialog = () => setStorageDialog(null);
 
     const copy = useSettingsCopy();
+    const providers = useStorageProviders();
     const isTarget = target === "export";
     const showStorageFormModal = useCallback((storage) => setStorageDialog({ storage }), []);
     const dialogTitle = storageDialog?.storage
@@ -108,6 +109,7 @@ export const StorageSet = forwardRef(
               target={target}
               rootClass={rootClass}
               storageTypes={storageTypes}
+              providerTitle={providers[storage.type]?.title.replace(/\n/g, " ")}
               onEditStorage={onEditStorage}
               onDeleteStorage={onDeleteStorage}
             />
