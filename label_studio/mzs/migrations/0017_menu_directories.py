@@ -30,14 +30,53 @@ BUILTIN_MENUS = (
 )
 LEGACY_MODEL_PERMISSION = 'models.manage'
 MODEL_PERMISSION = 'models.view'
+BUILTIN_SPECS_BY_KEY = {spec['key']: spec for spec in BUILTIN_MENUS}
+
+# Values written by the original 0017 migration.  Kept separately so a later
+# forward migration can recognise the exact old damage shape without treating
+# ``system=True`` alone as proof of provenance.
+LEGACY_0017_DEFAULTS = {
+    spec['key']: {
+        'type': spec['menu_type'],
+        'title_zh': spec['title_zh'],
+        'title_en': spec['title_en'],
+        'route_key': spec['route_key'],
+        'permission': 'models.manage' if spec['key'] == 'models' else spec['permission'],
+        'order': spec['order'],
+        'enabled': True,
+        'system': True,
+    }
+    for spec in BUILTIN_MENUS
+}
+SNAPSHOT_FIELDS = (
+    'id', 'type', 'key', 'parent_id', 'title_zh', 'title_en', 'route_key',
+    'permission', 'order', 'enabled', 'system', 'version',
+)
+RESTORABLE_FIELDS = (
+    'type', 'parent_id', 'title_zh', 'title_en', 'route_key',
+    'permission', 'order', 'enabled', 'system',
+)
 
 
-def _raise_conflict(organization_id, spec, rows):
-    rendered = ', '.join(f'pk={row.pk} key={row.key!r} route={row.route_key!r}' for row in rows)
-    raise RuntimeError(
-        'Ambiguous built-in menu identity for organization '
-        f'{organization_id}, builtin key {spec["key"]!r}, route {spec["route_key"]!r}: {rendered}'
-    )
+def snapshot_menu(row):
+    return {field: getattr(row, field) for field in SNAPSHOT_FIELDS}
+
+
+class MenuIdentityConflict(RuntimeError):
+    def __init__(self, organization_id, conflicts):
+        self.organization_id = organization_id
+        self.conflicts = conflicts
+        rendered = '; '.join(
+            f"row_id={item['row_id']} key={item.get('key')!r} route={item.get('route_key')!r}: {item['reason']}"
+            for item in conflicts
+        )
+        super().__init__(
+            f'Menu identity conflict for organization_id={organization_id}: {rendered}'
+        )
+
+
+def _raise_conflicts(organization_id, conflicts):
+    raise MenuIdentityConflict(organization_id, conflicts)
 
 
 def _available_key(Menu, organization_id, using, desired):
@@ -52,116 +91,341 @@ def _available_key(Menu, organization_id, using, desired):
     return key
 
 
-def _find_renamed_builtin(Menu, organization_id, using, spec, available_rows):
-    """Find an existing built-in page whose key was changed by an operator.
+def _resolve_builtin_identities(organization_id, rows, confirmed_for_org):
+    """Resolve every built-in identity before any write.
 
-    Exact key matches are resolved by the caller before this fallback runs.
-    Pages have a stable route_key; renamed built-in directories are resolved
-    before the main loop.
+    Exact key matches are only accepted when their type/route evidence does not
+    contradict the built-in spec.  Route fallback is only used for a unique
+    unclaimed row.  Duplicate routes, swapped key/route rows, and unmatched
+    system rows are all reported with organization and row IDs.
     """
-    if spec['menu_type'] == 'page' and spec['route_key']:
-        candidates = [row for row in available_rows if row.route_key == spec['route_key']]
+    specs_by_key = {spec['key']: spec for spec in BUILTIN_MENUS}
+    page_specs_by_route = {
+        spec['route_key']: spec for spec in BUILTIN_MENUS if spec['menu_type'] == 'page'
+    }
+    rows_by_pk = {row.pk: row for row in rows}
+    rows_by_key = {row.key: row for row in rows if row.system}
+    system_rows = [row for row in rows if row.system]
+    conflicts = []
+    conflict_seen = set()
+    claimed = {}
+    mapping = {}
+
+    def add_conflict(row, reason):
+        marker = (row.pk, reason)
+        if marker in conflict_seen:
+            return
+        conflict_seen.add(marker)
+        conflicts.append({
+            'row_id': row.pk,
+            'key': row.key,
+            'route_key': row.route_key,
+            'reason': reason,
+        })
+
+    confirmed_rows = []
+    for spec_key, row_id in (confirmed_for_org or {}).items():
+        spec = specs_by_key.get(spec_key)
+        row = rows_by_pk.get(row_id)
+        if spec is None or row is None:
+            if row is not None:
+                add_conflict(row, f'invalid confirmed mapping for builtin {spec_key!r}')
+            continue
+        if row.pk in claimed:
+            add_conflict(row, f'row confirmed for both {claimed[row.pk]!r} and {spec_key!r}')
+            continue
+        claimed[row.pk] = spec_key
+        mapping[spec_key] = row
+        confirmed_rows.append(row)
+
+    candidate_rows = list(system_rows)
+    for row in confirmed_rows:
+        if not row.system:
+            candidate_rows.append(row)
+
+    # Exact key matches, with key/route/type contradiction checks.
+    for spec in BUILTIN_MENUS:
+        if spec['key'] in mapping:
+            continue
+        row = rows_by_key.get(spec['key'])
+        if row is None or row.pk in claimed:
+            continue
+        reasons = []
+        if row.type != spec['menu_type']:
+            reasons.append(
+                f"key {spec['key']!r} is a {spec['menu_type']} but row type is {row.type!r}"
+            )
+        if spec['menu_type'] == 'page':
+            if row.route_key is not None and row.route_key != spec['route_key']:
+                reasons.append(
+                    f"key {spec['key']!r} expects route {spec['route_key']!r} but row route is {row.route_key!r}"
+                )
+        elif row.route_key is not None:
+            reasons.append(
+                f"directory builtin {spec['key']!r} cannot have route {row.route_key!r}"
+            )
+        if reasons:
+            for reason in reasons:
+                add_conflict(row, reason)
+            continue
+        claimed[row.pk] = spec['key']
+        mapping[spec['key']] = row
+
+    # Route evidence.  Do not let a route silently steal a row whose key belongs
+    # to another builtin; that is the swapped key/route corruption case.
+    for row in candidate_rows:
+        if row.pk in claimed or not row.route_key:
+            continue
+        route_spec = page_specs_by_route.get(row.route_key)
+        if route_spec is None:
+            continue
+        key_spec = specs_by_key.get(row.key)
+        if key_spec is not None and key_spec['key'] != route_spec['key']:
+            add_conflict(
+                row,
+                f"key {row.key!r} belongs to builtin {key_spec['key']!r} but route {row.route_key!r} belongs to {route_spec['key']!r}",
+            )
+
+    for spec in BUILTIN_MENUS:
+        if spec['menu_type'] != 'page' or spec['key'] in mapping:
+            continue
+        candidates = [
+            row for row in candidate_rows
+            if row.pk not in claimed and row.route_key == spec['route_key']
+        ]
         if len(candidates) > 1:
-            _raise_conflict(organization_id, spec, candidates)
-        return candidates[0] if len(candidates) == 1 else None
+            for row in candidates:
+                add_conflict(row, f"duplicate route {spec['route_key']!r} for builtin {spec['key']!r}")
+            continue
+        if len(candidates) == 1:
+            row = candidates[0]
+            key_spec = specs_by_key.get(row.key)
+            if key_spec is not None and key_spec['key'] != spec['key']:
+                add_conflict(
+                    row,
+                    f"route {spec['route_key']!r} belongs to builtin {spec['key']!r} but row key is {row.key!r}",
+                )
+                continue
+            if row.type != 'page':
+                add_conflict(row, f"route {spec['route_key']!r} row type is {row.type!r}, expected 'page'")
+                continue
+            claimed[row.pk] = spec['key']
+            mapping[spec['key']] = row
 
-    return None
+    # Directory fallback by default title, then unique leftover directory.
+    directory_specs = [spec for spec in BUILTIN_MENUS if spec['menu_type'] == 'directory']
+    for spec in directory_specs:
+        if spec['key'] in mapping:
+            continue
+        available = [
+            row for row in candidate_rows
+            if row.pk not in claimed and row.type == 'directory' and not row.route_key
+        ]
+        title_matches = [
+            row for row in available
+            if row.title_zh == spec['title_zh'] and row.title_en == spec['title_en']
+        ]
+        if len(title_matches) > 1:
+            for row in title_matches:
+                add_conflict(row, f"duplicate default title for builtin directory {spec['key']!r}")
+            continue
+        if len(title_matches) == 1:
+            row = title_matches[0]
+            claimed[row.pk] = spec['key']
+            mapping[spec['key']] = row
+
+    if 'system' not in mapping:
+        available = [
+            row for row in candidate_rows
+            if row.pk not in claimed and row.type == 'directory' and not row.route_key
+        ]
+        if len(available) == 1:
+            row = available[0]
+            claimed[row.pk] = 'system'
+            mapping['system'] = row
+        elif len(available) > 1:
+            for row in available:
+                add_conflict(row, 'multiple unassigned system directories; manual confirmation required')
+
+    unassigned_directories = [spec for spec in directory_specs if spec['key'] not in mapping]
+    available = [
+        row for row in candidate_rows
+        if row.pk not in claimed and row.type == 'directory' and not row.route_key
+    ]
+    if unassigned_directories and available:
+        if len(unassigned_directories) == 1 and len(available) == 1:
+            row = available[0]
+            claimed[row.pk] = unassigned_directories[0]['key']
+            mapping[unassigned_directories[0]['key']] = row
+        else:
+            for row in available:
+                add_conflict(row, 'unassigned builtin directories; manual confirmation required')
+
+    for row in system_rows:
+        if row.pk not in claimed:
+            add_conflict(row, 'unmatched system=True row; manual confirmation required')
+
+    if conflicts:
+        _raise_conflicts(organization_id, conflicts)
+    return mapping
 
 
-def upgrade_builtin_menus(apps, schema_editor, *, repair_legacy_model_permission=False):
+def _audit_permission_changed(AccessAudit, organization_id, menu_id, using):
+    audits = AccessAudit.objects.using(using).filter(
+        organization_id=organization_id,
+        object_id=menu_id,
+        action__startswith='menu.',
+    )
+    for audit in audits:
+        if audit.action.startswith('menu.migration_'):
+            continue
+        before = audit.before if isinstance(audit.before, dict) else {}
+        after = audit.after if isinstance(audit.after, dict) else {}
+        if 'permission' in before or 'permission' in after:
+            if before.get('permission') != after.get('permission'):
+                return True
+    return False
+
+
+def _has_default_seed_audit(AccessAudit, organization_id, menu_id, using):
+    """True only when an audit record explicitly proves a default model seed."""
+    audits = AccessAudit.objects.using(using).filter(
+        organization_id=organization_id,
+        object_id=menu_id,
+        action__in=('menu.seed_default', 'menu.migration_default_seed'),
+    ).order_by('pk')
+    for audit in audits:
+        after = audit.after if isinstance(audit.after, dict) else {}
+        if (
+            after.get('key') == 'models'
+            and after.get('route_key') == 'models'
+            and after.get('type') == 'page'
+            and after.get('permission') == LEGACY_MODEL_PERMISSION
+            and after.get('system') is True
+        ):
+            return True
+    return False
+
+
+def _record_migration_review(AccessAudit, organization_id, row, using, reason):
+    before = snapshot_menu(row)
+    existing = AccessAudit.objects.using(using).filter(
+        organization_id=organization_id,
+        object_id=row.pk,
+        action='menu.migration_review',
+    ).order_by('pk')
+    for audit in existing:
+        if audit.before == before:
+            return
+    AccessAudit.objects.using(using).create(
+        organization_id=organization_id,
+        actor=None,
+        action='menu.migration_review',
+        object_id=row.pk,
+        before=before,
+        after={
+            'reason': reason,
+            'row_id': row.pk,
+            'key': row.key,
+            'route_key': row.route_key,
+        },
+        access_version=0,
+    )
+
+
+def _write_journal(AccessAudit, organization_id, row, before, after, using, action):
+    AccessAudit.objects.using(using).create(
+        organization_id=organization_id,
+        actor=None,
+        action=action,
+        object_id=row.pk,
+        before=before,
+        after=after,
+        access_version=0,
+    )
+
+
+def upgrade_builtin_menus(
+    apps,
+    schema_editor,
+    *,
+    model_permission_repair='none',
+    confirmed_mappings=None,
+    journal_action=None,
+    preserve_order_row_ids=None,
+    confirmed_model_permission_row_ids=None,
+    organization_ids=None,
+):
     """Add/repair the built-in hierarchy without adopting or rewriting customer data.
 
     Existing built-in rows are matched by ``system=True`` + key first, then by
     the immutable route_key for pages, then by the unique built-in directory.
     Only hierarchy fields (parent, order, type) are changed on existing rows;
     title, route, permission (including NULL), key, and enabled state survive.
-    When ``repair_legacy_model_permission`` is set, an existing built-in model
-    page still carrying the old default ``models.manage`` is narrowed to
-    ``models.view``; customized permissions are left untouched.
+    ``confirmed_mappings`` is an optional ``{organization_id: {builtin_key: row_pk}}``
+    map for duplicate/double-renamed rows whose identity was confirmed by an operator.
     """
     using = schema_editor.connection.alias
     Organization = apps.get_model('organizations', 'Organization')
     Menu = apps.get_model('mzs', 'Menu')
-    for organization_id in Organization.objects.using(using).values_list('pk', flat=True).iterator():
-        system_rows = list(Menu.objects.using(using).filter(organization_id=organization_id, system=True))
-        exact_by_key = {row.key: row for row in system_rows}
-        matched_ids = set()
-        nodes = {}
+    AccessAudit = apps.get_model('mzs', 'AccessAudit')
+    confirmed_mappings = confirmed_mappings or {}
+    preserve_order_row_ids = set(preserve_order_row_ids or [])
+    confirmed_model_permission_row_ids = set(confirmed_model_permission_row_ids or [])
+    if organization_ids is None:
+        organization_ids = list(
+            Organization.objects.using(using).values_list('pk', flat=True).order_by('pk')
+        )
+    else:
+        organization_ids = list(organization_ids)
 
-        # Reserve exact built-in key matches before any fallback matching so
-        # the existing system directory cannot be mistaken for a new directory.
-        for spec in BUILTIN_MENUS:
-            row = exact_by_key.get(spec['key'])
-            if row is not None and row.pk not in matched_ids:
-                nodes[spec['key']] = row
-                matched_ids.add(row.pk)
+    # Resolve organizations independently: a conflict in one organization is
+    # reported and skipped so it never blocks migration of other organizations.
+    plans = {}
+    skipped = []
+    for organization_id in organization_ids:
+        rows = list(Menu.objects.using(using).filter(organization_id=organization_id))
+        try:
+            plans[organization_id] = _resolve_builtin_identities(
+                organization_id, rows, confirmed_mappings.get(organization_id) or {}
+            )
+        except MenuIdentityConflict as exc:
+            rows_by_pk = {row.pk: row for row in rows}
+            reported = set()
+            for conflict in exc.conflicts:
+                if conflict['row_id'] in reported:
+                    continue
+                reported.add(conflict['row_id'])
+                row = rows_by_pk.get(conflict['row_id'])
+                if row is not None:
+                    _record_migration_review(
+                        AccessAudit,
+                        organization_id,
+                        row,
+                        using,
+                        conflict['reason'],
+                    )
+            skipped.append({
+                'organization_id': organization_id,
+                'conflicts': exc.conflicts,
+            })
 
-        # Resolve renamed built-in directories before creating any new
-        # directories.  Default titles identify the common key-rename case;
-        # a single leftover system directory is safely the old system
-        # directory.  Anything still ambiguous is reported, never guessed.
-        for spec in BUILTIN_MENUS:
-            if spec['menu_type'] != 'directory' or spec['key'] in nodes:
-                continue
-            available = [row for row in system_rows if row.pk not in matched_ids]
-            directories = [
-                row for row in available
-                if row.type == 'directory' and not row.route_key
-            ]
-            title_matches = [
-                row for row in directories
-                if row.title_zh == spec['title_zh'] and row.title_en == spec['title_en']
-            ]
-            if len(title_matches) > 1:
-                _raise_conflict(organization_id, spec, title_matches)
-            if len(title_matches) == 1:
-                nodes[spec['key']] = title_matches[0]
-                matched_ids.add(title_matches[0].pk)
-        if 'system' not in nodes:
-            available = [row for row in system_rows if row.pk not in matched_ids]
-            directories = [
-                row for row in available
-                if row.type == 'directory' and not row.route_key
-            ]
-            if len(directories) == 1:
-                nodes['system'] = directories[0]
-                matched_ids.add(directories[0].pk)
-            elif len(directories) > 1:
-                system_spec = next(spec for spec in BUILTIN_MENUS if spec['key'] == 'system')
-                _raise_conflict(organization_id, system_spec, directories)
-        unassigned_directories = [
-            spec for spec in BUILTIN_MENUS
-            if spec['menu_type'] == 'directory' and spec['key'] not in nodes
-        ]
-        available = [row for row in system_rows if row.pk not in matched_ids]
-        leftover_directories = [
-            row for row in available
-            if row.type == 'directory' and not row.route_key
-        ]
-        if leftover_directories and unassigned_directories:
-            if len(leftover_directories) == 1 and len(unassigned_directories) == 1:
-                nodes[unassigned_directories[0]['key']] = leftover_directories[0]
-                matched_ids.add(leftover_directories[0].pk)
-            else:
-                _raise_conflict(organization_id, unassigned_directories[0], leftover_directories)
+    for organization_id in organization_ids:
+        if organization_id not in plans:
+            continue
+        rows = list(Menu.objects.using(using).filter(organization_id=organization_id))
+        mapping = plans[organization_id]
+        confirmed_for_org = confirmed_mappings.get(organization_id) or {}
+        nodes = dict(mapping)
 
         for spec in BUILTIN_MENUS:
             key = spec['key']
             node = nodes.get(key)
-            if node is None:
-                available_rows = [row for row in system_rows if row.pk not in matched_ids]
-                node = _find_renamed_builtin(Menu, organization_id, using, spec, available_rows)
-                if node is not None:
-                    nodes[key] = node
-                    matched_ids.add(node.pk)
-
-            parent = None
-            if spec['parent_key'] is not None:
-                parent = nodes.get(spec['parent_key'])
-                if parent is None:
-                    raise RuntimeError(
-                        f'Built-in menu parent {spec["parent_key"]!r} missing for organization {organization_id}'
-                    )
+            parent = nodes.get(spec['parent_key']) if spec['parent_key'] else None
+            if spec['parent_key'] is not None and parent is None:
+                raise RuntimeError(
+                    f'Built-in menu parent {spec["parent_key"]!r} missing for organization {organization_id}'
+                )
 
             if node is None:
                 node = Menu.objects.using(using).create(
@@ -179,36 +443,91 @@ def upgrade_builtin_menus(apps, schema_editor, *, repair_legacy_model_permission
                     version=1,
                 )
                 nodes[key] = node
+                if journal_action:
+                    AccessAudit.objects.using(using).create(
+                        organization_id=organization_id,
+                        actor=None,
+                        action=journal_action,
+                        object_id=node.pk,
+                        before=None,
+                        after=snapshot_menu(node),
+                        access_version=0,
+                    )
                 continue
 
+            before = snapshot_menu(node)
             updates = []
+            if key in confirmed_for_org:
+                # Confirmed duplicate/double-renamed rows keep their row ID but
+                # are normalised onto the built-in identity.
+                if node.type != spec['menu_type']:
+                    node.type = spec['menu_type']
+                    updates.append('type')
+                if node.key != key:
+                    desired = _available_key(Menu, organization_id, using, key)
+                    if desired == key and Menu.objects.using(using).filter(
+                        organization_id=organization_id, key=key
+                    ).exclude(pk=node.pk).exists():
+                        desired = f'{key}__mzs_builtin'
+                    node.key = desired
+                    updates.append('key')
+                if node.route_key != spec['route_key']:
+                    node.route_key = spec['route_key']
+                    updates.append('route_key')
+                if not node.system:
+                    node.system = True
+                    updates.append('system')
             if node.type != spec['menu_type']:
                 node.type = spec['menu_type']
                 updates.append('type')
-            if node.parent_id != (parent.pk if parent is not None else None):
-                node.parent_id = parent.pk if parent is not None else None
+            expected_parent_id = parent.pk if parent is not None else None
+            if node.parent_id != expected_parent_id:
+                node.parent_id = expected_parent_id
                 updates.append('parent')
-            if node.order != spec['order']:
+            if node.pk not in preserve_order_row_ids and node.order != spec['order']:
                 node.order = spec['order']
                 updates.append('order')
             if (
-                repair_legacy_model_permission
+                model_permission_repair == 'audit'
                 and key == 'models'
                 and node.permission == LEGACY_MODEL_PERMISSION
             ):
-                node.permission = MODEL_PERMISSION
-                updates.append('permission')
+                proven_default = (
+                    node.pk in confirmed_model_permission_row_ids
+                    or _has_default_seed_audit(AccessAudit, organization_id, node.pk, using)
+                )
+                if proven_default:
+                    node.permission = MODEL_PERMISSION
+                    updates.append('permission')
+                else:
+                    reason = (
+                        'model permission has audit history; manual confirmation required'
+                        if _audit_permission_changed(AccessAudit, organization_id, node.pk, using)
+                        else 'model permission source unconfirmed; manual confirmation required'
+                    )
+                    _record_migration_review(
+                        AccessAudit,
+                        organization_id,
+                        node,
+                        using,
+                        reason,
+                    )
             if updates:
+                # De-duplicate update fields while preserving order.
+                unique_updates = list(dict.fromkeys(updates))
                 node.version += 1
-                node.save(update_fields=[*updates, 'version'])
-
-        leftover_system = [row for row in system_rows if row.pk not in matched_ids]
-        if leftover_system:
-            _raise_conflict(
-                organization_id,
-                {'key': '<unmatched-builtin>', 'route_key': None},
-                leftover_system,
-            )
+                node.save(update_fields=[*unique_updates, 'version'])
+                if journal_action:
+                    _write_journal(
+                        AccessAudit,
+                        organization_id,
+                        node,
+                        before,
+                        snapshot_menu(node),
+                        using,
+                        journal_action,
+                    )
+    return {'skipped_organizations': skipped}
 
 
 class Migration(migrations.Migration):

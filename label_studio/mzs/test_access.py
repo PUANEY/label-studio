@@ -1,10 +1,16 @@
+import importlib
 import json
+import os
 from io import StringIO
+from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.conf import settings
+from django.apps import apps as global_apps
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
+from django.db import connection
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from organizations.models import Organization, OrganizationMember
@@ -276,559 +282,886 @@ class AccessTests(TestCase):
         models = next(node for node in tree if node['key'] == 'models')
         self.assertEqual(models['parent_id'], model_management['id'])
 
-    def test_menu_directory_migration_is_idempotent_and_preserves_existing_rows(self):
-        import importlib
+    def _run_menu_migration(self, migration_name, function_name, **kwargs):
+        from django.db import connection
+        from django.apps import apps as global_apps
+        from importlib import import_module
         from types import SimpleNamespace
 
-        from django.apps import apps as global_apps
-        from django.db import connection
-
-        from mzs.access.models import Menu
-
-        migration = importlib.import_module('mzs.migrations.0017_menu_directories')
-        org = Organization.objects.create(title='Legacy menu org')
-        Menu.objects.filter(organization=org, parent__isnull=False).delete()
-        Menu.objects.filter(organization=org).delete()
-
-        old_nodes = {}
-        old_specs = (
-            ('home', '首页', 'Home', 'dashboard.view', None, 'home', 10),
-            ('projects', '项目', 'Projects', 'projects.view', None, 'projects', 20),
-            ('models', '模型', 'Models', 'models.manage', None, 'models', 30),
-            ('deliveries', '交付', 'Deliveries', 'deliveries.view', None, 'deliveries', 40),
-            ('system', '系统管理', 'System', None, None, None, 50),
-            ('system_users', '用户管理', 'Users', 'system.users.manage', 'system', 'system_users', 60),
-            ('system_roles', '角色管理', 'Roles', 'system.roles.manage', 'system', 'system_roles', 70),
-            ('system_menus', '菜单管理', 'Menus', 'system.menus.manage', 'system', 'system_menus', 80),
-        )
-        for key, zh, en, permission, parent_key, route_key, order in old_specs:
-            old_nodes[key] = Menu.objects.create(
-                organization=org,
-                type='directory' if key == 'system' else 'page',
-                key=key,
-                title_zh=zh,
-                title_en=en,
-                permission=permission,
-                parent=old_nodes.get(parent_key) if parent_key else None,
-                route_key=route_key,
-                order=order,
-                enabled=True,
-                system=True,
-                version=1,
-            )
-        custom = Menu.objects.create(
-            organization=org,
-            type='page',
-            key='custom_report',
-            title_zh='自定义报表',
-            title_en='Custom report',
-            permission='projects.view',
-            parent=None,
-            route_key='projects',
-            order=500,
-            enabled=False,
-            system=False,
-            version=7,
-        )
-        old_ids = {key: node.pk for key, node in old_nodes.items()}
-        custom_id, custom_version = custom.pk, custom.version
-
-        migration.upgrade_builtin_menus(global_apps, SimpleNamespace(connection=connection))
-
-        self.assertEqual(Menu.objects.filter(organization=org).count(), 12)
-        for key, node_id in old_ids.items():
-            self.assertEqual(Menu.objects.get(organization=org, key=key).pk, node_id)
-        by_key = {node.key: node for node in Menu.objects.filter(organization=org)}
-        self.assertEqual(by_key['projects'].parent_id, by_key['data'].pk)
-        self.assertEqual(by_key['models'].parent_id, by_key['model_management'].pk)
-        self.assertEqual(by_key['deliveries'].parent_id, by_key['delivery_management'].pk)
-        self.assertEqual(by_key['system_users'].parent_id, by_key['system'].pk)
-        self.assertEqual(by_key['system_roles'].parent_id, by_key['system'].pk)
-        self.assertEqual(by_key['system_menus'].parent_id, by_key['system'].pk)
-        self.assertEqual(by_key['projects'].order, 21)
-        self.assertEqual(by_key['models'].order, 31)
-        self.assertEqual(by_key['deliveries'].order, 41)
-        self.assertEqual(by_key['system'].order, 90)
-        for key in ('data', 'model_management', 'delivery_management'):
-            directory = by_key[key]
-            self.assertEqual(directory.type, 'directory')
-            self.assertIsNone(directory.parent_id)
-            self.assertIsNone(directory.route_key)
-            self.assertIsNone(directory.permission)
-            self.assertTrue(directory.system)
-            self.assertTrue(directory.enabled)
-        self.assertEqual(by_key['models'].permission, 'models.manage')
-        self.assertEqual(by_key['models'].route_key, 'models')
-        preserved = Menu.objects.get(pk=custom_id)
-        self.assertEqual(preserved.version, custom_version)
-        self.assertFalse(preserved.enabled)
-        self.assertFalse(preserved.system)
-
-        snapshot = list(Menu.objects.filter(organization=org).order_by('pk').values())
-        migration.upgrade_builtin_menus(global_apps, SimpleNamespace(connection=connection))
-        self.assertEqual(list(Menu.objects.filter(organization=org).order_by('pk').values()), snapshot)
-
-    @staticmethod
-    def _seed_legacy_builtins(org, *, key_overrides=None, field_overrides=None):
-        from mzs.access.models import Menu
-
-        Menu.objects.filter(organization=org, parent__isnull=False).delete()
-        Menu.objects.filter(organization=org).delete()
-        key_overrides = key_overrides or {}
-        field_overrides = field_overrides or {}
-        old_specs = (
-            ('home', '首页', 'Home', 'dashboard.view', None, 'home', 10),
-            ('projects', '项目', 'Projects', 'projects.view', None, 'projects', 20),
-            ('models', '模型', 'Models', 'models.manage', None, 'models', 30),
-            ('deliveries', '交付', 'Deliveries', 'deliveries.view', None, 'deliveries', 40),
-            ('system', '系统管理', 'System', None, None, None, 50),
-            ('system_users', '用户管理', 'Users', 'system.users.manage', 'system', 'system_users', 60),
-            ('system_roles', '角色管理', 'Roles', 'system.roles.manage', 'system', 'system_roles', 70),
-            ('system_menus', '菜单管理', 'Menus', 'system.menus.manage', 'system', 'system_menus', 80),
-        )
-        old_nodes = {}
-        for key, zh, en, permission, parent_key, route_key, order in old_specs:
-            fields = dict(
-                type='directory' if key == 'system' else 'page',
-                key=key_overrides.get(key, key),
-                title_zh=zh,
-                title_en=en,
-                permission=permission,
-                parent=old_nodes.get(parent_key) if parent_key else None,
-                route_key=route_key,
-                order=order,
-                enabled=True,
-                system=True,
-                version=1,
-            )
-            fields.update(field_overrides.get(key, {}))
-            old_nodes[key] = Menu.objects.create(organization=org, **fields)
-        return old_nodes
-
-    @staticmethod
-    def _run_menu_migration(module_name, function_name, **kwargs):
-        import importlib
-        from types import SimpleNamespace
-
-        from django.apps import apps as global_apps
-        from django.db import connection
-
-        migration = importlib.import_module(f'mzs.migrations.{module_name}')
+        migration = import_module(f'mzs.migrations.{migration_name}')
         getattr(migration, function_name)(global_apps, SimpleNamespace(connection=connection), **kwargs)
 
-    @staticmethod
-    def _create_member_with_role(org, email, codes, role_key='role'):
-        from mzs.access.models import MemberAccess, Role
+    def _legacy_0017_module(self):
+        import importlib.util
+        from pathlib import Path
 
-        user = get_user_model().objects.create_user(email=email, password='password', active_organization=org)
-        member = OrganizationMember.objects.create(organization=org, user=user)
-        role = Role.objects.create(
-            organization=org, key=role_key, name=role_key, permission_codes=codes
+        path = Path(__file__).with_name('fixtures') / 'legacy_0017_menu_directories.py'
+        spec = importlib.util.spec_from_file_location('mzs.tests.legacy_0017_menu_directories', path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def _create_org(self, title='Extra'):
+        user = get_user_model().objects.create_user(
+            f'{title.lower().replace(" ", "-")}-{id(self)}-{Organization.objects.count()}@example.test',
+            'password',
         )
-        access, _ = MemberAccess.objects.get_or_create(member=member)
-        access.roles.add(role)
-        return user
+        org = Organization.objects.create(title=title, created_by=user)
+        OrganizationMember.objects.create(organization=org, user=user)
+        from mzs.access.models import Menu
 
-    def _menu_keys_for(self, user):
-        client = APIClient()
-        client.force_authenticate(user=user)
-        response = client.get('/api/mzs/v1/me/access')
-        self.assertEqual(response.status_code, 200, response.content)
-        return [node['key'] for node in response.json()['menu_tree']]
+        Menu.objects.filter(organization_id=org.pk).delete()
+        return org
+
+    @staticmethod
+    def _menu_snapshot(row):
+        return {
+            'id': row.pk,
+            'type': row.type,
+            'key': row.key,
+            'parent_id': row.parent_id,
+            'title_zh': row.title_zh,
+            'title_en': row.title_en,
+            'route_key': row.route_key,
+            'permission': row.permission,
+            'order': row.order,
+            'enabled': row.enabled,
+            'system': row.system,
+            'version': row.version,
+        }
+
+    def _seed_legacy_builtin_rows(self, org, *, models_permission='models.manage'):
+        from mzs.access.models import Menu
+
+        legacy = self._legacy_0017_module()
+        Menu.objects.filter(organization_id=org.pk).delete()
+        rows = {}
+        for spec in legacy.BUILTIN_MENUS:
+            permission = models_permission if spec['key'] == 'models' else spec['permission']
+            rows[spec['key']] = Menu.objects.create(
+                organization_id=org.pk,
+                key=spec['key'],
+                type=spec['menu_type'],
+                parent=None,
+                title_zh=spec['title_zh'],
+                title_en=spec['title_en'],
+                route_key=spec['route_key'],
+                permission=permission,
+                order=spec['order'],
+                enabled=True,
+                system=True,
+                version=1,
+            )
+        return rows
+
+    def _pre0017_audit(self, org, row, when):
+        from mzs.access.models import AccessAudit
+
+        audit = AccessAudit.objects.create(
+            organization_id=org.pk,
+            actor=None,
+            action='menu.update',
+            object_id=row.pk,
+            before=None,
+            after=self._menu_snapshot(row),
+            access_version=row.version,
+        )
+        AccessAudit.objects.filter(pk=audit.pk).update(created_at=when)
+        return audit
+
+    def test_menu_directory_migration_is_idempotent_and_preserves_existing_rows(self):
+        from mzs.access.models import Menu
+
+        legacy = self._legacy_0017_module()
+        rows = self._seed_legacy_builtin_rows(self.org)
+        # Emulate the pre-0016 flat page shape for this test's existing rows.
+        for key in ('home', 'projects', 'models', 'deliveries', 'system_users', 'system_roles', 'system_menus'):
+            row = rows[key]
+            row.parent = None
+            row.system = True
+            row.save(update_fields=['parent', 'system'])
+
+        self._run_menu_migration('0017_menu_directories', 'upgrade_builtin_menus')
+
+        self.assertEqual(Menu.objects.filter(organization_id=self.org.pk).count(), 11)
+        nodes = {node.key: node for node in Menu.objects.filter(organization_id=self.org.pk)}
+        self.assertEqual(nodes['data'].type, 'directory')
+        self.assertIsNone(nodes['data'].parent_id)
+        self.assertEqual(nodes['projects'].parent_id, nodes['data'].pk)
+        self.assertEqual(nodes['model_management'].type, 'directory')
+        self.assertEqual(nodes['models'].parent_id, nodes['model_management'].pk)
+        self.assertEqual(nodes['delivery_management'].type, 'directory')
+        self.assertEqual(nodes['deliveries'].parent_id, nodes['delivery_management'].pk)
+        self.assertEqual(nodes['system_users'].parent_id, nodes['system'].pk)
+        self.assertEqual(nodes['system_roles'].parent_id, nodes['system'].pk)
+        self.assertEqual(nodes['system_menus'].parent_id, nodes['system'].pk)
+        self.assertEqual(nodes['projects'].title_zh, '项目')
+        self.assertEqual(nodes['models'].title_zh, '模型')
+        self.assertEqual(nodes['models'].route_key, 'models')
+        # Legacy models.manage is preserved by 0017 itself; only 0018 audits it.
+        self.assertEqual(nodes['models'].permission, 'models.manage')
+        self.assertEqual(nodes['projects'].permission, 'projects.view')
+        for spec in legacy.BUILTIN_MENUS:
+            if spec['key'] == 'models':
+                continue
+            self.assertEqual(nodes[spec['key']].route_key, spec['route_key'])
+
+        snapshots = {node.pk: self._menu_snapshot(node) for node in Menu.objects.filter(organization_id=self.org.pk)}
+        self._run_menu_migration('0017_menu_directories', 'upgrade_builtin_menus')
+        self._run_menu_migration('0017_menu_directories', 'upgrade_builtin_menus')
+        current = {node.pk: self._menu_snapshot(node) for node in Menu.objects.filter(organization_id=self.org.pk)}
+        self.assertEqual(current, snapshots)
 
     def test_menu_migration_never_adopts_same_key_custom_rows(self):
         from mzs.access.models import Menu
 
-        org = Organization.objects.create(title='Same-key custom org')
-        self._seed_legacy_builtins(org)
-        custom_data = Menu.objects.create(
-            organization=org,
-            type='directory',
-            key='data',
-            title_zh='客户数据',
-            title_en='Custom Data',
-            permission='system.menus.manage',
-            parent=None,
-            route_key=None,
-            order=500,
-            enabled=False,
-            system=False,
-            version=9,
-        )
-        custom_child = Menu.objects.create(
-            organization=org,
-            type='page',
-            key='custom_child',
-            title_zh='客户子页',
-            title_en='Custom Child',
-            permission='projects.view',
-            parent=custom_data,
-            route_key='custom_child',
-            order=501,
-            enabled=True,
-            system=False,
-            version=3,
-        )
-        custom_model_dir = Menu.objects.create(
-            organization=org,
-            type='directory',
-            key='model_management',
-            title_zh='客户模型目录',
-            title_en='Custom Model Dir',
-            permission=None,
-            parent=None,
-            route_key=None,
-            order=502,
-            enabled=False,
-            system=False,
-            version=4,
-        )
-        custom_data_id, custom_child_id, custom_model_dir_id = (
-            custom_data.pk,
-            custom_child.pk,
-            custom_model_dir.pk,
-        )
+        from mzs.access.models import Menu
+
+        Menu.objects.filter(organization_id=self.org.pk).delete()
+        legacy = self._legacy_0017_module()
+        custom_titles = {
+            'data': '客户数据',
+            'projects': '客户项目',
+            'models': '客户模型',
+            'deliveries': '客户交付',
+            'system': '客户系统',
+        }
+        for key, title in custom_titles.items():
+            Menu.objects.create(
+                organization_id=self.org.pk,
+                key=key,
+                type='directory' if key in {'data', 'system'} else 'page',
+                title_zh=title,
+                title_en='Customer',
+                route_key=None if key in {'data', 'system'} else key,
+                permission='custom.menu',
+                order=77,
+                enabled=False,
+                system=False,
+                version=5,
+            )
 
         self._run_menu_migration('0017_menu_directories', 'upgrade_builtin_menus')
 
-        custom_data = Menu.objects.get(pk=custom_data_id)
-        self.assertEqual(custom_data.key, 'data')
-        self.assertEqual(custom_data.title_zh, '客户数据')
-        self.assertEqual(custom_data.title_en, 'Custom Data')
-        self.assertEqual(custom_data.permission, 'system.menus.manage')
-        self.assertEqual(custom_data.order, 500)
-        self.assertFalse(custom_data.enabled)
-        self.assertFalse(custom_data.system)
-        self.assertEqual(custom_data.version, 9)
-
-        custom_child = Menu.objects.get(pk=custom_child_id)
-        self.assertEqual(custom_child.parent_id, custom_data_id)
-        self.assertFalse(custom_child.system)
-        self.assertEqual(custom_child.version, 3)
-
-        custom_model_dir = Menu.objects.get(pk=custom_model_dir_id)
-        self.assertEqual(custom_model_dir.key, 'model_management')
-        self.assertEqual(custom_model_dir.title_zh, '客户模型目录')
-        self.assertFalse(custom_model_dir.enabled)
-        self.assertFalse(custom_model_dir.system)
-        self.assertEqual(custom_model_dir.version, 4)
-
-        builtin_data = Menu.objects.get(organization=org, key='data__mzs_builtin')
-        self.assertTrue(builtin_data.system)
-        self.assertTrue(builtin_data.enabled)
-        self.assertEqual(builtin_data.type, 'directory')
-        self.assertEqual(builtin_data.title_zh, '数据接入')
-        self.assertIsNone(builtin_data.route_key)
-        self.assertIsNone(builtin_data.permission)
-        self.assertEqual(builtin_data.order, 20)
-
-        builtin_model_dir = Menu.objects.get(
-            organization=org, key='model_management__mzs_builtin', type='directory'
-        )
-        self.assertTrue(builtin_model_dir.system)
-        self.assertTrue(builtin_model_dir.enabled)
-        self.assertEqual(builtin_model_dir.title_zh, '模型管理')
-
-        projects = Menu.objects.get(organization=org, key='projects')
-        models = Menu.objects.get(organization=org, key='models')
-        deliveries = Menu.objects.get(organization=org, key='deliveries')
-        self.assertEqual(projects.parent_id, builtin_data.pk)
-        self.assertEqual(models.parent_id, builtin_model_dir.pk)
-        self.assertEqual(deliveries.parent_id, Menu.objects.get(organization=org, key='delivery_management').pk)
-        self.assertEqual(Menu.objects.filter(organization=org, key='data').count(), 1)
-        self.assertEqual(Menu.objects.filter(organization=org, system=True).count(), 11)
-        self.assertEqual(Menu.objects.filter(organization=org).count(), 14)
-
-        snapshot = list(Menu.objects.filter(organization=org).order_by('pk').values())
-        self._run_menu_migration('0017_menu_directories', 'upgrade_builtin_menus')
-        self.assertEqual(list(Menu.objects.filter(organization=org).order_by('pk').values()), snapshot)
+        for key, title in custom_titles.items():
+            with self.subTest(key=key):
+                row = Menu.objects.get(organization_id=self.org.pk, key=key)
+                self.assertEqual(row.title_zh, title)
+                self.assertEqual(row.permission, 'custom.menu')
+                self.assertEqual(row.order, 77)
+                self.assertFalse(row.enabled)
+                self.assertFalse(row.system)
+                self.assertEqual(row.version, 5)
+        builtins = Menu.objects.filter(organization_id=self.org.pk, system=True)
+        self.assertEqual(builtins.count(), 11)
+        builtin_nodes = {}
+        for spec in legacy.BUILTIN_MENUS:
+            candidates = [
+                row for row in builtins
+                if row.key == spec['key'] or row.key.startswith(f"{spec['key']}__mzs_builtin")
+            ]
+            self.assertEqual(len(candidates), 1, spec['key'])
+            builtin_nodes[spec['key']] = candidates[0]
+        for spec in legacy.BUILTIN_MENUS:
+            with self.subTest(spec=spec['key']):
+                row = builtin_nodes[spec['key']]
+                self.assertEqual(row.type, spec['menu_type'])
+                self.assertEqual(
+                    row.parent_id,
+                    builtin_nodes[spec['parent_key']].pk if spec['parent_key'] else None,
+                )
+                self.assertEqual(row.order, spec['order'])
+                self.assertEqual(row.title_zh, spec['title_zh'])
+                self.assertEqual(row.route_key, spec['route_key'])
+                expected_permission = 'models.view' if spec['key'] == 'models' else spec['permission']
+                self.assertEqual(row.permission, expected_permission)
 
     def test_menu_migration_preserves_existing_builtin_fields_permissions_and_enabled(self):
         from mzs.access.models import Menu
 
-        org = Organization.objects.create(title='Preserve built-in org')
-        old = self._seed_legacy_builtins(
-            org,
-            field_overrides={
-                'home': {'title_zh': '定制首页', 'permission': None, 'enabled': False},
-                'models': {
-                    'title_zh': '定制模型',
-                    'route_key': 'legacy_models',
-                    'permission': 'models.bind',
-                    'enabled': False,
-                },
-                'system': {
-                    'title_zh': '定制系统',
-                    'title_en': 'Custom System',
-                    'permission': 'system.users.manage',
-                    'enabled': False,
-                },
-                'system_users': {'title_zh': '定制用户', 'permission': None, 'enabled': False},
-                'system_roles': {'title_zh': '定制角色', 'permission': 'models.bind'},
-            },
-        )
-        old_ids = {key: node.pk for key, node in old.items()}
+        rows = self._seed_legacy_builtin_rows(self.org)
+        models_row = rows['models']
+        models_row.title_zh = '模型中心'
+        models_row.title_en = 'Model Center'
+        models_row.permission = 'models.bind'
+        models_row.enabled = False
+        models_row.order = 31
+        models_row.save()
+        data_row = rows['data']
+        data_row.title_zh = '数据接入'
+        data_row.title_en = 'Data'
+        data_row.permission = 'custom.data'
+        data_row.enabled = False
+        data_row.save()
+        system_row = rows['system']
+        system_row.title_zh = '系统设置'
+        system_row.title_en = 'Settings'
+        system_row.save()
+        original_versions = {key: row.version for key, row in rows.items()}
 
         self._run_menu_migration('0017_menu_directories', 'upgrade_builtin_menus')
 
-        home = Menu.objects.get(pk=old_ids['home'])
-        self.assertEqual(home.title_zh, '定制首页')
-        self.assertIsNone(home.permission)
-        self.assertFalse(home.enabled)
-        self.assertEqual(home.order, 10)
-        self.assertEqual(home.version, 1)
-
-        models = Menu.objects.get(pk=old_ids['models'])
-        self.assertEqual(models.title_zh, '定制模型')
-        self.assertEqual(models.route_key, 'legacy_models')
-        self.assertEqual(models.permission, 'models.bind')
-        self.assertFalse(models.enabled)
-        self.assertEqual(models.parent_id, Menu.objects.get(organization=org, key='model_management').pk)
-        self.assertEqual(models.order, 31)
-        self.assertEqual(models.version, 2)
-
-        system = Menu.objects.get(pk=old_ids['system'])
-        self.assertEqual(system.title_zh, '定制系统')
-        self.assertEqual(system.title_en, 'Custom System')
-        self.assertEqual(system.permission, 'system.users.manage')
-        self.assertFalse(system.enabled)
-        self.assertEqual(system.order, 90)
-        self.assertEqual(system.version, 2)
-
-        system_users = Menu.objects.get(pk=old_ids['system_users'])
-        self.assertEqual(system_users.title_zh, '定制用户')
-        self.assertIsNone(system_users.permission)
-        self.assertFalse(system_users.enabled)
-        self.assertEqual(system_users.parent_id, system.pk)
-        self.assertEqual(system_users.order, 91)
-        self.assertEqual(system_users.version, 2)
-
-        system_roles = Menu.objects.get(pk=old_ids['system_roles'])
-        self.assertEqual(system_roles.title_zh, '定制角色')
-        self.assertEqual(system_roles.permission, 'models.bind')
-        self.assertEqual(system_roles.parent_id, system.pk)
-        self.assertEqual(system_roles.order, 92)
+        for key in ('home', 'model_management', 'delivery_management', 'system'):
+            row = Menu.objects.get(organization_id=self.org.pk, key=key)
+            self.assertEqual(row.version, original_versions[key])
+        models_row.refresh_from_db()
+        self.assertEqual(models_row.title_zh, '模型中心')
+        self.assertEqual(models_row.title_en, 'Model Center')
+        self.assertEqual(models_row.route_key, 'models')
+        self.assertEqual(models_row.permission, 'models.bind')
+        self.assertFalse(models_row.enabled)
+        self.assertTrue(models_row.system)
+        self.assertEqual(models_row.parent_id, Menu.objects.get(organization_id=self.org.pk, key='model_management').pk)
+        self.assertEqual(models_row.order, 31)
+        data_row.refresh_from_db()
+        self.assertEqual(data_row.type, 'directory')
+        self.assertEqual(data_row.title_zh, '数据接入')
+        self.assertEqual(data_row.route_key, None)
+        self.assertEqual(data_row.permission, 'custom.data')
+        self.assertFalse(data_row.enabled)
+        self.assertEqual(data_row.order, 20)
+        system_row.refresh_from_db()
+        self.assertEqual(system_row.title_zh, '系统设置')
+        self.assertEqual(system_row.title_en, 'Settings')
+        self.assertEqual(system_row.route_key, None)
+        self.assertEqual(system_row.order, 90)
 
     def test_menu_migration_preserves_restricted_parent_and_empty_permission_visibility(self):
         from mzs.access.models import Menu
 
-        restricted_org = Organization.objects.create(title='Restricted parent org')
-        self._seed_legacy_builtins(
-            restricted_org,
-            field_overrides={
-                'system': {'permission': 'system.users.manage'},
-                'system_users': {'permission': None},
-                'system_roles': {'permission': 'system.roles.manage'},
-                'system_menus': {'permission': 'system.menus.manage'},
-            },
-        )
-        restricted_user = self._create_member_with_role(
-            restricted_org, 'restricted@example.test', ['system.menus.manage'], role_key='limited'
-        )
-        self.assertEqual(self._menu_keys_for(restricted_user), [])
+        rows = self._seed_legacy_builtin_rows(self.org)
+        rows['projects'].permission = None
+        rows['projects'].save(update_fields=['permission'])
+        rows['model_management'].permission = 'models.restricted'
+        rows['model_management'].save(update_fields=['permission'])
+        rows['models'].permission = None
+        rows['models'].save(update_fields=['permission'])
 
         self._run_menu_migration('0017_menu_directories', 'upgrade_builtin_menus')
 
-        self.assertEqual(self._menu_keys_for(restricted_user), [])
-        system = Menu.objects.get(organization=restricted_org, key='system')
-        self.assertEqual(system.permission, 'system.users.manage')
-        self.assertEqual(system.order, 90)
-        self.assertEqual(system.version, 2)
+        projects = Menu.objects.get(organization_id=self.org.pk, key='projects')
+        management = Menu.objects.get(organization_id=self.org.pk, key='model_management')
+        models_row = Menu.objects.get(organization_id=self.org.pk, key='models')
+        data_node = Menu.objects.get(organization_id=self.org.pk, key='data')
+        self.assertEqual(projects.parent_id, data_node.pk)
+        self.assertIsNone(projects.permission)
+        self.assertEqual(management.permission, 'models.restricted')
+        self.assertIsNone(models_row.permission)
+        self.assertEqual(models_row.parent_id, management.pk)
 
-        empty_org = Organization.objects.create(title='Empty permission org')
-        self._seed_legacy_builtins(
-            empty_org,
-            field_overrides={
-                'system': {'permission': None},
-                'system_users': {'permission': None},
-                'system_roles': {'permission': 'system.roles.manage'},
-                'system_menus': {'permission': 'system.menus.manage'},
-            },
+        from mzs.access.models import Role
+
+        access = self.grant()
+        limited = Role.objects.create(
+            organization=self.org,
+            key='limited_menu_test',
+            name='Limited',
+            permission_codes=['projects.view'],
+            system=False,
+            enabled=True,
         )
-        empty_user = self._create_member_with_role(
-            empty_org, 'empty@example.test', ['models.bind'], role_key='empty-role'
-        )
-        self.assertEqual(self._menu_keys_for(empty_user), ['system', 'system_users'])
-
-        self._run_menu_migration('0017_menu_directories', 'upgrade_builtin_menus')
-
-        self.assertEqual(self._menu_keys_for(empty_user), ['system', 'system_users'])
-        self.assertIsNone(Menu.objects.get(organization=empty_org, key='system_users').permission)
+        access.roles.set([limited])
+        response = self.get('me/access')
+        self.assertEqual(response.status_code, 200)
+        menu_tree = response.json()['menu_tree']
+        tree_titles = [item['title_zh'] for item in menu_tree]
+        self.assertIn('数据接入', tree_titles)
+        self.assertIn('项目', tree_titles)
+        self.assertNotIn('模型管理', tree_titles)
+        projects_node = next(item for item in menu_tree if item['title_zh'] == '项目')
+        self.assertEqual(projects_node['id'], projects.pk)
+        self.assertEqual(projects_node['parent_id'], data_node.pk)
+        self.assertEqual(projects_node['permission'], None)
 
     def test_menu_migration_matches_changed_key_by_route_or_unique_directory_in_place(self):
         from mzs.access.models import Menu
 
-        page_org = Organization.objects.create(title='Changed page key org')
-        old = self._seed_legacy_builtins(page_org, key_overrides={'models': 'model_registry'})
-        old_model_id = old['models'].pk
-        custom_models = Menu.objects.create(
-            organization=page_org,
-            type='page',
-            key='models',
-            title_zh='客户模型入口',
-            title_en='Custom Model Entry',
-            permission='projects.view',
-            parent=None,
-            route_key='custom_models',
-            order=500,
-            enabled=False,
-            system=False,
-            version=8,
+        legacy = self._legacy_0017_module()
+        rows = self._seed_legacy_builtin_rows(self.org)
+        models_row = rows['models']
+        models_row.key = 'legacy_models'
+        models_row.title_zh = '旧模型菜单'
+        models_row.permission = 'models.bind'
+        models_row.save(update_fields=['key', 'title_zh', 'permission'])
+        data_row = rows['data']
+        data_row.key = 'legacy_data'
+        data_row.title_zh = '旧数据目录'
+        data_row.save(update_fields=['key', 'title_zh'])
+        system_row = rows['system']
+        system_row.title_zh = '旧系统目录'
+        system_row.title_en = 'Legacy System'
+        system_row.save(update_fields=['title_zh', 'title_en'])
+
+        original_models_pk = models_row.pk
+        original_data_pk = data_row.pk
+        original_system_pk = system_row.pk
+        self._run_menu_migration('0017_menu_directories', 'upgrade_builtin_menus')
+
+        models_row.refresh_from_db()
+        data_row.refresh_from_db()
+        system_row.refresh_from_db()
+        self.assertEqual(models_row.pk, original_models_pk)
+        self.assertEqual(models_row.key, 'legacy_models')
+        self.assertEqual(models_row.title_zh, '旧模型菜单')
+        self.assertEqual(models_row.route_key, 'models')
+        self.assertEqual(models_row.permission, 'models.bind')
+        self.assertEqual(models_row.parent_id, Menu.objects.get(organization_id=self.org.pk, key='model_management').pk)
+        self.assertEqual(data_row.pk, original_data_pk)
+        self.assertEqual(data_row.key, 'legacy_data')
+        self.assertEqual(data_row.title_zh, '旧数据目录')
+        self.assertEqual(data_row.type, 'directory')
+        self.assertEqual(data_row.parent_id, None)
+        self.assertEqual(data_row.order, 20)
+        self.assertEqual(system_row.pk, original_system_pk)
+        self.assertEqual(system_row.title_zh, '旧系统目录')
+        self.assertEqual(system_row.title_en, 'Legacy System')
+        self.assertEqual(system_row.type, 'directory')
+        self.assertEqual(system_row.order, 90)
+        self.assertEqual(Menu.objects.filter(organization_id=self.org.pk).count(), 11)
+
+    def test_menu_migration_reports_key_route_conflicts_per_organization(self):
+        from mzs.access.models import AccessAudit, Menu
+
+        conflict_org = self._create_org('ConflictOrg')
+        rows = self._seed_legacy_builtin_rows(conflict_org)
+        projects = rows['projects']
+        models_row = rows['models']
+        projects.route_key, models_row.route_key = 'models', 'projects'
+        projects.save(update_fields=['route_key'])
+        models_row.save(update_fields=['route_key'])
+        before_projects = self._menu_snapshot(projects)
+        before_models = self._menu_snapshot(models_row)
+        healthy_org = self._create_org('HealthyOrg')
+
+        self._run_menu_migration('0017_menu_directories', 'upgrade_builtin_menus')
+
+        projects.refresh_from_db()
+        models_row.refresh_from_db()
+        self.assertEqual(self._menu_snapshot(projects), before_projects)
+        self.assertEqual(self._menu_snapshot(models_row), before_models)
+        self.assertEqual(Menu.objects.filter(organization_id=conflict_org.pk).count(), 11)
+        reviews = AccessAudit.objects.filter(
+            organization_id=conflict_org.pk,
+            action='menu.migration_review',
         )
+        self.assertTrue(reviews.filter(object_id=projects.pk).exists())
+        self.assertTrue(reviews.filter(object_id=models_row.pk).exists())
+        review_text = ' '.join(str(item.after) for item in reviews)
+        self.assertIn('key', review_text)
+        self.assertIn('route', review_text)
+        self.assertEqual(Menu.objects.filter(organization_id=healthy_org.pk, system=True).count(), 11)
 
-        self._run_menu_migration('0017_menu_directories', 'upgrade_builtin_menus')
+    def test_menu_migration_duplicate_route_isolated_and_reports_all_row_ids(self):
+        from mzs.access.models import AccessAudit, Menu
 
-        row = Menu.objects.get(pk=old_model_id)
-        self.assertEqual(row.key, 'model_registry')
-        self.assertEqual(row.route_key, 'models')
-        self.assertEqual(row.title_zh, '模型')
-        self.assertEqual(row.permission, 'models.manage')
-        self.assertEqual(row.parent_id, Menu.objects.get(organization=page_org, key='model_management').pk)
-        self.assertEqual(row.order, 31)
-        self.assertEqual(Menu.objects.filter(organization=page_org, route_key='models').count(), 1)
-        self.assertEqual(Menu.objects.filter(organization=page_org, system=True, key='models').count(), 0)
-        custom_models.refresh_from_db()
-        self.assertEqual(custom_models.key, 'models')
-        self.assertEqual(custom_models.route_key, 'custom_models')
-        self.assertEqual(custom_models.version, 8)
-        self.assertFalse(custom_models.system)
-
-        snapshot = list(Menu.objects.filter(organization=page_org).order_by('pk').values())
-        self._run_menu_migration('0017_menu_directories', 'upgrade_builtin_menus')
-        self.assertEqual(list(Menu.objects.filter(organization=page_org).order_by('pk').values()), snapshot)
-
-        directory_org = Organization.objects.create(title='Changed directory key org')
-        old = self._seed_legacy_builtins(directory_org, key_overrides={'system': 'renamed_system'})
-        old_system_id = old['system'].pk
-        child_ids = {key: old[key].pk for key in ('system_users', 'system_roles', 'system_menus')}
-
-        self._run_menu_migration('0017_menu_directories', 'upgrade_builtin_menus')
-
-        system = Menu.objects.get(pk=old_system_id)
-        self.assertEqual(system.key, 'renamed_system')
-        self.assertEqual(system.order, 90)
-        for key, child_id in child_ids.items():
-            self.assertEqual(Menu.objects.get(pk=child_id).parent_id, old_system_id, key)
-        self.assertFalse(Menu.objects.filter(organization=directory_org, system=True, key='system').exists())
-
-    def test_menu_migration_reports_ambiguous_identity_instead_of_guessing(self):
-        from mzs.access.models import Menu
-
-        page_org = Organization.objects.create(title='Ambiguous page org')
-        Menu.objects.filter(organization=page_org, parent__isnull=False).delete()
-        Menu.objects.filter(organization=page_org).delete()
-        for key in ('model_a', 'model_b'):
-            Menu.objects.create(
-                organization=page_org,
-                type='page',
-                key=key,
-                title_zh=key,
-                title_en=key,
-                route_key='models',
-                permission='models.view',
-                order=1,
-                enabled=True,
-                system=True,
-            )
-        with self.assertRaisesRegex(RuntimeError, r'Ambiguous built-in menu identity.*organization'):
-            self._run_menu_migration('0017_menu_directories', 'upgrade_builtin_menus')
-
-        directory_org = Organization.objects.create(title='Ambiguous directory org')
-        Menu.objects.filter(organization=directory_org, parent__isnull=False).delete()
-        Menu.objects.filter(organization=directory_org).delete()
-        for key in ('data_a', 'data_b'):
-            Menu.objects.create(
-                organization=directory_org,
-                type='directory',
-                key=key,
-                title_zh='数据接入',
-                title_en='Data',
-                route_key=None,
-                permission=None,
-                order=1,
-                enabled=True,
-                system=True,
-            )
-        with self.assertRaisesRegex(RuntimeError, r'Ambiguous built-in menu identity.*organization'):
-            self._run_menu_migration('0017_menu_directories', 'upgrade_builtin_menus')
-
-        unknown_org = Organization.objects.create(title='Unidentifiable builtin org')
-        Menu.objects.create(
-            organization=unknown_org,
+        first_org = self._create_org('DuplicateRouteA')
+        second_org = self._create_org('DuplicateRouteB')
+        first = Menu.objects.create(
+            organization_id=first_org.pk,
+            key='model_a',
             type='page',
-            key='mystery_model',
-            title_zh='旧模型',
-            title_en='Old Model',
-            route_key='mystery_model_route',
+            title_zh='模型甲',
+            title_en='Model A',
+            route_key='models',
             permission='models.view',
             order=31,
             enabled=True,
             system=True,
         )
-        with self.assertRaisesRegex(RuntimeError, r'Ambiguous built-in menu identity.*organization'):
-            self._run_menu_migration('0017_menu_directories', 'upgrade_builtin_menus')
+        second = Menu.objects.create(
+            organization_id=first_org.pk,
+            key='model_b',
+            type='page',
+            title_zh='模型乙',
+            title_en='Model B',
+            route_key='models',
+            permission='models.view',
+            order=32,
+            enabled=True,
+            system=True,
+        )
+        single = Menu.objects.create(
+            organization_id=second_org.pk,
+            key='legacy_models',
+            type='page',
+            title_zh='模型',
+            title_en='Models',
+            route_key='models',
+            permission='models.view',
+            order=31,
+            enabled=True,
+            system=True,
+        )
+        before = {row.pk: self._menu_snapshot(row) for row in (first, second, single)}
+
+        # Direct resolver is organization-scoped and reports both duplicate row IDs.
+        m0017 = importlib.import_module('mzs.migrations.0017_menu_directories')
+        with self.assertRaises(m0017.MenuIdentityConflict) as caught:
+            m0017._resolve_builtin_identities(
+                first_org.pk,
+                list(Menu.objects.filter(organization_id=first_org.pk)),
+                {},
+            )
+        message = str(caught.exception)
+        self.assertIn(f'organization_id={first_org.pk}', message)
+        self.assertIn(str(first.pk), message)
+        self.assertIn(str(second.pk), message)
+        mapping = m0017._resolve_builtin_identities(
+            second_org.pk,
+            list(Menu.objects.filter(organization_id=second_org.pk)),
+            {},
+        )
+        self.assertEqual(mapping['models'].pk, single.pk)
+        for row in (first, second, single):
+            row.refresh_from_db()
+            self.assertEqual(self._menu_snapshot(row), before[row.pk])
+
+        # The migration skips the conflicted organization but still migrates others.
+        self._run_menu_migration('0017_menu_directories', 'upgrade_builtin_menus')
+        for row in (first, second):
+            row.refresh_from_db()
+            self.assertEqual(self._menu_snapshot(row), before[row.pk])
+        single.refresh_from_db()
+        self.assertEqual(single.key, 'legacy_models')
+        self.assertTrue(AccessAudit.objects.filter(organization_id=first_org.pk, action='menu.migration_review').exists())
+        self.assertTrue(Menu.objects.filter(organization_id=second_org.pk, system=True).count() == 11)
+        self.assertTrue(Menu.objects.filter(organization_id=second_org.pk, key='legacy_models', system=True).exists())
+
+    def test_0018_restores_pre0017_audit_damage_and_preserves_unproven_rows(self):
+        from mzs.access.models import AccessAudit, Menu
+
+        org = self._create_org('LegacyRestore')
+        custom_data = Menu.objects.create(
+            organization_id=org.pk,
+            key='data',
+            type='directory',
+            parent=None,
+            title_zh='客户数据',
+            title_en='Customer Data',
+            route_key=None,
+            permission='custom.data',
+            order=7,
+            enabled=False,
+            system=False,
+            version=4,
+        )
+        projects = Menu.objects.create(
+            organization_id=org.pk,
+            key='projects',
+            type='page',
+            parent=None,
+            title_zh='项目',
+            title_en='Projects',
+            route_key='projects',
+            permission=None,
+            order=21,
+            enabled=False,
+            system=True,
+            version=2,
+        )
+        system_row = Menu.objects.create(
+            organization_id=org.pk,
+            key='system',
+            type='directory',
+            parent=None,
+            title_zh='客户系统',
+            title_en='Customer System',
+            route_key=None,
+            permission='custom.system',
+            order=5,
+            enabled=True,
+            system=True,
+            version=3,
+        )
+        models_row = Menu.objects.create(
+            organization_id=org.pk,
+            key='models',
+            type='page',
+            parent=None,
+            title_zh='客户模型',
+            title_en='Customer Models',
+            route_key='models',
+            permission='models.manage',
+            order=31,
+            enabled=True,
+            system=True,
+            version=1,
+        )
+        cutoff = timezone.now() + timedelta(seconds=2)
+        for row in (custom_data, projects, system_row):
+            self._pre0017_audit(org, row, cutoff - timedelta(seconds=10))
+
+        legacy = self._legacy_0017_module()
+        legacy.upgrade_builtin_menus(global_apps, SimpleNamespace(connection=connection))
+
+        custom_data.refresh_from_db()
+        self.assertTrue(custom_data.system)
+        self.assertEqual(custom_data.title_zh, '数据接入')
+        projects.refresh_from_db()
+        self.assertEqual(projects.permission, 'projects.view')
+        system_row.refresh_from_db()
+        self.assertEqual(system_row.title_zh, '系统管理')
+        self.assertEqual(system_row.order, 90)
+        models_row.refresh_from_db()
+        self.assertEqual(models_row.permission, 'models.manage')
+
+        self._run_menu_migration(
+            '0018_model_menu_permission',
+            'repair_existing_builtin_menus',
+            legacy_applied_at=cutoff,
+        )
+
+        custom_data.refresh_from_db()
+        self.assertFalse(custom_data.system)
+        self.assertEqual(custom_data.title_zh, '客户数据')
+        self.assertEqual(custom_data.permission, 'custom.data')
+        self.assertEqual(custom_data.order, 7)
+        self.assertFalse(custom_data.enabled)
+        projects.refresh_from_db()
+        self.assertIsNone(projects.permission)
+        self.assertFalse(projects.enabled)
+        system_row.refresh_from_db()
+        self.assertEqual(system_row.title_zh, '客户系统')
+        self.assertEqual(system_row.title_en, 'Customer System')
+        self.assertEqual(system_row.permission, 'custom.system')
+        self.assertEqual(system_row.order, 5)
+        models_row.refresh_from_db()
+        self.assertEqual(models_row.title_zh, '模型')
+        self.assertEqual(models_row.permission, 'models.manage')
+
+        builtin_data = Menu.objects.get(organization_id=org.pk, key='data__mzs_builtin')
+        self.assertTrue(builtin_data.system)
+        projects.refresh_from_db()
+        self.assertEqual(projects.parent_id, builtin_data.pk)
+        journals = AccessAudit.objects.filter(
+            organization_id=org.pk,
+            action='menu.migration_0018_repair',
+        )
+        self.assertGreaterEqual(journals.filter(object_id=custom_data.pk).count(), 1)
+        self.assertGreaterEqual(journals.filter(object_id=projects.pk).count(), 1)
+        self.assertGreaterEqual(journals.filter(object_id=system_row.pk).count(), 1)
+        self.assertTrue(
+            AccessAudit.objects.filter(
+                organization_id=org.pk,
+                action='menu.migration_review',
+                object_id=models_row.pk,
+            ).exists()
+        )
+
+        # Re-running the forward repair (0019) is idempotent, including restored order.
+        before_repeat = {
+            row.pk: self._menu_snapshot(row)
+            for row in Menu.objects.filter(organization_id=org.pk)
+        }
+        journal_count = AccessAudit.objects.filter(
+            organization_id=org.pk,
+            action='menu.migration_0019_repair',
+        ).count()
+        self._run_menu_migration(
+            '0019_menu_legacy_repair',
+            'repair_legacy_0017_damage',
+            legacy_applied_at=cutoff,
+        )
+        self._run_menu_migration(
+            '0019_menu_legacy_repair',
+            'repair_legacy_0017_damage',
+            legacy_applied_at=cutoff,
+        )
+        after_repeat = {
+            row.pk: self._menu_snapshot(row)
+            for row in Menu.objects.filter(organization_id=org.pk)
+        }
+        self.assertEqual(after_repeat, before_repeat)
+        self.assertEqual(
+            AccessAudit.objects.filter(
+                organization_id=org.pk,
+                action='menu.migration_0019_repair',
+            ).count(),
+            journal_count,
+        )
+
+    def test_model_menu_permission_0018_requires_audited_default_seed_or_confirmation(self):
+        from mzs.access.models import AccessAudit, Menu
+
+        proven_org = self._create_org('ProvenDefault')
+        proven_rows = self._seed_legacy_builtin_rows(proven_org)
+        proven_models = proven_rows['models']
+        AccessAudit.objects.create(
+            organization_id=proven_org.pk,
+            actor=None,
+            action='menu.seed_default',
+            object_id=proven_models.pk,
+            before=None,
+            after=self._menu_snapshot(proven_models),
+            access_version=proven_models.version,
+        )
+        unknown_org = self._create_org('UnknownSource')
+        unknown_rows = self._seed_legacy_builtin_rows(unknown_org)
+        unknown_models = unknown_rows['models']
+        AccessAudit.objects.create(
+            organization_id=unknown_org.pk,
+            actor=None,
+            action='menu.create',
+            object_id=unknown_models.pk,
+            before=None,
+            after=self._menu_snapshot(unknown_models),
+            access_version=unknown_models.version,
+        )
+        custom_org = self._create_org('CustomPermission')
+        custom_rows = self._seed_legacy_builtin_rows(custom_org)
+        custom_models = custom_rows['models']
+        AccessAudit.objects.create(
+            organization_id=custom_org.pk,
+            actor=self.admin,
+            action='menu.update',
+            object_id=custom_models.pk,
+            before={'permission': 'models.view'},
+            after={'permission': 'models.manage'},
+            access_version=custom_models.version,
+        )
+
+        self._run_menu_migration('0018_model_menu_permission', 'repair_existing_builtin_menus')
+
+        proven_models.refresh_from_db()
+        self.assertEqual(proven_models.permission, 'models.view')
+        unknown_models.refresh_from_db()
+        self.assertEqual(unknown_models.permission, 'models.manage')
+        custom_models.refresh_from_db()
+        self.assertEqual(custom_models.permission, 'models.manage')
+        self.assertTrue(
+            AccessAudit.objects.filter(
+                organization_id=unknown_org.pk,
+                action='menu.migration_review',
+                object_id=unknown_models.pk,
+            ).exists()
+        )
+        self.assertTrue(
+            AccessAudit.objects.filter(
+                organization_id=custom_org.pk,
+                action='menu.migration_review',
+                object_id=custom_models.pk,
+            ).exists()
+        )
+
+        # Explicit operator confirmation converts only the named row.
+        m0017 = importlib.import_module('mzs.migrations.0017_menu_directories')
+        m0017.upgrade_builtin_menus(
+            global_apps,
+            SimpleNamespace(connection=connection),
+            model_permission_repair='audit',
+            confirmed_model_permission_row_ids=[unknown_models.pk],
+        )
+        unknown_models.refresh_from_db()
+        self.assertEqual(unknown_models.permission, 'models.view')
+        custom_models.refresh_from_db()
+        self.assertEqual(custom_models.permission, 'models.manage')
+
+    def test_menu_legacy_repair_audit_plan_and_rollback_are_journaled(self):
+        import tempfile
+        from mzs.access.models import AccessAudit, Menu
+
+        org = self._create_org('ManualPlan')
+        custom_data = Menu.objects.create(
+            organization_id=org.pk,
+            key='data',
+            type='directory',
+            parent=None,
+            title_zh='客户数据',
+            title_en='Customer Data',
+            route_key=None,
+            permission='custom.data',
+            order=7,
+            enabled=False,
+            system=False,
+            version=4,
+        )
+        cutoff = timezone.now() + timedelta(seconds=2)
+        self._pre0017_audit(org, custom_data, cutoff - timedelta(seconds=10))
+        legacy = self._legacy_0017_module()
+        legacy.upgrade_builtin_menus(global_apps, SimpleNamespace(connection=connection))
+        self._run_menu_migration(
+            '0018_model_menu_permission',
+            'repair_existing_builtin_menus',
+            legacy_applied_at=cutoff,
+        )
+        custom_data.refresh_from_db()
+        self.assertFalse(custom_data.system)
+        journal = AccessAudit.objects.get(
+            organization_id=org.pk,
+            object_id=custom_data.pk,
+            action='menu.migration_0018_repair',
+        )
+
+        audit_output = StringIO()
+        call_command(
+            'mzs_menu_legacy_repair',
+            'audit',
+            '--organization-id',
+            str(org.pk),
+            stdout=audit_output,
+        )
+        audit_result = json.loads(audit_output.getvalue())
+        self.assertEqual(audit_result['organizations'][0]['organization_id'], org.pk)
+        self.assertIn('damaged_rows', audit_result['organizations'][0])
+        self.assertIn('journals', audit_result['organizations'][0])
+
+        # Dry-run rollback leaves the repaired row in place.
+        rollback_dry = StringIO()
+        call_command(
+            'mzs_menu_legacy_repair',
+            'rollback',
+            '--journal-id',
+            str(journal.pk),
+            '--dry-run',
+            stdout=rollback_dry,
+        )
+        custom_data.refresh_from_db()
+        self.assertFalse(custom_data.system)
+
+        rollback_real = StringIO()
+        call_command(
+            'mzs_menu_legacy_repair',
+            'rollback',
+            '--journal-id',
+            str(journal.pk),
+            stdout=rollback_real,
+        )
+        custom_data.refresh_from_db()
+        self.assertTrue(custom_data.system)
+        self.assertEqual(custom_data.title_zh, '数据接入')
+
+        # Explicit plan repairs a single row and writes a rollback journal.
+        plan = {
+            'repairs': [
+                {
+                    'organization_id': org.pk,
+                    'row_id': custom_data.pk,
+                    'fields': {'title_zh': '客户数据', 'system': False, 'permission': 'custom.data'},
+                }
+            ]
+        }
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as handle:
+            json.dump(plan, handle)
+            plan_path = handle.name
+        try:
+            repair_dry = StringIO()
+            call_command(
+                'mzs_menu_legacy_repair',
+                'repair',
+                '--plan-file',
+                plan_path,
+                '--dry-run',
+                stdout=repair_dry,
+            )
+            custom_data.refresh_from_db()
+            self.assertTrue(custom_data.system)
+
+            repair_out = StringIO()
+            call_command(
+                'mzs_menu_legacy_repair',
+                'repair',
+                '--plan-file',
+                plan_path,
+                stdout=repair_out,
+            )
+        finally:
+            os.unlink(plan_path)
+        custom_data.refresh_from_db()
+        self.assertFalse(custom_data.system)
+        self.assertEqual(custom_data.title_zh, '客户数据')
+        self.assertEqual(custom_data.permission, 'custom.data')
+        manual_journal = AccessAudit.objects.filter(
+            organization_id=org.pk,
+            object_id=custom_data.pk,
+            action='menu.migration_manual_repair',
+        ).latest('pk')
+        call_command(
+            'mzs_menu_legacy_repair',
+            'rollback',
+            '--journal-id',
+            str(manual_journal.pk),
+            stdout=StringIO(),
+        )
+        custom_data.refresh_from_db()
+        self.assertTrue(custom_data.system)
+        self.assertEqual(custom_data.title_zh, '数据接入')
 
     def test_model_menu_permission_forward_migration_0018(self):
         from mzs.access.models import Menu
 
-        default_org = Organization.objects.create(title='Default model permission org')
-        old = self._seed_legacy_builtins(default_org)
-        old_model_id = old['models'].pk
-        self._run_menu_migration('0017_menu_directories', 'upgrade_builtin_menus')
-        self.assertEqual(Menu.objects.get(pk=old_model_id).permission, 'models.manage')
-
+        # The original 0017 is forward-only on an existing database; emulate that
+        # state by seeding the pre-0018 built-in rows, then run 0018's function.
+        rows = self._seed_legacy_builtin_rows(self.org)
+        models_row = rows['models']
+        self.assertEqual(models_row.permission, 'models.manage')
         self._run_menu_migration('0018_model_menu_permission', 'repair_existing_builtin_menus')
-        model = Menu.objects.get(pk=old_model_id)
-        self.assertEqual(model.permission, 'models.view')
-        self.assertEqual(model.title_zh, '模型')
-        self.assertEqual(model.route_key, 'models')
-        self.assertTrue(model.enabled)
-        self.assertTrue(model.system)
-        self.assertEqual(model.parent_id, Menu.objects.get(organization=default_org, key='model_management').pk)
-        self.assertEqual(model.order, 31)
-        snapshot = list(Menu.objects.filter(organization=default_org).order_by('pk').values())
-        self._run_menu_migration('0018_model_menu_permission', 'repair_existing_builtin_menus')
-        self.assertEqual(list(Menu.objects.filter(organization=default_org).order_by('pk').values()), snapshot)
+        models_row.refresh_from_db()
+        self.assertEqual(models_row.permission, 'models.manage')
 
-        for title, permission_override, expected in (
-            ('Custom model permission org', 'models.bind', 'models.bind'),
-            ('Null model permission org', None, None),
-        ):
-            with self.subTest(title=title):
-                org = Organization.objects.create(title=title)
-                old = self._seed_legacy_builtins(
-                    org, field_overrides={'models': {'permission': permission_override}}
-                )
-                old_model_id = old['models'].pk
-                self._run_menu_migration('0017_menu_directories', 'upgrade_builtin_menus')
-                self._run_menu_migration('0018_model_menu_permission', 'repair_existing_builtin_menus')
-                self.assertEqual(Menu.objects.get(pk=old_model_id).permission, expected)
-                self.assertEqual(Menu.objects.get(pk=old_model_id).pk, old_model_id)
-
-        custom_org = Organization.objects.create(title='Custom same-key model org')
-        Menu.objects.filter(organization=custom_org, parent__isnull=False).delete()
-        Menu.objects.filter(organization=custom_org).delete()
-        custom = Menu.objects.create(
-            organization=custom_org,
-            type='page',
+        custom_org = self._create_org('CustomMenuModel')
+        Menu.objects.filter(organization_id=custom_org.pk).delete()
+        custom_models = Menu.objects.create(
+            organization_id=custom_org.pk,
             key='models',
+            type='page',
             title_zh='客户模型',
-            title_en='Custom Models',
+            title_en='Customer Models',
+            route_key='models',
+            permission='models.bind',
+            order=31,
+            enabled=True,
+            system=True,
+            version=2,
+        )
+        same_key_org = self._create_org('CustomSameKey')
+        Menu.objects.filter(organization_id=same_key_org.pk).delete()
+        custom_same_key = Menu.objects.create(
+            organization_id=same_key_org.pk,
+            key='models',
+            type='page',
+            title_zh='客户同名菜单',
+            title_en='Customer Same Key',
             route_key='custom_models',
-            permission='models.manage',
-            order=7,
+            permission='models.bind',
+            order=77,
             enabled=False,
             system=False,
-            version=6,
+            version=4,
         )
         self._run_menu_migration('0018_model_menu_permission', 'repair_existing_builtin_menus')
-        custom.refresh_from_db()
-        self.assertEqual(custom.permission, 'models.manage')
-        self.assertFalse(custom.system)
-        self.assertEqual(custom.version, 6)
-        builtin_models = Menu.objects.get(organization=custom_org, system=True, type='page', route_key='models')
-        self.assertEqual(builtin_models.key, 'models__mzs_builtin')
-        self.assertEqual(builtin_models.permission, 'models.view')
+        custom_models.refresh_from_db()
+        self.assertEqual(custom_models.permission, 'models.bind')
+        self.assertEqual(custom_models.title_zh, '客户模型')
+        builtin_models = Menu.objects.get(organization_id=custom_org.pk, key='models', system=True)
+        self.assertEqual(builtin_models.pk, custom_models.pk)
+        custom_same_key.refresh_from_db()
+        self.assertEqual(custom_same_key.key, 'models')
+        self.assertEqual(custom_same_key.permission, 'models.bind')
+        self.assertEqual(custom_same_key.order, 77)
+        self.assertFalse(custom_same_key.system)
+        self.assertEqual(custom_same_key.version, 4)
+        created_builtin = Menu.objects.get(
+            organization_id=same_key_org.pk,
+            key='models__mzs_builtin',
+            system=True,
+        )
+        self.assertEqual(created_builtin.permission, 'models.view')
+
+        # Idempotence: repeating 0018 leaves rows unchanged.
+        snapshots = {
+            row.pk: self._menu_snapshot(row)
+            for row in Menu.objects.filter(
+                organization_id__in=[custom_org.pk, same_key_org.pk]
+            )
+        }
+        self._run_menu_migration('0018_model_menu_permission', 'repair_existing_builtin_menus')
+        current = {
+            row.pk: self._menu_snapshot(row)
+            for row in Menu.objects.filter(
+                organization_id__in=[custom_org.pk, same_key_org.pk]
+            )
+        }
+        self.assertEqual(current, snapshots)
 
     def test_task_admin_sees_model_menu_and_can_read_but_not_create_models(self):
         from mzs.access.models import MemberAccess, Role
