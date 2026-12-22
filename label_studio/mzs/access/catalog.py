@@ -115,11 +115,30 @@ ROUTE_KEYS = ['home', 'projects', 'models', 'deliveries', 'system_users', 'syste
 # key, Chinese title, English title, permission, parent key
 MENUS = (
     ("home", "首页", "Home", "dashboard.view", None),
-    ("projects", "项目", "Projects", "projects.view", None),
-    ("models", "模型", "Models", "models.manage", None),
-    ("deliveries", "交付", "Deliveries", "deliveries.view", None),
+    ("data", "数据接入", "Data", None, None),
+    ("projects", "项目", "Projects", "projects.view", "data"),
+    ("model_management", "模型管理", "Models", None, None),
+    ("models", "模型", "Models", "models.manage", "model_management"),
+    ("delivery_management", "数据集交付", "Delivery", None, None),
+    ("deliveries", "交付", "Deliveries", "deliveries.view", "delivery_management"),
     ("system", "系统管理", "System", None, None),
     ("system_users", "用户管理", "Users", "system.users.manage", "system"),
     ("system_roles", "角色管理", "Roles", "system.roles.manage", "system"),
     ("system_menus", "菜单管理", "Menus", "system.menus.manage", "system"),
 )
+
+MENU_DIRECTORY_KEYS = frozenset({"data", "model_management", "delivery_management", "system"})
+
+MENU_ORDERS = {
+    "home": 10,
+    "data": 20,
+    "projects": 21,
+    "model_management": 30,
+    "models": 31,
+    "delivery_management": 40,
+    "deliveries": 41,
+    "system": 90,
+    "system_users": 91,
+    "system_roles": 92,
+    "system_menus": 93,
+}

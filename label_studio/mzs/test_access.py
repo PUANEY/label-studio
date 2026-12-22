@@ -140,6 +140,225 @@ class AccessTests(TestCase):
         response = self.client.patch(path, {'title_en': 'Stale'}, format='json', HTTP_IF_MATCH=version)
         self.assertEqual(response.json()['error']['code'], 'VERSION_CONFLICT')
 
+    def test_builtin_menu_hierarchy_matches_menu_tree_and_management_api(self):
+        self.grant()
+        managed = self.get('system/menus').json()['results']
+        self.assertEqual([node['key'] for node in managed], [
+            'home',
+            'data',
+            'projects',
+            'model_management',
+            'models',
+            'delivery_management',
+            'deliveries',
+            'system',
+            'system_users',
+            'system_roles',
+            'system_menus',
+        ])
+        by_key = {node['key']: node for node in managed}
+        self.assertEqual(
+            [node['key'] for node in managed if node['parent_id'] is None],
+            ['home', 'data', 'model_management', 'delivery_management', 'system'],
+        )
+        expected_parents = {
+            'home': None,
+            'data': None,
+            'projects': 'data',
+            'model_management': None,
+            'models': 'model_management',
+            'delivery_management': None,
+            'deliveries': 'delivery_management',
+            'system': None,
+            'system_users': 'system',
+            'system_roles': 'system',
+            'system_menus': 'system',
+        }
+        expected_orders = {
+            'home': 10,
+            'data': 20,
+            'projects': 21,
+            'model_management': 30,
+            'models': 31,
+            'delivery_management': 40,
+            'deliveries': 41,
+            'system': 90,
+            'system_users': 91,
+            'system_roles': 92,
+            'system_menus': 93,
+        }
+        for key, parent_key in expected_parents.items():
+            node = by_key[key]
+            expected_parent = by_key[parent_key]['id'] if parent_key else None
+            self.assertEqual(node['parent_id'], expected_parent, key)
+            self.assertEqual(node['order'], expected_orders[key], key)
+            self.assertTrue(node['system'], key)
+            self.assertTrue(node['enabled'], key)
+        for key in ('data', 'model_management', 'delivery_management', 'system'):
+            node = by_key[key]
+            self.assertEqual(node['type'], 'directory', key)
+            self.assertIsNone(node['route_key'], key)
+            self.assertIsNone(node['permission'], key)
+        for key, permission in {
+            'home': 'dashboard.view',
+            'projects': 'projects.view',
+            'models': 'models.manage',
+            'deliveries': 'deliveries.view',
+            'system_users': 'system.users.manage',
+            'system_roles': 'system.roles.manage',
+            'system_menus': 'system.menus.manage',
+        }.items():
+            self.assertEqual(by_key[key]['type'], 'page', key)
+            self.assertEqual(by_key[key]['permission'], permission, key)
+            self.assertEqual(by_key[key]['route_key'], key, key)
+
+        tree = self.get('me/access').json()['menu_tree']
+        self.assertEqual([node['key'] for node in tree], [node['key'] for node in managed])
+        for managed_node, tree_node in zip(managed, tree):
+            for field in ('id', 'type', 'key', 'parent_id', 'title_zh', 'title_en', 'route_key', 'permission', 'order'):
+                self.assertEqual(tree_node[field], managed_node[field], field)
+
+    def test_builtin_directories_cannot_be_disabled_or_deleted(self):
+        self.grant()
+        menus = {node['key']: node for node in self.get('system/menus').json()['results']}
+        for key in ('data', 'model_management', 'delivery_management', 'system'):
+            with self.subTest(key=key):
+                node = menus[key]
+                path = f'/api/mzs/v1/system/menus/{node["id"]}'
+                version = f'"{node["version"]}"'
+                disabled = self.client.patch(path, {'enabled': False}, format='json', HTTP_IF_MATCH=version)
+                self.assertEqual(disabled.status_code, 409)
+                self.assertEqual(disabled.json()['error']['code'], 'SYSTEM_MENU_PROTECTED')
+                deleted = self.client.delete(path, HTTP_IF_MATCH=version, HTTP_IDEMPOTENCY_KEY=f'disable-{key}')
+                self.assertEqual(deleted.status_code, 409)
+                self.assertEqual(deleted.json()['error']['code'], 'SYSTEM_MENU_PROTECTED')
+
+    def test_menu_tree_filters_directories_by_visible_children(self):
+        from mzs.access.models import MemberAccess, Role
+
+        access = self.grant()
+        annotator = Role.objects.get(organization=self.org, key='annotator')
+        access.roles.set([annotator])
+        tree = self.get('me/access').json()['menu_tree']
+        self.assertEqual([node['key'] for node in tree], ['home', 'data', 'projects'])
+        data = next(node for node in tree if node['key'] == 'data')
+        projects = next(node for node in tree if node['key'] == 'projects')
+        self.assertEqual(projects['parent_id'], data['id'])
+
+        manager = Role.objects.get(organization=self.org, key='manager')
+        access.roles.set([manager])
+        tree = self.get('me/access').json()['menu_tree']
+        keys = [node['key'] for node in tree]
+        self.assertEqual(keys, ['home', 'data', 'projects', 'delivery_management', 'deliveries'])
+        delivery = next(node for node in tree if node['key'] == 'delivery_management')
+        deliveries = next(node for node in tree if node['key'] == 'deliveries')
+        self.assertEqual(deliveries['parent_id'], delivery['id'])
+
+        model_role = Role.objects.create(
+            organization=self.org,
+            key='model_viewer',
+            name='Model viewer',
+            permission_codes=['dashboard.view', 'models.manage'],
+        )
+        access.roles.set([model_role])
+        tree = self.get('me/access').json()['menu_tree']
+        self.assertEqual([node['key'] for node in tree], ['home', 'model_management', 'models'])
+        model_management = next(node for node in tree if node['key'] == 'model_management')
+        models = next(node for node in tree if node['key'] == 'models')
+        self.assertEqual(models['parent_id'], model_management['id'])
+
+    def test_menu_directory_migration_is_idempotent_and_preserves_existing_rows(self):
+        import importlib
+        from types import SimpleNamespace
+
+        from django.apps import apps as global_apps
+        from django.db import connection
+
+        from mzs.access.models import Menu
+
+        migration = importlib.import_module('mzs.migrations.0017_menu_directories')
+        org = Organization.objects.create(title='Legacy menu org')
+        Menu.objects.filter(organization=org, parent__isnull=False).delete()
+        Menu.objects.filter(organization=org).delete()
+
+        old_nodes = {}
+        old_specs = (
+            ('home', '首页', 'Home', 'dashboard.view', None, 'home', 10),
+            ('projects', '项目', 'Projects', 'projects.view', None, 'projects', 20),
+            ('models', '模型', 'Models', 'models.manage', None, 'models', 30),
+            ('deliveries', '交付', 'Deliveries', 'deliveries.view', None, 'deliveries', 40),
+            ('system', '系统管理', 'System', None, None, None, 50),
+            ('system_users', '用户管理', 'Users', 'system.users.manage', 'system', 'system_users', 60),
+            ('system_roles', '角色管理', 'Roles', 'system.roles.manage', 'system', 'system_roles', 70),
+            ('system_menus', '菜单管理', 'Menus', 'system.menus.manage', 'system', 'system_menus', 80),
+        )
+        for key, zh, en, permission, parent_key, route_key, order in old_specs:
+            old_nodes[key] = Menu.objects.create(
+                organization=org,
+                type='directory' if key == 'system' else 'page',
+                key=key,
+                title_zh=zh,
+                title_en=en,
+                permission=permission,
+                parent=old_nodes.get(parent_key) if parent_key else None,
+                route_key=route_key,
+                order=order,
+                enabled=True,
+                system=True,
+                version=1,
+            )
+        custom = Menu.objects.create(
+            organization=org,
+            type='page',
+            key='custom_report',
+            title_zh='自定义报表',
+            title_en='Custom report',
+            permission='projects.view',
+            parent=None,
+            route_key='projects',
+            order=500,
+            enabled=False,
+            system=False,
+            version=7,
+        )
+        old_ids = {key: node.pk for key, node in old_nodes.items()}
+        custom_id, custom_version = custom.pk, custom.version
+
+        migration.upgrade_builtin_menus(global_apps, SimpleNamespace(connection=connection))
+
+        self.assertEqual(Menu.objects.filter(organization=org).count(), 12)
+        for key, node_id in old_ids.items():
+            self.assertEqual(Menu.objects.get(organization=org, key=key).pk, node_id)
+        by_key = {node.key: node for node in Menu.objects.filter(organization=org)}
+        self.assertEqual(by_key['projects'].parent_id, by_key['data'].pk)
+        self.assertEqual(by_key['models'].parent_id, by_key['model_management'].pk)
+        self.assertEqual(by_key['deliveries'].parent_id, by_key['delivery_management'].pk)
+        self.assertEqual(by_key['system_users'].parent_id, by_key['system'].pk)
+        self.assertEqual(by_key['system_roles'].parent_id, by_key['system'].pk)
+        self.assertEqual(by_key['system_menus'].parent_id, by_key['system'].pk)
+        self.assertEqual(by_key['projects'].order, 21)
+        self.assertEqual(by_key['models'].order, 31)
+        self.assertEqual(by_key['deliveries'].order, 41)
+        self.assertEqual(by_key['system'].order, 90)
+        for key in ('data', 'model_management', 'delivery_management'):
+            directory = by_key[key]
+            self.assertEqual(directory.type, 'directory')
+            self.assertIsNone(directory.parent_id)
+            self.assertIsNone(directory.route_key)
+            self.assertIsNone(directory.permission)
+            self.assertTrue(directory.system)
+            self.assertTrue(directory.enabled)
+        self.assertEqual(by_key['models'].permission, 'models.manage')
+        self.assertEqual(by_key['models'].route_key, 'models')
+        preserved = Menu.objects.get(pk=custom_id)
+        self.assertEqual(preserved.version, custom_version)
+        self.assertFalse(preserved.enabled)
+        self.assertFalse(preserved.system)
+
+        snapshot = list(Menu.objects.filter(organization=org).order_by('pk').values())
+        migration.upgrade_builtin_menus(global_apps, SimpleNamespace(connection=connection))
+        self.assertEqual(list(Menu.objects.filter(organization=org).order_by('pk').values()), snapshot)
+
     def test_session_write_requires_csrf_and_preferences_patch_preserves_locale(self):
         self.client.credentials()
         path = '/api/mzs/v1/me/preferences'

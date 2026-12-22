@@ -3,7 +3,7 @@ from organizations.models import Organization, OrganizationMember
 from rest_framework.exceptions import MethodNotAllowed, NotFound, PermissionDenied
 
 from .api_base import AccessError
-from .catalog import MENUS, ROLE_CODES, ROLE_LABELS
+from .catalog import MENU_DIRECTORY_KEYS, MENU_ORDERS, MENUS, ROLE_CODES, ROLE_LABELS
 from .models import AccessAudit, MemberAccess, Menu, OrganizationAccess, Role
 from .policy import effective_member, permission_codes
 
@@ -20,8 +20,9 @@ def seed_defaults(apps, organization_id, using):
             defaults={'name': ROLE_LABELS[key], 'permission_codes': codes, 'system': True},
         )
     nodes = {}
-    for order, (key, zh, en, code, parent) in enumerate(MENUS, start=1):
-        is_directory = key == 'system'
+    for position, (key, zh, en, code, parent) in enumerate(MENUS, start=1):
+        is_directory = key in MENU_DIRECTORY_KEYS
+        order = MENU_ORDERS.get(key, position * 10)
         nodes[key], _ = table('Menu').get_or_create(
             organization_id=organization_id,
             key=key,
@@ -32,7 +33,7 @@ def seed_defaults(apps, organization_id, using):
                 title_en=en,
                 permission=code,
                 route_key=None if is_directory else key,
-                order=order * 10,
+                order=order,
                 system=True,
             ),
         )
