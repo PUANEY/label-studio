@@ -330,8 +330,15 @@
     padding-inline: 0;
   }
 
-  .mzs-sidebar-group > button {
-    min-height: 44px;
+  .mzs-sidebar-group > button.mzs-nav-item {
+    border-width: 0;
+  }
+
+  /* 目录按钮与一级链接共用外层缩进及图标间距。 */
+  .mzs-sidebar-group > button.mzs-nav-item > span {
+    min-width: 0;
+    padding-inline: 0;
+    gap: inherit;
   }
 
   .mzs-sidebar-group[data-active="true"] > button.mzs-nav-item {
