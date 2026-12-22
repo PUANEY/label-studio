@@ -47,6 +47,8 @@ __lsa/ | core.views.collect_metrics | GET POST
 # Product tour reads use the authenticated user. Updates accept a writable user field.
 ^api/current-user/product-tour | users.product_tours.api.ProductTourAPI | GET!
 ^api/current-user/hotkeys/ | users.api.UserHotkeysAPI | GET PATCH!
+# Account tabs read token availability, while organization-wide updates stay gated.
+^api/jwt/settings | jwt_auth.views.JWTSettingsAPI | GET!
 ^api/token/ | jwt_auth.views.LSAPITokenView | GET POST!
 ^api/token/refresh/ | jwt_auth.views.DecoratedTokenRefreshView | POST!
 ^api/token/blacklist/ | jwt_auth.views.LSTokenBlacklistView | POST!

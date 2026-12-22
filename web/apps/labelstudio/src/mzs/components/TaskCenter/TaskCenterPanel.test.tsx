@@ -1,11 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import type { ReactNode } from "react";
 import type { Job } from "../../types";
 
 const { mzsKeys } = await import("../../api/hooks");
 const { resetMock } = await import("../../api");
+const { getLocale, setLocale } = await import("../../i18n");
 const { TaskCenterPanel, useActiveJobCount } = await import("./TaskCenterPanel");
 const { jobResult } = await import("./TaskCenterContent");
 
@@ -56,6 +57,55 @@ it("resolves typed results and the prelabel project fallback to allowlisted rout
   expect(jobResult({ ...job, result_ref: { type: "delivery", id: "../outside" } })).toBeNull();
   const unknown = { type: "url", id: "https://example.com" } as unknown as Job["result_ref"];
   expect(jobResult({ ...job, result_ref: unknown })).toBeNull();
+});
+
+it("localizes generated job titles while preserving project names, custom titles, and English", async () => {
+  const { client, wrapper } = setup();
+  const originalLocale = getLocale();
+  const project = "R&D in {project} $&";
+  const generated = [
+    [`Prelabel task 42 in ${project}`, `预标注项目「${project}」中的任务 #42`],
+    [`Prelabel selected tasks in ${project}`, `预标注项目「${project}」中选中的任务`],
+    [`Prelabel unlabeled_without_prediction tasks in ${project}`, `预标注项目「${project}」中未标注且无预测的任务`],
+    [`Prelabel unlabeled tasks in ${project}`, `预标注项目「${project}」中全部未标注任务`],
+    [`Prelabel all tasks in ${project}`, `预标注项目「${project}」中全部任务`],
+    [`Prelabel 12 imported tasks in ${project}`, `预标注项目「${project}」中的 12 个导入任务`],
+  ];
+  const custom = [
+    { kind: "prelabel", title: `Prelabel priority tasks in ${project}` },
+    { kind: "prelabel", title: "Prelabel imagery before review" },
+    { kind: "delivery", title: `Prelabel all tasks in ${project}` },
+  ];
+  const maintenance = { kind: "maintenance", title: `Purge predictions in ${project}` };
+  const results = [...generated.map(([title]) => ({ kind: "prelabel", title })), ...custom, maintenance].map(
+    (job, index) => ({
+      ...job,
+      id: String(index),
+      number: `JOB-${index}`,
+      project_id: 1,
+      state: "queued",
+      progress: { total: 1, processed: 0, phase: "" },
+      allowed_actions: [],
+    }),
+  );
+  client.setQueryData(mzsKeys.jobs({ state: undefined, page_size: 50 }), { count: results.length, results });
+
+  try {
+    setLocale("zh-CN");
+    render(<TaskCenterPanel />, { wrapper });
+    await screen.findByTestId("mzs-job-JOB-0");
+    for (const [, localized] of generated) expect(screen.getByText(localized)).toBeTruthy();
+    for (const { title } of custom) expect(screen.getByText(title)).toBeTruthy();
+    expect(screen.getByText(`项目「${project}」：清理预测`)).toBeTruthy();
+
+    act(() => setLocale("en-US"));
+    for (const [index, { title }] of results.entries()) {
+      expect(screen.getByTestId(`mzs-job-JOB-${index}`).textContent).toContain(title);
+    }
+  } finally {
+    cleanup();
+    setLocale(originalLocale);
+  }
 });
 
 it("uses server filters, exposes only allowed actions, and links to the delivery record", async () => {
