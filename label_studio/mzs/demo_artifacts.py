@@ -39,13 +39,16 @@ def read_file(name, *, parent):
         return digest, identity
 
 
-def remember_files(registered, source):
+def remember_files(registered, source, *, on_registered=None):
     # Capture the exact staged files before rename, but register them only after rename succeeds.
     with directory(source) as fd:
         digests = {name: read_file(name, parent=fd)[0] for name in os.listdir(fd)}
 
     def renamed(key):
-        registered.update({f'{key}/{name}': digest for name, digest in digests.items()})
+        values = {f'{key}/{name}': digest for name, digest in digests.items()}
+        registered.update(values)
+        if on_registered is not None:
+            on_registered(values)
 
     return renamed
 

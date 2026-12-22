@@ -2,10 +2,13 @@
 
 This builder never adopts or rewrites the existing demo ledger. It only adds the missing
 projects, reviewer role, timeline corrections, terminal jobs and real delivery artifacts.
+Ownership of the role, model and projects is recorded in a dedicated gap-fill ledger so a
+later run never claims a pre-existing row by title, name or key.
 """
 
+import hashlib
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone as dt_timezone
 from pathlib import Path
 
 from data_export.mixins import write_json_array
@@ -18,9 +21,10 @@ from mzs.delivery import artifacts
 from mzs.delivery.formats import check_format
 from mzs.delivery.models import Delivery, DeliveryFile
 from mzs.delivery.snapshot import SnapshotExport, freeze_ids
-from mzs.delivery.storage import stage_immutable, staging
+from mzs.delivery.storage import artifact_path, stage_immutable, staging
 from mzs.demo_artifacts import remember_files
 from mzs.demo_gap_corpus import GAP_CORPORA, GapCorpus
+from mzs.demo_models import DemoGapLedger
 from mzs.jobs.models import DEMO_SOURCE, DispatchState, IdempotencyRecord, ItemState, JobAudit, Kind, State
 from mzs.jobs.service import audit, submit, transition
 from mzs.model_registry.compatibility import config_digest
@@ -35,6 +39,7 @@ from projects.models import Project, ProjectMember, ProjectSummary
 from tasks.models import Annotation, AnnotationDraft, Prediction, Task
 
 MODEL_NAME = '演示补齐｜离线规则样本'
+MODEL_KEY = 'demo-gap-rules'
 MODEL_VERSION = 'offline-rules-2'
 REVIEWER_KEY = 'reviewer'
 REVIEWER_NAME = '审核员'
@@ -56,7 +61,20 @@ REVIEWER_EMAILS = (
     'mzs-demo-1-gu@example.invalid',
     'mzs-demo-1-shen@example.invalid',
 )
-TIMELINE_TASKS = {2: (14, 15), 4: (36, 37, 38, 39, 40, 41)}
+APPROVED_ORGANIZATION_ID = 1
+# Approved timeline corrections. The expected drift timestamp is the exact pre-gap value
+# from the 8082 backup; a task is only touched when its current value still matches it.
+# task_id: (project_id, inner_id, expected_original_drift_updated_at)
+TIMELINE_FIXES = {
+    14: (2, 13, datetime(2026, 12, 22, 14, 28, 23, 622706, tzinfo=dt_timezone.utc)),
+    15: (2, 14, datetime(2026, 12, 22, 14, 28, 23, 624572, tzinfo=dt_timezone.utc)),
+    36: (4, 1, datetime(2026, 12, 22, 14, 28, 24, 16494, tzinfo=dt_timezone.utc)),
+    37: (4, 2, datetime(2026, 12, 22, 14, 28, 24, 18785, tzinfo=dt_timezone.utc)),
+    38: (4, 3, datetime(2026, 12, 22, 14, 28, 24, 20817, tzinfo=dt_timezone.utc)),
+    39: (4, 4, datetime(2026, 12, 22, 14, 28, 24, 22772, tzinfo=dt_timezone.utc)),
+    40: (4, 5, datetime(2026, 12, 22, 14, 28, 24, 25147, tzinfo=dt_timezone.utc)),
+    41: (4, 6, datetime(2026, 12, 22, 14, 28, 24, 26804, tzinfo=dt_timezone.utc)),
+}
 
 
 def backdate(obj, when):
@@ -68,79 +86,263 @@ def backdate(obj, when):
     return obj
 
 
+def _matches_expected_drift(actual, expected):
+    if actual is None:
+        return False
+    if actual == expected:
+        return True
+    # Accept a backup timestamp represented at whole-second precision in tests/tools.
+    return actual.replace(microsecond=0) == expected.replace(microsecond=0)
+
+
 class DemoGapBuilder:
-    def __init__(self, org):
+    def __init__(self, org, manifest=None, *, ledger=None, ledger_is_new=None):
         self.org = org
+        self.manifest = manifest
         self.now = timezone.now().replace(microsecond=0)
         self.members = {}
-        self.artifact_keys = {}
+        self.artifact_keys = manifest.artifact_keys if manifest is not None else {}
         self.role_created = 0
         self.role_assigned = 0
         self.timeline_fixed = []
+        self.timeline_skipped = []
+        self.existing_projects = []
+        self._ledger = ledger
+        self._ledger_is_new = ledger_is_new
 
-    def member(self, key):
-        if key not in self.members:
-            email = f'mzs-demo-1-{key}@example.invalid'
-            self.members[key] = OrganizationMember.objects.select_related('user').get(
+    def _ensure_ledger(self):
+        if self._ledger is None:
+            self._ledger, self._ledger_is_new = DemoGapLedger.objects.get_or_create(organization=self.org)
+        elif self._ledger_is_new is None:
+            self._ledger_is_new = False
+        return self._ledger
+
+    def _remember_files(self, source):
+        def on_registered(files):
+            if self.manifest is not None:
+                self.manifest.register(files)
+
+        return remember_files(self.artifact_keys, source, on_registered=on_registered)
+
+    def member_email(self, key):
+        return f'mzs-demo-{self.org.pk}-{key}@example.invalid'
+
+    def reviewer_emails(self):
+        if self.org.pk == APPROVED_ORGANIZATION_ID:
+            return REVIEWER_EMAILS
+        emails = tuple(self.member_email(key) for key in ('gu', 'shen'))
+        if OrganizationMember.objects.filter(
+            organization=self.org, user__email__in=emails, deleted_at__isnull=True
+        ).exists():
+            return emails
+        return REVIEWER_EMAILS
+
+    def _active_member(self, email):
+        return (
+            OrganizationMember.objects.select_related('user')
+            .filter(
                 organization=self.org,
                 user__email__iexact=email,
                 deleted_at__isnull=True,
                 user__is_active=True,
             )
+            .first()
+        )
+
+    def member(self, key):
+        if key not in self.members:
+            email = self.member_email(key)
+            member = self._active_member(email)
+            if member is None and self.org.pk != APPROVED_ORGANIZATION_ID:
+                legacy_email = f'mzs-demo-1-{key}@example.invalid'
+                member = self._active_member(legacy_email)
+            if member is None:
+                raise OrganizationMember.DoesNotExist(
+                    f'Active demo member {email!r} is missing in organization {self.org.pk}.'
+                )
+            self.members[key] = member
         return self.members[key]
 
     def build(self):
-        role = self.ensure_reviewer_role()
-        self.assign_reviewer(role)
-        self.fix_timelines()
-        model = self.ensure_model()
-        created_projects = []
-        skipped_projects = []
-        for corpus in GAP_CORPORA:
-            if Project.objects.filter(organization=self.org, title=corpus.title).exists():
-                skipped_projects.append(corpus.title)
-                continue
-            before = set(self.artifact_keys)
-            try:
-                with transaction.atomic():
-                    project = self.create_project(corpus, model)
+        with transaction.atomic():
+            ledger = self._ensure_ledger()
+            self.preflight()
+            role = self.ensure_reviewer_role()
+            self.assign_reviewer(role)
+            self.fix_timelines()
+            model = self.ensure_model()
+            created_projects = []
+            skipped_projects = []
+            for corpus in GAP_CORPORA:
+                owned_id = (ledger.projects or {}).get(corpus.key)
+                if owned_id is not None:
+                    project = Project.objects.filter(pk=owned_id, organization=self.org).first()
+                    if project is None:
+                        raise CommandError(
+                            f'Gap-fill ownership state is incomplete: owned project for {corpus.key} is missing.'
+                        )
+                    self.existing_projects.append(project.pk)
+                    skipped_projects.append(project.title)
+                    continue
+                if Project.objects.filter(organization=self.org, title=corpus.title).exists():
+                    raise CommandError(
+                        f'Gap-fill refused: project title {corpus.title!r} already exists '
+                        'without a gap-fill ownership record.'
+                    )
+                project = self.create_project(corpus, model)
+                ledger.projects[corpus.key] = project.pk
+                ledger.save(update_fields=['projects', 'updated_at'])
                 created_projects.append(project.pk)
-            except Exception:
-                new_keys = {k: v for k, v in self.artifact_keys.items() if k not in before}
-                if new_keys:
-                    from mzs.demo_artifacts import remove_artifacts
+            return {
+                'role_created': self.role_created,
+                'role_assigned': self.role_assigned,
+                'timeline_fixed': self.timeline_fixed,
+                'timeline_skipped': self.timeline_skipped,
+                'created_projects': created_projects,
+                'existing_projects': self.existing_projects,
+                'skipped_projects': skipped_projects,
+                'artifact_keys': sorted(self.artifact_keys),
+            }
 
-                    remove_artifacts(new_keys)
-                raise
-        return {
-            'role_created': self.role_created,
-            'role_assigned': self.role_assigned,
-            'timeline_fixed': self.timeline_fixed,
-            'created_projects': created_projects,
-            'skipped_projects': skipped_projects,
-            'artifact_keys': sorted(self.artifact_keys),
-        }
+    def preflight(self):
+        ledger = self._ensure_ledger()
+        if self._ledger_is_new:
+            if Role.objects.filter(organization=self.org, key=REVIEWER_KEY).exists():
+                raise CommandError(
+                    'Gap-fill refused: reviewer role already exists without a gap-fill ownership record.'
+                )
+            if ModelEndpoint.objects.filter(organization=self.org, name=MODEL_NAME).exists():
+                raise CommandError(
+                    'Gap-fill refused: demo model name already exists without a gap-fill ownership record.'
+                )
+            titles = [corpus.title for corpus in GAP_CORPORA]
+            conflicts = list(
+                Project.objects.filter(organization=self.org, title__in=titles).values_list('title', flat=True)
+            )
+            if conflicts:
+                raise CommandError(
+                    f'Gap-fill refused: project title(s) {conflicts} already exist '
+                    'without a gap-fill ownership record.'
+                )
+            return
+
+        if not ledger.role_id:
+            raise CommandError('Gap-fill ownership state is incomplete: missing reviewer role ownership.')
+        if not Role.objects.filter(
+            pk=ledger.role_id, organization=self.org, key=REVIEWER_KEY
+        ).exists():
+            raise CommandError(
+                'Gap-fill ownership state is incomplete: owned reviewer role is missing or changed.'
+            )
+        if not ledger.model_endpoint_id:
+            raise CommandError('Gap-fill ownership state is incomplete: missing model ownership.')
+        model = ModelEndpoint.objects.filter(pk=ledger.model_endpoint_id, organization=self.org).first()
+        if model is None:
+            raise CommandError('Gap-fill ownership state is incomplete: owned model endpoint is missing or changed.')
+        expected_keys = {corpus.key for corpus in GAP_CORPORA}
+        missing = sorted(key for key in expected_keys if not (ledger.projects or {}).get(key))
+        if missing:
+            raise CommandError(f'Gap-fill ownership state is incomplete: missing project ownership {missing}.')
+        unknown = sorted(set(ledger.projects or {}) - expected_keys)
+        if unknown:
+            raise CommandError(f'Gap-fill ownership state is incomplete: unknown project ownership {unknown}.')
+        for corpus in GAP_CORPORA:
+            project = Project.objects.filter(pk=ledger.projects[corpus.key], organization=self.org).first()
+            if project is None:
+                raise CommandError(
+                    f'Gap-fill ownership state is incomplete: owned project for {corpus.key} is missing or moved.'
+                )
+            self.validate_owned_project(corpus, project, model)
+
+    def validate_owned_project(self, corpus, project, model):
+        task_count = Task.objects.filter(project=project).count()
+        if task_count != len(corpus.samples):
+            raise CommandError(
+                f'Gap-fill ownership state is incomplete for project {project.pk}: '
+                f'expected {len(corpus.samples)} tasks, found {task_count}.'
+            )
+        if not ProjectModelBinding.objects.filter(
+            project=project, organization=self.org, model_endpoint=model
+        ).exists():
+            raise CommandError(
+                f'Gap-fill ownership state is incomplete for project {project.pk}: model binding is missing.'
+            )
+        if not ProjectProfile.objects.filter(project=project).exists() or not PrelabelPolicy.objects.filter(
+            project=project
+        ).exists():
+            raise CommandError(
+                f'Gap-fill ownership state is incomplete for project {project.pk}: profile or policy is missing.'
+            )
+        for spec in corpus.deliveries:
+            job = self._owned_delivery_job(project, spec)
+            delivery = Delivery.objects.filter(
+                job=job, org=self.org, project_id=project.pk
+            ).first()
+            if delivery is None or delivery.task_count != spec.task_count:
+                raise CommandError(
+                    f'Gap-fill ownership state is incomplete for project {project.pk}: '
+                    f'delivery {spec.format} is missing or changed.'
+                )
+            files = list(DeliveryFile.objects.filter(delivery=delivery))
+            if len(files) != 2 or {item.kind for item in files} != {'package', 'manifest'}:
+                raise CommandError(
+                    f'Gap-fill ownership state is incomplete for project {project.pk}: '
+                    f'delivery {spec.format} files are missing.'
+                )
+            for item in files:
+                path = artifact_path(item.storage_key)
+                if not path.is_file() or path.stat().st_size != item.size_bytes:
+                    raise CommandError(
+                        f'Gap-fill ownership state is incomplete for project {project.pk}: '
+                        f'artifact {item.storage_key} is missing or changed.'
+                    )
+                with path.open('rb') as stream:
+                    if hashlib.file_digest(stream, 'sha256').hexdigest() != item.sha256:
+                        raise CommandError(
+                            f'Gap-fill ownership state is incomplete for project {project.pk}: '
+                            f'artifact {item.storage_key} content does not match its digest.'
+                        )
+            if delivery.snapshot_key:
+                snapshot_dir = artifact_path(delivery.snapshot_key)
+                if not all((snapshot_dir / name).is_file() for name in ('snapshot.json', 'tasks.json')):
+                    raise CommandError(
+                        f'Gap-fill ownership state is incomplete for project {project.pk}: '
+                        'snapshot files are missing.'
+                    )
+
+    def _owned_delivery_job(self, project, spec):
+        from mzs.jobs.models import Job
+
+        key = f'mzs-demo-gap:{project.pk}-{spec.format}'
+        job = Job.objects.filter(
+            org=self.org,
+            project_id=project.pk,
+            kind=Kind.DELIVERY,
+            idempotency_key=key,
+        ).first()
+        if job is None:
+            raise CommandError(
+                f'Gap-fill ownership state is incomplete for project {project.pk}: '
+                f'delivery job {spec.format} is missing.'
+            )
+        return job
 
     def ensure_reviewer_role(self):
-        role, created = Role.objects.get_or_create(
-            organization=self.org,
-            key=REVIEWER_KEY,
-            defaults={
-                'name': REVIEWER_NAME,
-                'description': REVIEWER_DESCRIPTION,
-                'enabled': True,
-                'system': False,
-                'permission_codes': REVIEWER_CODES,
-            },
-        )
-        if created:
-            self.role_created = 1
-        elif not role.system:
+        ledger = self._ensure_ledger()
+        if ledger.role_id:
+            role = Role.objects.filter(
+                pk=ledger.role_id, organization=self.org, key=REVIEWER_KEY
+            ).first()
+            if role is None:
+                raise CommandError(
+                    'Gap-fill ownership state is incomplete: owned reviewer role is missing or changed.'
+                )
             changed = False
             for field, value in (
                 ('name', REVIEWER_NAME),
                 ('description', REVIEWER_DESCRIPTION),
                 ('enabled', True),
+                ('system', False),
                 ('permission_codes', REVIEWER_CODES),
             ):
                 if getattr(role, field) != value:
@@ -148,22 +350,73 @@ class DemoGapBuilder:
                     changed = True
             if changed:
                 role.version += 1
-                role.save(update_fields=['name', 'description', 'enabled', 'permission_codes', 'version'])
+                role.save(
+                    update_fields=['name', 'description', 'enabled', 'system', 'permission_codes', 'version']
+                )
+            return role
+        if Role.objects.filter(organization=self.org, key=REVIEWER_KEY).exists():
+            raise CommandError(
+                'Gap-fill refused: reviewer role already exists without a gap-fill ownership record.'
+            )
+        role = Role.objects.create(
+            organization=self.org,
+            key=REVIEWER_KEY,
+            name=REVIEWER_NAME,
+            description=REVIEWER_DESCRIPTION,
+            enabled=True,
+            system=False,
+            permission_codes=REVIEWER_CODES,
+        )
+        ledger.role_id = role.pk
+        ledger.save(update_fields=['role_id', 'updated_at'])
+        self.role_created = 1
         return role
 
     def assign_reviewer(self, role):
+        ledger = self._ensure_ledger()
         access_version = OrganizationAccess.objects.select_for_update().get_or_create(organization=self.org)[0]
         changed = False
-        for email in REVIEWER_EMAILS:
-            member = (
-                OrganizationMember.objects.select_related('user')
-                .filter(organization=self.org, user__email__iexact=email, deleted_at__isnull=True, user__is_active=True)
-                .first()
-            )
-            if member is None:
-                continue
+        approved = dict(ledger.approved_members or {})
+        assigned = list(ledger.assigned_members or [])
+        for email in self.reviewer_emails():
+            member_id = approved.get(email)
+            if member_id is None:
+                member = (
+                    OrganizationMember.objects.select_related('user')
+                    .filter(
+                        organization=self.org,
+                        user__email__iexact=email,
+                        deleted_at__isnull=True,
+                        user__is_active=True,
+                    )
+                    .order_by('pk')
+                    .first()
+                )
+                if member is None:
+                    continue
+                approved[email] = member.pk
+                ledger.approved_members = approved
+                ledger.save(update_fields=['approved_members', 'updated_at'])
+            else:
+                member = (
+                    OrganizationMember.objects.select_related('user')
+                    .filter(
+                        pk=member_id,
+                        organization=self.org,
+                        user__email__iexact=email,
+                        deleted_at__isnull=True,
+                        user__is_active=True,
+                    )
+                    .first()
+                )
+                if member is None:
+                    continue
             access, _ = MemberAccess.objects.select_for_update().get_or_create(member=member)
             if access.roles.filter(pk=role.pk).exists():
+                if member.pk not in assigned:
+                    assigned.append(member.pk)
+                    ledger.assigned_members = assigned
+                    ledger.save(update_fields=['assigned_members', 'updated_at'])
                 continue
             before_ids = list(access.roles.order_by('pk').values_list('pk', flat=True))
             access.roles.add(role)
@@ -176,9 +429,18 @@ class DemoGapBuilder:
                 action='role.assign',
                 object_id=member.pk,
                 before={'role_ids': before_ids},
-                after={'role_ids': after_ids, 'source': 'demo_gap_fill'},
+                after={
+                    'role_ids': after_ids,
+                    'source': 'demo_gap_fill',
+                    'approved_email': email,
+                    'approved_member_id': member.pk,
+                },
                 access_version=access_version.version + 1,
             )
+            if member.pk not in assigned:
+                assigned.append(member.pk)
+                ledger.assigned_members = assigned
+                ledger.save(update_fields=['assigned_members', 'updated_at'])
             self.role_assigned += 1
             changed = True
         if changed:
@@ -186,37 +448,85 @@ class DemoGapBuilder:
             access_version.save(update_fields=['version'])
 
     def fix_timelines(self):
-        for project_id, task_ids in TIMELINE_TASKS.items():
-            tasks = Task.objects.filter(project_id=project_id, pk__in=task_ids).order_by('pk')
-            for task in tasks:
-                times = list(
-                    Prediction.objects.filter(task=task).values_list('updated_at', flat=True)
+        if self.org.pk != APPROVED_ORGANIZATION_ID:
+            return
+        now = timezone.now()
+        for task_id, (project_id, inner_id, expected_drift) in TIMELINE_FIXES.items():
+            task = (
+                Task.objects.select_for_update()
+                .filter(
+                    pk=task_id,
+                    project_id=project_id,
+                    project__organization_id=self.org.pk,
+                    inner_id=inner_id,
                 )
-                times += list(Annotation.objects.filter(task=task).values_list('updated_at', flat=True))
-                times += list(AnnotationDraft.objects.filter(task=task).values_list('updated_at', flat=True))
-                if not times:
-                    continue
-                latest = max(times)
-                if task.updated_at > latest:
-                    Task.objects.filter(pk=task.pk).update(updated_at=latest)
-                    self.timeline_fixed.append(task.pk)
+                .first()
+            )
+            if task is None:
+                self.timeline_skipped.append({'id': task_id, 'reason': 'approved_task_not_found'})
+                continue
+            if not _matches_expected_drift(task.updated_at, expected_drift):
+                self.timeline_skipped.append({'id': task_id, 'reason': 'not_original_drift'})
+                continue
+            times = list(Prediction.objects.filter(task=task).values_list('updated_at', flat=True))
+            times += list(Annotation.objects.filter(task=task).values_list('updated_at', flat=True))
+            times += list(AnnotationDraft.objects.filter(task=task).values_list('updated_at', flat=True))
+            if not times:
+                self.timeline_skipped.append({'id': task_id, 'reason': 'no_business_event'})
+                continue
+            latest = max(times)
+            if latest < task.created_at:
+                self.timeline_skipped.append({'id': task_id, 'reason': 'event_before_created'})
+                continue
+            if latest > now:
+                self.timeline_skipped.append({'id': task_id, 'reason': 'event_in_future'})
+                continue
+            if latest >= task.updated_at:
+                self.timeline_skipped.append({'id': task_id, 'reason': 'not_drifted_ahead'})
+                continue
+            updated = self._conditional_timeline_update(task, latest)
+            if updated:
+                self.timeline_fixed.append(task_id)
+            else:
+                self.timeline_skipped.append({'id': task_id, 'reason': 'concurrent_modification'})
+
+    def _conditional_timeline_update(self, task, latest):
+        return Task.objects.filter(
+            pk=task.pk,
+            project_id=task.project_id,
+            project__organization_id=self.org.pk,
+            updated_at=task.updated_at,
+        ).update(updated_at=latest)
 
     def ensure_model(self):
-        model, created = ModelEndpoint.objects.get_or_create(
+        ledger = self._ensure_ledger()
+        if ledger.model_endpoint_id:
+            model = ModelEndpoint.objects.filter(
+                pk=ledger.model_endpoint_id, organization=self.org
+            ).first()
+            if model is None:
+                raise CommandError(
+                    'Gap-fill ownership state is incomplete: owned model endpoint is missing or changed.'
+                )
+            return model
+        if ModelEndpoint.objects.filter(organization=self.org, name=MODEL_NAME).exists():
+            raise CommandError(
+                'Gap-fill refused: demo model name already exists without a gap-fill ownership record.'
+            )
+        model = ModelEndpoint.objects.create(
             organization=self.org,
             name=MODEL_NAME,
-            defaults={
-                'endpoint': 'https://mzs-demo.invalid/gap-rules',
-                'adapter': Adapter.LS_ML,
-                'model_key': 'demo-gap-rules',
-                'enabled': False,
-                'capabilities': {'modalities': ['text'], 'control_types': ['choices'], 'modes': ['batch']},
-                'health_status': Health.UNKNOWN,
-            },
+            endpoint='https://mzs-demo.invalid/gap-rules',
+            adapter=Adapter.LS_ML,
+            model_key=MODEL_KEY,
+            enabled=False,
+            capabilities={'modalities': ['text'], 'control_types': ['choices'], 'modes': ['batch']},
+            health_status=Health.UNKNOWN,
         )
-        if created:
-            when = self.now - timedelta(days=10)
-            ModelEndpoint.objects.filter(pk=model.pk).update(created_at=when, updated_at=when)
+        ledger.model_endpoint_id = model.pk
+        ledger.save(update_fields=['model_endpoint_id', 'updated_at'])
+        when = self.now - timedelta(days=10)
+        ModelEndpoint.objects.filter(pk=model.pk).update(created_at=when, updated_at=when)
         return model
 
     def create_project(self, corpus: GapCorpus, model):
@@ -419,12 +729,24 @@ class DemoGapBuilder:
             )
             backdate(draft, when)
             events[task.pk] = (when, user)
+        prediction_times = {}
+        for task_id, updated_at in Prediction.objects.filter(task__in=tasks).values_list(
+            'task_id', 'updated_at'
+        ):
+            prediction_times.setdefault(task_id, []).append(updated_at)
         for task in tasks:
-            if task.pk in events:
-                when, user = events[task.pk]
-                Task.objects.filter(pk=task.pk).update(updated_at=when, updated_by=user)
+            times = [task.created_at, *prediction_times.get(task.pk, [])]
+            event = events.get(task.pk)
+            if event is not None:
+                when, user = event
+                times.append(when)
+            latest = max(times)
+            if latest > self.now:
+                raise CommandError('Gap-fill produced a task timestamp in the future.')
+            if event is not None:
+                Task.objects.filter(pk=task.pk).update(updated_at=latest, updated_by=user)
             else:
-                Task.objects.filter(pk=task.pk).update(updated_at=task.created_at)
+                Task.objects.filter(pk=task.pk).update(updated_at=latest)
         return events
 
     def finish_profile(self, project, born, events):
@@ -509,13 +831,13 @@ class DemoGapBuilder:
                 delivery,
                 'snapshot',
                 snapshot,
-                on_renamed=remember_files(self.artifact_keys, snapshot),
+                on_renamed=self._remember_files(snapshot),
             )
             final_key = stage_immutable(
                 delivery,
                 f'attempt-{job.attempt}',
                 output,
-                on_renamed=remember_files(self.artifact_keys, output),
+                on_renamed=self._remember_files(output),
             )
             for name, fields in files:
                 DeliveryFile.objects.create(
