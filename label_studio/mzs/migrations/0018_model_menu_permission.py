@@ -337,8 +337,6 @@ def _r1_model_permission_change(
         return None
     if r1_applied_at is None:
         return None
-    if any(audit.action in AUTO_JOURNAL_ACTIONS for audit in audits):
-        return None
     source_all, permission_all, event_all = m0017._model_permission_source_at(
         AccessAudit, organization_id, row.pk, using, at_time=None
     )
@@ -504,6 +502,7 @@ def evaluate_legacy_restore_candidates(
         has_prior_auto = any(audit.action in AUTO_JOURNAL_ACTIONS for audit in audits)
         if has_prior_auto:
             prior_auto_row_ids.add(row.pk)
+        if has_prior_auto and row.pk not in r1_restore_row_ids:
             if _has_subsequent_write(audits, cutoff):
                 reviews.append({
                     'row_id': row.pk,
@@ -713,6 +712,46 @@ def evaluate_legacy_restore_candidates(
                 excluded_row_ids.add(row_id)
             details.append({'row_id': row_id, 'status': 'pending', 'reason': reason})
 
+    # Check cutoff writes on the rows normalization will actually claim, even
+    # when the old pre-0017 snapshot could not identify them on its own.  The
+    # snapshot only decides whether restoration is safe; it must not skip the
+    # conflict/write check for a row that becomes identifiable later.
+    proposed_rows = []
+    rows_by_pk = {row.pk: row for row in rows}
+    for row in rows:
+        snapshot = snapshot_menu(row)
+        if row.pk in active_targets:
+            snapshot.update(active_targets[row.pk])
+        proposed_rows.append(_proposed_row(snapshot))
+    try:
+        normalization_mapping = m0017._resolve_builtin_identities(
+            organization_id,
+            proposed_rows,
+            {},
+            excluded_row_ids=excluded_row_ids,
+        )
+    except m0017.MenuIdentityConflict:
+        normalization_mapping = {}
+    else:
+        reviewed_row_ids = {item['row_id'] for item in reviews}
+        for mapped_row in normalization_mapping.values():
+            row_id = mapped_row.pk
+            if row_id in reviewed_row_ids:
+                continue
+            row = rows_by_pk.get(row_id)
+            if row is None:
+                continue
+            audits = _row_audits(AccessAudit, organization_id, row_id, using)
+            ignore_audit_pks = None
+            if row_id in r1_permission_event_ids:
+                ignore_audit_pks = {r1_permission_event_ids[row_id]}
+            if _has_subsequent_write(audits, cutoff, ignore_audit_pks=ignore_audit_pks):
+                reason = 'subsequent menu write after 0017 cutoff; pending confirmation'
+                active_targets.pop(row_id, None)
+                reviews.append({'row_id': row_id, 'reason': reason})
+                details.append({'row_id': row_id, 'status': 'pending', 'reason': reason})
+                reviewed_row_ids.add(row_id)
+
     return {
         'cutoff': cutoff,
         'targets': active_targets,
@@ -753,6 +792,7 @@ def repair_existing_builtin_menus(
     organization_ids=None,
     journal_action='menu.migration_0018_repair',
     preserve_order_row_ids=None,
+    cleanup_resolved_model_permission_reasons=None,
 ):
     """Forward-fix an existing 0017 database with organization-level atomicity.
 
@@ -857,7 +897,7 @@ def repair_existing_builtin_menus(
                 for key, proposed in mapping.items()
                 if proposed.pk in rows_by_pk
             }
-            m0017._apply_builtin_upgrade_for_org(
+            resolved_model_permission_row_ids = m0017._apply_builtin_upgrade_for_org(
                 apps,
                 schema_editor,
                 organization_id,
@@ -870,6 +910,13 @@ def repair_existing_builtin_menus(
                 restoration_targets=evaluation['targets'],
                 skip_model_permission_audit_row_ids=evaluation['r1_restore_row_ids'],
             )
+            if cleanup_resolved_model_permission_reasons:
+                AccessAudit.objects.using(using).filter(
+                    organization_id=organization_id,
+                    action='menu.migration_review',
+                    object_id__in=list(resolved_model_permission_row_ids),
+                    after__reason__in=list(cleanup_resolved_model_permission_reasons),
+                ).delete()
     return {'skipped_organizations': skipped}
 
 

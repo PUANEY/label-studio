@@ -1644,6 +1644,80 @@ class AccessTests(TestCase):
             ).exists()
         )
 
+    def test_0018_two_renamed_directories_later_restore_is_review_only_and_zero_write(self):
+        from mzs.access.models import AccessAudit, Menu
+
+        org = self._create_org('TwoRenamedDirsLaterRestore')
+        rows = self._seed_legacy_builtin_rows(org)
+        data_row = rows['data']
+        management_row = rows['model_management']
+        data_row.key = 'customer_data'
+        data_row.title_zh = '客户数据'
+        data_row.title_en = 'Customer Data'
+        data_row.version += 1
+        data_row.save(update_fields=['key', 'title_zh', 'title_en', 'version'])
+        management_row.key = 'customer_models'
+        management_row.title_zh = '客户模型目录'
+        management_row.title_en = 'Customer Model Management'
+        management_row.version += 1
+        management_row.save(update_fields=['key', 'title_zh', 'title_en', 'version'])
+
+        cutoff = timezone.now() + timedelta(seconds=2)
+        self._pre0017_audit(org, data_row, cutoff - timedelta(seconds=10))
+        self._pre0017_audit(org, management_row, cutoff - timedelta(seconds=10))
+
+        data_row.refresh_from_db()
+        before_post = self._menu_snapshot(data_row)
+        data_row.title_zh = '数据接入'
+        data_row.title_en = 'Data'
+        data_row.order = 78
+        data_row.version += 1
+        data_row.save(update_fields=['title_zh', 'title_en', 'order', 'version'])
+        post = AccessAudit.objects.create(
+            organization_id=org.pk,
+            actor=self.admin,
+            action='menu.update',
+            object_id=data_row.pk,
+            before=before_post,
+            after=self._menu_snapshot(data_row),
+            access_version=data_row.version,
+        )
+        AccessAudit.objects.filter(pk=post.pk).update(
+            created_at=cutoff + timedelta(seconds=1)
+        )
+
+        before = {
+            row.pk: self._menu_snapshot(row)
+            for row in Menu.objects.filter(organization_id=org.pk)
+        }
+        self._run_menu_migration(
+            '0018_model_menu_permission',
+            'repair_existing_builtin_menus',
+            legacy_applied_at=cutoff,
+        )
+        after = {
+            row.pk: self._menu_snapshot(row)
+            for row in Menu.objects.filter(organization_id=org.pk)
+        }
+        self.assertEqual(after, before)
+        data_row.refresh_from_db()
+        self.assertEqual(data_row.order, 78)
+        self.assertEqual(data_row.title_zh, '数据接入')
+        self.assertEqual(data_row.title_en, 'Data')
+        review = AccessAudit.objects.filter(
+            organization_id=org.pk,
+            action='menu.migration_review',
+            object_id=data_row.pk,
+        ).first()
+        self.assertIsNotNone(review)
+        self.assertIn('subsequent', review.after['reason'])
+        self.assertFalse(
+            AccessAudit.objects.filter(
+                organization_id=org.pk,
+                action='menu.migration_0018_repair',
+            ).exists()
+        )
+
     def test_0019_restores_r1_explicit_manage_and_replay_keeps_manual_decision(self):
         from mzs.access.models import AccessAudit, Menu
 
@@ -1750,6 +1824,134 @@ class AccessTests(TestCase):
         models_row.refresh_from_db()
         self.assertEqual(models_row.permission, 'models.view')
         self.assertEqual(models_row.version, version_after_plan)
+
+    def test_0019_restores_manage_and_cleans_review_with_old_structural_journal(self):
+        from mzs.access.models import AccessAudit, Menu
+
+        legacy = self._legacy_0017_module()
+        org = self._create_org('R1StructuralJournalRestore')
+        rows = self._seed_legacy_builtin_rows(org, models_permission='models.manage')
+        models_row = rows['models']
+        cutoff = timezone.now() - timedelta(seconds=20)
+        self._pre0017_audit(org, models_row, cutoff - timedelta(seconds=10))
+        legacy.upgrade_builtin_menus(
+            global_apps, SimpleNamespace(connection=connection), organization_ids=[org.pk]
+        )
+        models_row.refresh_from_db()
+
+        # Old 0018 narrowed manage -> view without a permission journal and left
+        # only a structural repair journal on the row.
+        t1 = timezone.now() - timedelta(seconds=5)
+        models_row.permission = 'models.view'
+        models_row.version += 1
+        models_row.save(update_fields=['permission', 'version'])
+        self._record_menu_migration('0018_model_menu_permission', t1)
+        structural = self._menu_snapshot(models_row)
+        AccessAudit.objects.create(
+            organization_id=org.pk,
+            actor=None,
+            action='menu.migration_0018_repair',
+            object_id=models_row.pk,
+            before=structural,
+            after=structural,
+            access_version=0,
+        )
+        AccessAudit.objects.create(
+            organization_id=org.pk,
+            actor=None,
+            action='menu.migration_review',
+            object_id=models_row.pk,
+            before=structural,
+            after={
+                'reason': 'model permission has audit history; manual confirmation required',
+                'row_id': models_row.pk,
+                'key': models_row.key,
+                'route_key': models_row.route_key,
+            },
+            access_version=0,
+        )
+
+        self._run_menu_migration(
+            '0019_menu_legacy_repair',
+            'repair_legacy_0017_damage',
+            legacy_applied_at=cutoff,
+        )
+        models_row.refresh_from_db()
+        self.assertEqual(models_row.permission, 'models.manage')
+        self.assertFalse(
+            AccessAudit.objects.filter(
+                organization_id=org.pk,
+                action='menu.migration_review',
+                object_id=models_row.pk,
+            ).exists()
+        )
+        self.assertTrue(
+            AccessAudit.objects.filter(
+                organization_id=org.pk,
+                action='menu.migration_0019_repair',
+                object_id=models_row.pk,
+            ).exists()
+        )
+
+    def test_0019_keeps_unresolved_permission_review_with_only_structural_journal(self):
+        from mzs.access.models import AccessAudit, Menu
+
+        legacy = self._legacy_0017_module()
+        org = self._create_org('R1StructuralJournalUnresolved')
+        rows = self._seed_legacy_builtin_rows(org, models_permission='models.view')
+        models_row = rows['models']
+        legacy.upgrade_builtin_menus(
+            global_apps, SimpleNamespace(connection=connection), organization_ids=[org.pk]
+        )
+        models_row.refresh_from_db()
+        t1 = timezone.now() - timedelta(seconds=5)
+        self._record_menu_migration('0018_model_menu_permission', t1)
+        structural = self._menu_snapshot(models_row)
+        AccessAudit.objects.create(
+            organization_id=org.pk,
+            actor=None,
+            action='menu.migration_0018_repair',
+            object_id=models_row.pk,
+            before=structural,
+            after=structural,
+            access_version=0,
+        )
+        AccessAudit.objects.create(
+            organization_id=org.pk,
+            actor=None,
+            action='menu.migration_review',
+            object_id=models_row.pk,
+            before=structural,
+            after={
+                'reason': 'model permission source unconfirmed; manual confirmation required',
+                'row_id': models_row.pk,
+                'key': models_row.key,
+                'route_key': models_row.route_key,
+            },
+            access_version=0,
+        )
+
+        self._run_menu_migration(
+            '0019_menu_legacy_repair',
+            'repair_legacy_0017_damage',
+            legacy_applied_at=timezone.now() - timedelta(seconds=20),
+        )
+        models_row.refresh_from_db()
+        self.assertEqual(models_row.permission, 'models.view')
+        self.assertTrue(
+            AccessAudit.objects.filter(
+                organization_id=org.pk,
+                action='menu.migration_review',
+                object_id=models_row.pk,
+            ).exists()
+        )
+        self.assertFalse(
+            AccessAudit.objects.filter(
+                organization_id=org.pk,
+                action='menu.migration_0019_repair',
+                object_id=models_row.pk,
+            ).exists()
+        )
 
     def test_0019_r1_default_seed_stays_view_and_later_write_needs_review(self):
         from mzs.access.models import AccessAudit, Menu
