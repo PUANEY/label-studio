@@ -164,6 +164,9 @@ function unknownTokens(file: string, source: string, tokenNames: Set<string>): F
 
 const ANTD_MODAL_MESSAGE =
   "The antd Modal is replaced by ModalWindow, ConfirmDialog and InfoDialog from @humansignal/ui, rendered by the component that owns the dialog.";
+const ANTD5_MODULE = /^(?:antd5|ant-design-icons5)(?:\/|$)/;
+const MZS_UI_PATH = "apps/labelstudio/src/mzs/ui/";
+const ANTD5_RESET = /^antd5\/.*reset(?:\.css)?$/;
 const ANTD_MODAL_MODULE = /^antd\/(?:es|lib)\/modal(?:\/|$)/;
 const RADIX_DIALOG_MODULE = /^@radix-ui\/react-(?:alert-)?dialog(?:\/|$)/;
 const RADIX_DIALOG_MESSAGE =
@@ -293,7 +296,14 @@ function moduleImports(file: string, source: string, ctx: ScanContext): Finding[
   for (const match of source.matchAll(IMPORT_SPEC)) {
     const spec = match[1];
     const line = lineAt(source, match.index ?? 0);
-    if (/^@humansignal\/(shad|ui\/shad)/.test(spec) || /libs\/ui\/src\/shad/.test(spec)) {
+    if (ANTD5_MODULE.test(spec) && (!file.startsWith(MZS_UI_PATH) || ANTD5_RESET.test(spec))) {
+      out.push({
+        file,
+        line,
+        rule: "internal-import",
+        message: "Use the MZS UI entry points for Ant Design 5. The global reset is forbidden.",
+      });
+    } else if (/^@humansignal\/(shad|ui\/shad)/.test(spec) || /libs\/ui\/src\/shad/.test(spec)) {
       out.push({
         file,
         line,

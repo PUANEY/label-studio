@@ -182,15 +182,15 @@ body {
   font-size: 0.875rem;
 }
 
-.login_page_new_ui form input,
-.login_page_new_ui form button,
+.login_page_new_ui form input:not(.mzs-auth-control *),
+.login_page_new_ui form button:not(.mzs-auth-control *),
 .login_page_new_ui form select {
   width: 100%;
   font-family: "Hellix", sans-serif;
 }
 
 .login_page_new_ui form select,
-.login_page_new_ui form input:not([type="checkbox"]) {
+.login_page_new_ui form input:not([type="checkbox"], .mzs-auth-control *) {
   min-height: 40px;
   background: var(--color-neutral-background);
   color: var(--color-neutral-content);
@@ -201,7 +201,7 @@ body {
   border: 1px solid var(--color-neutral-border);
 }
 
-.login_page_new_ui form button {
+.login_page_new_ui form button:not(.mzs-auth-control *) {
   border-radius: 8px;
   color: #fff;
   min-height: 40px;
@@ -212,8 +212,12 @@ body {
   cursor: pointer;
 }
 
-.login_page_new_ui form button:hover {
+.login_page_new_ui form button:not(.mzs-auth-control *):hover {
   background: #10449f;
+}
+
+.mzs-auth-referral {
+  width: 100%;
 }
 
 .login_page_new_ui .field_errors {
@@ -287,7 +291,7 @@ label {
   margin-bottom: 0.5rem;
 }
 
-.form-group input {
+.form-group > input {
   padding: 0;
   height: initial;
   width: initial;
@@ -296,7 +300,7 @@ label {
   cursor: pointer;
 }
 
-.form-group label {
+.form-group > label {
   position: relative;
   cursor: pointer;
   font-size: 0.875rem;
@@ -311,7 +315,7 @@ label {
   font-weight: 600;
 }
 
-.form-group label:before {
+.form-group > label:before {
   content: "";
   -webkit-appearance: none;
   background-color: transparent;

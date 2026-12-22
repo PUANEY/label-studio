@@ -13,13 +13,13 @@ register = template.Library()
 
 
 @register.simple_tag
-def manifest_asset(path):
+def manifest_asset(path, optional=False):
     """Maps a path to its hashed filename using manifest.json, or falls back to /react-app/ prefix
 
     Usage in template:
     {% manifest_asset 'main.js' %}
     """
-    return get_manifest_asset(path)
+    return get_manifest_asset(path, optional=optional)
 
 
 @register.filter

@@ -19,14 +19,14 @@
 {% block user_content %}
   <div class="form-wrapper">
     <h2>{% mzs_t 'login.page_title_sign_up' %}</h2>
-    <form id="signup-form"
+    <form id="signup-form" data-mzs-auth
         action="{% url 'user-signup' %}?next={{ next }}{% if token %}&token={{ token }}{% endif %}"
         method="post"
     >
     {% csrf_token %}
       <div class="input-wrapper">
         <label for="email">{% mzs_t 'login.email_address' %}</label>
-        <input type="text" class="lsf-input-ls" name="email" id="email" value="{{ user_form.data.email }}">
+        <input type="text" class="lsf-input-ls" name="email" id="email" autocomplete="username" value="{{ user_form.data.email }}">
         {% if user_form.errors.email %}
           <ul class="field_errors">
             {% for error in user_form.errors.email %}
@@ -37,7 +37,7 @@
         </div>
       <div class="input-wrapper">
         <label for="password">{% mzs_t 'login.password' %}</label>
-        <input type="password" class="lsf-input-ls" name="password" id="password">
+        <input type="password" class="lsf-input-ls" name="password" id="password" autocomplete="new-password">
         {% if user_form.errors.password %}
           <ul class="field_errors">
             {% for error in user_form.errors.password %}
@@ -71,6 +71,7 @@
       {% endif %}
       <p><button type="submit" aria-label="{% mzs_t 'login.create_account_button' %}" class="lsf-button-ls lsf-button-ls_look_primary">{% mzs_t 'login.create_account_button' %}</button></p>
     </form>
+    {% include 'users/new-ui/auth_assets.html' %}
   </div>
   <div class="text-wrapper">
     <p class="">{% mzs_t 'login.have_account_prompt' %}</p>

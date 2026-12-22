@@ -40,6 +40,7 @@ function manifestKeysForFile(filename: string): string[] {
   const vendorCss = new RegExp(`^vendor-${ROLLUP_HASH}\\.css$`);
 
   if (mainJs.test(base)) return ["main.js"];
+  if (new RegExp(`^mzs-auth-${ROLLUP_HASH}\\.js$`).test(base)) return ["mzs-auth.js"];
   if (mainCss.test(base)) return ["main.css"];
   if (styleCss.test(base)) return ["main.css", "embed.css"];
   if (embedJs.test(base)) return ["embed.js"];

@@ -11,6 +11,7 @@ import { ToastProvider } from "@humansignal/ui";
 
 // AsyncPage 在模块加载时读裸 `location`，本仓测试环境未定义（与现有页面测试一致的处理）。
 globalThis.location ??= window.location;
+globalThis.ShadowRoot ??= window.ShadowRoot;
 
 const AuthProviderModule = await import("@humansignal/core/providers/AuthProvider");
 
@@ -84,6 +85,17 @@ describe("MzsShell", () => {
     await userEvent.click(screen.getByTestId("mzs-nav-group-delivery_management"));
     expect(screen.getByTestId("mzs-nav-delivery_center").getAttribute("aria-disabled")).toBeNull();
     expect(screen.getByTestId("mzs-nav-delivery_center").getAttribute("href")).toBe("/deliveries");
+  });
+
+  it("keeps the route content mounted when collapsing the navigation", async () => {
+    await renderShell();
+    await screen.findByTestId("mzs-nav-home");
+    const content = screen.getByTestId("page-content");
+    await userEvent.click(screen.getByTestId("mzs-sidebar-toggle"));
+    expect(screen.getByTestId("page-content")).toBe(content);
+    expect(screen.getByTestId("mzs-nav-home").getAttribute("aria-current")).toBe("page");
+    await userEvent.click(screen.getByTestId("mzs-sidebar-toggle"));
+    expect(screen.getByTestId("page-content")).toBe(content);
   });
 
   it("switches the interface language from the account menu", async () => {

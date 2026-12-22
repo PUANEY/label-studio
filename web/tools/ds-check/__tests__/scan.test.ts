@@ -332,6 +332,18 @@ describe("ds-check scanner", () => {
     expect(finding.message).toContain("ModalWindow");
   });
 
+  test("allows the Ant Design 5 alias only in the MZS UI layer, without a global reset", () => {
+    const ui = path.join(webRoot, "apps/labelstudio/src/mzs/ui/overlays.tsx");
+    const page = path.join(webRoot, "apps/labelstudio/src/mzs/pages/Projects/ProjectSettings.tsx");
+    const editor = path.join(webRoot, "libs/editor/src/Other.tsx");
+    const source = 'import { Modal } from "antd5";';
+    expect(rules(source, ui)).not.toContain("internal-import");
+    expect(rules(source, page)).toContain("internal-import");
+    expect(rules(source, editor)).toContain("internal-import");
+    expect(rules('import "antd5/dist/reset.css";', ui)).toContain("internal-import");
+    expect(rules('import { Modal } from "antd";', ui)).toContain("replaced-import");
+  });
+
   test("Radix dialog primitives and native browser dialogs", () => {
     expect(rules('import * as DialogPrimitive from "@radix-ui/react-dialog";')).toEqual(["replaced-import"]);
     expect(rules('import { Root } from "@radix-ui/react-alert-dialog";')).toEqual(["replaced-import"]);
