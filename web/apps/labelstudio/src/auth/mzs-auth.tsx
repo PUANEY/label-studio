@@ -1,4 +1,4 @@
-import { Button, Checkbox, ConfigProvider, Input, Select } from "antd5";
+import { Button, Checkbox, Input, Select } from "../mzs/ui/antd";
 import { useLayoutEffect, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -129,19 +129,20 @@ if (form && !form.contains(document.activeElement)) {
   });
   const locale = document.documentElement.lang === "en-US" ? "en-US" : "zh-CN";
   const nonce = document.querySelector<HTMLScriptElement>("#mzs-auth-entry")?.nonce;
-  const root = createRoot(document.createElement("div"));
+  const mount = document.createElement("div");
+  form.after(mount);
+  const root = createRoot(mount);
   flushSync(() => {
     root.render(
-      <MzsAntProvider locale={locale}>
-        <ConfigProvider csp={nonce ? { nonce } : undefined}>
-          <AuthIsland controls={controls} />
-        </ConfigProvider>
+      <MzsAntProvider locale={locale} nonce={nonce}>
+        <AuthIsland controls={controls} />
       </MzsAntProvider>,
     );
   });
   if (import.meta.hot) {
     import.meta.hot.dispose(() => {
       root.unmount();
+      mount.remove();
       controls.forEach(({ mount }) => mount.remove());
     });
   }

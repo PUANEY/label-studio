@@ -1,8 +1,10 @@
-import { useContext, useEffect } from "react";
-import { useHistory, useRouteMatch } from "react-router-dom";
+import { useContext } from "react";
+import { useRouteMatch } from "react-router-dom";
 import { ToastContext } from "@humansignal/ui";
 import { t } from "../../mzs/i18n";
+import { navigationPriority, useNavigationGuard } from "../../mzs/routes/navigation";
 
+// Compatibility exports for App's existing getUserConfirmation wiring.
 export const DRAFT_GUARD_KEY = "DRAFT_GUARD";
 
 export const draftGuardCallback = {
@@ -96,43 +98,22 @@ export const draftSave = async () => {
 
 export const DraftGuard = () => {
   const toast = useContext(ToastContext);
-  const history = useHistory();
-  // history v4 supports a single prompt. The standalone settings page owns it while mounted.
   const settingsRoute = Boolean(useRouteMatch({ path: "/projects/:id(\\d+)/settings", exact: true }));
 
-  useEffect(() => {
+  useNavigationGuard(navigationPriority.editor, () => {
+    // Preserve the standalone settings page's ownership of leaving that route.
     if (settingsRoute) return;
-    const unblock = () => {
-      draftGuardCallback.current?.(true);
-      draftGuardCallback.current = null;
-    };
+    const dmLsfActive = Boolean(getDataManagerLsfWrapper()?.lsf);
+    if (!dmLsfActive && !window.Htx?.annotationStore?.selected) return;
 
-    /**
-     * The version of Router History that is in use does not currently support
-     * the `block` method fully. This is a workaround to allow us to block navigation
-     * when there are unsaved changes. The draftGuardCallback allows the unblock callback to be captured from the
-     * history callback `getUserConfirmation` that is triggered by returning a string message from history.block, allowing the user to
-     * confirm they want to leave the page. Here we send through a constant message
-     * to signify that we aren't looking for user confirmation but to utilize this to enable navigation blocking based on
-     * unsuccessful draft saves.
-     */
-    const unsubscribe = history.block(async () => {
-      const dmLsfActive = Boolean(getDataManagerLsfWrapper()?.lsf);
-      const draftStatus = await draftSave();
-
+    return draftSave().then((draftStatus) => {
       // LSFWrapper.saveDraft already shows success/error toasts in Data Manager labeling.
       if (!(dmLsfActive && draftStatus === DRAFT_STATUS.SUCCESS)) {
         toastDraftStatus(draftStatus, toast);
       }
-      if (draftStatus !== DRAFT_STATUS.FAILURE) unblock();
-      return DRAFT_GUARD_KEY;
+      return draftStatus !== DRAFT_STATUS.FAILURE;
     });
-
-    return () => {
-      unblock();
-      unsubscribe();
-    };
-  }, [history, settingsRoute, toast]);
+  });
 
   return <></>;
 };

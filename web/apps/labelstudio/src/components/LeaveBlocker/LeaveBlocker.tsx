@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
-import { useHistory } from "react-router";
+import { navigationPriority, useNavigationGuard } from "../../mzs/routes/navigation";
+
+export { LEAVE_BLOCKER_KEY, leaveBlockerCallback } from "../../mzs/routes/navigation";
 
 /**
  * @param continueCallback - callback to call when the user wants to leave the page
@@ -23,16 +25,7 @@ export type LeaveBlockerProps = {
 
 // Use `data-leave` attribute to mark the button that should be used to leave the current view (without changing url) to be able to block this action
 const LEAVE_BUTTON_SELECTOR = "[data-leave]";
-export const LEAVE_BLOCKER_KEY: string = "LEAVE_BLOCKER";
 
-type LeaveBlockerCallback = {
-  current?: (shouldLeave: boolean) => void;
-};
-// This is used to avoid problems with blocking the page API in react-router v5
-// Callback is stored in a ref and called when the user decides to leave the page (this will unblock history.block for the current transition)
-export const leaveBlockerCallback: LeaveBlockerCallback = {
-  current: undefined,
-};
 /**
  * Block leaving the page if there is a reason to do so.
  * It includes
@@ -44,7 +37,6 @@ export const LeaveBlocker = ({ active = true, onBeforeBlock, onBlock }: LeaveBlo
   // This will make active value available in the callbacks without the need to update the callback every time the active value changes
   const isActive = useRef(active);
   isActive.current = active;
-  const history = useHistory();
   // This is a way to block the page on a tab/window closing
   // It will be done with browser standard API and confirm dialog
   const beforeUnloadHandler = useCallback(
@@ -91,38 +83,23 @@ export const LeaveBlocker = ({ active = true, onBeforeBlock, onBlock }: LeaveBlo
     [onBeforeBlock, onBlock],
   );
 
-  useEffect(() => {
-    let unsubcribe: Function | null = null;
+  useNavigationGuard(navigationPriority.form, () => {
+    if (!active || (onBeforeBlock && !onBeforeBlock())) return;
+    if (!onBlock) return false;
+    return new Promise<boolean>((resolve, reject) => {
+      Promise.resolve(onBlock({ continueCallback: () => resolve(true), cancelCallback: () => resolve(false) })).catch(
+        reject,
+      );
+    });
+  });
 
+  useEffect(() => {
     window.addEventListener("beforeunload", beforeUnloadHandler);
     window.addEventListener("click", beforeLeaveClickHandler, { capture: true });
-    unsubcribe = history.block(() => {
-      if (!isActive.current) return;
-      const shouldBlock = onBeforeBlock ? onBeforeBlock() : true;
-      if (!shouldBlock) {
-        return;
-      }
-
-      onBlock?.({
-        continueCallback: () => {
-          leaveBlockerCallback.current?.(true);
-          leaveBlockerCallback.current = undefined;
-          unsubcribe?.();
-        },
-        cancelCallback: () => {
-          leaveBlockerCallback.current?.(false);
-          leaveBlockerCallback.current = undefined;
-        },
-      });
-      // workaround for react-router v5
-      // see `getUserConfirmation` on the history object
-      return LEAVE_BLOCKER_KEY;
-    });
     return () => {
       window.removeEventListener("beforeunload", beforeUnloadHandler);
       window.removeEventListener("click", beforeLeaveClickHandler, { capture: true });
-      if (unsubcribe) unsubcribe();
     };
-  }, [onBeforeBlock, onBlock, beforeUnloadHandler, beforeLeaveClickHandler]);
+  }, [beforeUnloadHandler, beforeLeaveClickHandler]);
   return null;
 };
