@@ -49,8 +49,7 @@ const InvitationModal = () => {
     <div className={cn("invite").toClassName()}>
       <Input value={link} aria-label="Invite link" readOnly />
       <Typography size="small" className="text-neutral-content-subtler mt-base mb-wider">
-        Invite members to join your Label Studio instance. People that you invite have full access to all of your
-        projects.{" "}
+        Invite members to join your 迈智数 instance. People that you invite have full access to all of your projects.{" "}
         <a
           href="https://labelstud.io/guide/signup.html"
           target="_blank"

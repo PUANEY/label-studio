@@ -1,6 +1,5 @@
 import { z } from "zod";
-import { Badge, Card, ColorSwatchGroup, Radio, Tooltip, Typography } from "@humansignal/ui";
-import { SparkleIcon } from "@humansignal/icons";
+import { Card, ColorSwatchGroup, Radio, Typography } from "@humansignal/ui";
 import { useContext } from "react";
 import {
   Form,
@@ -16,10 +15,7 @@ import {
 import projectColors from "../../config/project-colors.json";
 import { ProjectContext } from "../../providers/ProjectProvider";
 import { cn } from "../../utils/bem";
-import { HeidiTips } from "../../components/HeidiTips/HeidiTips";
-import { WorkspacePlaceholder } from "../../components/WorkspacePlaceholder/WorkspacePlaceholder";
 import { FF_LSDV_E_297, isFF } from "../../utils/feature-flags";
-import { createURL } from "../../components/HeidiTips/utils";
 
 // The preset project colours: stored values the API saves as they are, not styling.
 const COLORS: { value: string; name: string }[] = projectColors;
@@ -48,7 +44,7 @@ export const GeneralSettings = () => {
   const context = useContext(ProjectContext);
   const project = context.project as Project;
   const { fetchProject } = context;
-  const enterpriseHints = isFF(FF_LSDV_E_297);
+  const showUnavailableSampling = isFF(FF_LSDV_E_297);
 
   const form = useAppForm({
     schema,
@@ -77,7 +73,6 @@ export const GeneralSettings = () => {
             <Form form={form}>
               <FormInput form={form} name="title" label="Project Name" />
               <FormTextArea form={form} name="description" label="Description" rows={5} />
-              {enterpriseHints && <WorkspacePlaceholder experiment="project_settings_tip" />}
               <FormControl form={form} name="color" label="Color">
                 {({ value, onChange, "aria-describedby": describedBy }) => (
                   <ColorSwatchGroup
@@ -94,30 +89,16 @@ export const GeneralSettings = () => {
                 {SAMPLINGS.map(({ value, label, description }) => (
                   <Radio key={value} value={value} label={label} description={description} />
                 ))}
-                {enterpriseHints && (
+                {showUnavailableSampling && (
                   <Radio
                     value=""
                     disabled
-                    label={
-                      <span className="inline-flex items-center gap-tightest">
-                        Uncertainty sampling
-                        <Tooltip title="Available on Label Studio Enterprise">
-                          <Badge variant="enterprise" icon={<SparkleIcon />} size="small" look="ghost" />
-                        </Tooltip>
-                      </span>
-                    }
+                    label="Uncertainty sampling"
                     description={
                       <>
-                        Tasks are chosen according to model uncertainty score (active learning mode).{" "}
-                        <a
-                          target="_blank"
-                          href={createURL("https://docs.humansignal.com/guide/active_learning", {
-                            experiment: "project_settings_workspace",
-                            treatment: "workspaces",
-                          })}
-                          rel="noreferrer"
-                        >
-                          Learn more
+                        This option requires upstream Label Studio Enterprise.{" "}
+                        <a target="_blank" href="https://docs.humansignal.com/guide/active_learning" rel="noreferrer">
+                          Active learning documentation
                         </a>
                       </>
                     }
@@ -130,7 +111,6 @@ export const GeneralSettings = () => {
           </Card.Content>
         </Card>
       </div>
-      {enterpriseHints && <HeidiTips collection="projectSettings" />}
     </div>
   );
 };

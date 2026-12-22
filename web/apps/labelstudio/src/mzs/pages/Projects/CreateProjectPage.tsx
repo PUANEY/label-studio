@@ -7,6 +7,7 @@
  * - 未保存离开需要确认。
  */
 
+import { useUpdatePageTitle } from "@humansignal/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useHistory } from "react-router-dom";
 import {
@@ -68,6 +69,7 @@ const TRIGGERS: PrelabelTrigger[] = ["import_sync", "manual", "on_open"];
 
 export const CreateProjectPage = () => {
   const { t } = useI18n();
+  useUpdatePageTitle(t("create.title"));
   const history = useHistory();
   const toast = useToast();
   const errorMessage = useErrorMessage();

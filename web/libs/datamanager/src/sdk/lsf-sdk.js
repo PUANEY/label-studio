@@ -959,8 +959,14 @@ export class LSFWrapper {
         return;
       }
 
+      const baseSupportUrl =
+        window.APP_SETTINGS?.flags?.support_link || (window.APP_SETTINGS?.billing?.enterprise ? SUPPORT_URL : null);
+      if (!baseSupportUrl) {
+        this.datamanager.invoke("toast", { message: `${errorAction}, please try again.`, type: "error" });
+        return;
+      }
+
       const requestId = result?.$meta?.headers?.get("x-ls-request-id");
-      const baseSupportUrl = window?.APP_SETTINGS?.flags?.support_link || SUPPORT_URL;
       const supportUrl = requestId ? `${baseSupportUrl}?${SUPPORT_URL_REQUEST_ID_PARAM}=${requestId}` : baseSupportUrl;
 
       this.datamanager.invoke("toast", {

@@ -2,8 +2,12 @@
 {% load mzs_i18n %}
 {% load static %}
 
+{% block page_labeling %}{% mzs_t 'login.page_title_sign_up' %} | {{ block.super }}{% endblock %}
+
 {% block user_content %}
 
+  <div class="form-wrapper">
+  <h2>{% mzs_t 'login.page_title_sign_up' %}</h2>
   <form id="signup-form"
         action="{% url 'user-signup' %}?next={{ next }}{% if token %}&token={{ token }}{% endif %}"
         method="post"
@@ -30,20 +34,6 @@
       {% endif %}
       </div>
 
-    <div>
-      <input name="allow_newsletters" id="allow_newsletters" type="hidden" value="true">
-      <label for="allow_newsletters_visual" style="display: inline-block; cursor: pointer;">
-
-        <input name="allow_newsletters_visual" id="allow_newsletters_visual"
-               type="checkbox" style="width: auto" checked="true"
-               onchange="document.getElementById('allow_newsletters').value=document.getElementById('allow_newsletters_visual').checked">
-        Get the latest news from Heidi
-        <img src="{{ settings.HOSTNAME }}{% static 'images/heidi.png' %}" alt="Heidi"
-             width="25" style="display: inline; margin: 0; position: relative; top: 5px; left: 0px">
-
-      </label>
-    </div>
-
     {% if form.non_field_errors %}
       {% for error in form.non_field_errors %}
         <p class="error">
@@ -53,5 +43,6 @@
     {% endif %}
     <p><button type="submit" aria-label="{% mzs_t 'login.create_account_button' %}" class="lsf-button-ls lsf-button-ls_look_primary">{% mzs_t 'login.create_account_button' %}</button></p>
   </form>
+  </div>
 
 {% endblock %}

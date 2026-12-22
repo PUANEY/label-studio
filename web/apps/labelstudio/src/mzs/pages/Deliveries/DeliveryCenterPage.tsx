@@ -5,6 +5,7 @@
  * deliveries.manage 处置（取消、重试、删除）。下载每次重新鉴权，不缓存公开链接。
  */
 
+import { useUpdatePageTitle } from "@humansignal/core";
 import { useMemo, useState } from "react";
 import {
   Badge,
@@ -66,6 +67,7 @@ const stateVariant = (status: JobState) => {
 
 export const DeliveryCenterPage = () => {
   const { t } = useI18n();
+  useUpdatePageTitle(t("deliveries.title"));
   const toast = useToast();
   const errorMessage = useErrorMessage();
   const { has, isLoading: accessLoading } = usePermissions();

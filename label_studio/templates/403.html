@@ -2,10 +2,7 @@
 {% load mzs_i18n %}
 {% load static %}
 
-{% block page_labeling %}
-  <title>403 | Label Studio</title>
-  {{ block.super }}
-{% endblock %}
+{% block page_labeling %}403 | {{ block.super }}{% endblock %}
 
 {% block head %}
   <link rel="stylesheet" href="{{ settings.HOSTNAME }}{% static 'css/error.css' %}"/>
@@ -14,7 +11,7 @@
 
 {% block content %}
 <div class="ls-global-error">
-  <img class="ls-global-error__heidi" src="{{ settings.HOSTNAME }}{% static 'images/heidi-403.svg' %}" alt="Heidi's down" draggable="false" />
+  <img class="ls-global-error__art" src="{{ settings.HOSTNAME }}{% static 'images/mzs-error-403.svg' %}" alt="403" width="400" height="200" draggable="false" />
   <h1>{% mzs_t 'error_pages.forbidden_heading' %}</h1>
   <h2>{% mzs_t 'error_pages.try_following' %}</h2>
   <p class="ls-global-error__actions">

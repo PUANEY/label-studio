@@ -12,6 +12,7 @@
   &__heidi {
     display: block;
     margin: 32px auto 0;
+    color: var(--color-negative-content);
   }
 
   &__title {

@@ -1,6 +1,8 @@
 {% extends 'users/new-ui/user_base.html' %}
 {% load mzs_i18n %}
 
+{% block page_labeling %}{% mzs_t 'login.page_title_log_in' %} | {{ block.super }}{% endblock %}
+
 {% block content %}
   {{ block.super }}
   <script nonce="{{request.csp_nonce}}">

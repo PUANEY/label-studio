@@ -46,6 +46,7 @@ try {
     console.error("PAGEERROR", e.stack ?? e.message);
   });
   await p.goto("/user/login/", { waitUntil: "domcontentloaded", timeout: 15000 });
+  assert.equal(await p.title(), "登录 | 迈智数");
   await capture("login");
   await p.setViewportSize({ width: 1920, height: 1080 });
   await capture("verify-login");
@@ -61,6 +62,8 @@ try {
   await p.fill("#password", MZS_PASSWORD);
   await click(p.locator("button[type=submit]"));
   await show(id("overview"));
+  const expectTitle = (pattern) => p.waitForFunction((source) => new RegExp(source).test(document.title), pattern.source);
+  await expectTitle(/^首页 \| 迈智数$/);
   const project = () => p.locator('[data-testid^="mzs-project-enter-"]').first();
   await test("home-project-data-home", async () => {
     await click(id("nav-group-data"));
@@ -69,11 +72,15 @@ try {
     await click(project());
     await show(id("dm-bar"));
     await show(text("示例文本 1"));
+    await expectTitle(/^MZS Demo 文本 \| .+ \| 迈智数$/);
     await capture("verify-project-enter");
     await click(id("nav-home"));
     await show(id("overview"));
     assert.equal(new URL(p.url()).pathname, "/");
     await capture("verify-project-home");
+    await p.goBack();
+    await show(id("dm-bar"));
+    await expectTitle(/^MZS Demo 文本 \| 数据管理 \| 迈智数$/);
   });
   await test("single-click-fast-return", async () => {
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -176,6 +183,7 @@ try {
   await test("settings-config-validate", async () => {
     await goto("/projects");
     await click(id("project-settings-1"));
+    await expectTitle(/^MZS Demo 文本 - 设置 \| 迈智数$/);
     await click(id("settings-tab-config"));
     assert.match(await id("settings-config-editor").inputValue(), /<View/);
     await click(id("settings-config-validate"));
@@ -266,6 +274,7 @@ try {
       await show(text("Submit Annotation"));
       await show(text("Annotation Actions"));
       await show(text("Account defaults (all projects)"));
+      await expectTitle(/^Hotkeys \| My Account \| 迈智数$/);
       await capture("verify-account-en");
     } finally {
       if (!(await id("account-language").isVisible())) {

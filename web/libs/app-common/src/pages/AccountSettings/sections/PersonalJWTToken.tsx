@@ -110,7 +110,7 @@ export function PersonalJWTToken() {
     async (token: string) => {
       setPendingConfirm({
         title: accountT("account.revokeToken"),
-        children: accountT("account.revokeTokenConfirm", { appName: window?.APP_SETTINGS?.app_name || "Label Studio" }),
+        children: accountT("account.revokeTokenConfirm", { appName: window?.APP_SETTINGS?.app_name || "迈智数" }),
         okText: accountT("account.revoke"),
         buttonLook: "negative",
         onOk: async () => {

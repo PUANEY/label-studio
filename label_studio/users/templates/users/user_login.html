@@ -1,7 +1,11 @@
 {% extends 'users/user_base.html' %}
 {% load mzs_i18n %}
 
+{% block page_labeling %}{% mzs_t 'login.page_title_log_in' %} | {{ block.super }}{% endblock %}
+
 {% block user_content %}
+  <div class="form-wrapper">
+  <h2>{% mzs_t 'login.page_title_log_in' %}</h2>
   <form id="login-form" action="{% url 'user-login' %}?next={{ next }}" method="post">
     {% csrf_token %}
     <p><input type="text" class="lsf-input-ls" name="email" id="email" placeholder="{% mzs_t 'login.email_placeholder_legacy' %}" value="{{ form.data.email }}"></p>
@@ -19,5 +23,6 @@
     </p>
     <p><button type="submit" aria-label="{% mzs_t 'login.log_in_button' %}" class="lsf-button-ls lsf-button-ls_look_primary">{% mzs_t 'login.log_in_button' %}</button></p>
   </form>
+  </div>
 
 {% endblock %}

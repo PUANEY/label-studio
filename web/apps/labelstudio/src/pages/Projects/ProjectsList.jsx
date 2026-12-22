@@ -2,11 +2,16 @@ import chr from "chroma-js";
 import { format } from "date-fns";
 import { useMemo } from "react";
 import { NavLink } from "react-router-dom";
-import { AnnotationPredictionIcon, AnnotationSubmittedIcon, DotsThreeIcon, ProhibitIcon } from "@humansignal/icons";
+import {
+  AnnotationPredictionIcon,
+  AnnotationSubmittedIcon,
+  AppFolderIcon,
+  DotsThreeIcon,
+  ProhibitIcon,
+} from "@humansignal/icons";
 import { Avatar, Button, Dropdown, Tooltip } from "@humansignal/ui";
 import { Menu, Pagination } from "../../components";
 import { cn } from "../../utils/bem";
-import { absoluteURL } from "../../utils/helpers";
 import { ProjectStateChip } from "@humansignal/app-common";
 
 const DEFAULT_CARD_COLORS = ["#FFFFFF", "#FDFDFC"];
@@ -38,12 +43,13 @@ export const ProjectsList = ({ projects, currentPage, totalItems, loadNextPage, 
 export const EmptyProjectsList = ({ openModal }) => {
   return (
     <div className={cn("empty-projects-page").toClassName()}>
-      <img
-        alt="Heidi looking for projects"
+      <AppFolderIcon
+        aria-hidden="true"
         className={cn("empty-projects-page").elem("heidi").toClassName()}
-        src={absoluteURL("/static/images/opossum_looking.png")}
+        width={48}
+        height={48}
       />
-      <h1 className={cn("empty-projects-page").elem("header").toClassName()}>Heidi doesn't see any projects here!</h1>
+      <h1 className={cn("empty-projects-page").elem("header").toClassName()}>No projects yet</h1>
       <p>Create one and start labeling your data.</p>
       <Button onClick={openModal} className="my-wider" aria-label="Create new project">
         Create Project

@@ -1,3 +1,4 @@
+import { getBasePageTitle } from "@humansignal/core";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { useHistory } from "react-router";
 import { ErrorDialog } from "../../components/Error/ErrorDialog";
@@ -101,8 +102,6 @@ const nodesToSignatures = (nodes) => {
  * @param {HTMLHeadElement} newHead
  */
 const swapHeadScripts = async (oldHead, newHead) => {
-  swapNodes(oldHead.querySelector("title"), newHead.querySelector("title"));
-
   const fragment = document.createDocumentFragment();
 
   Array.from(newHead.querySelectorAll("script"))
@@ -142,7 +141,9 @@ const swapStylesheets = async (oldPage, newPage) => {
 
 /** @param {Document} newPage */
 const swapPageParts = async (newPage, onReady) => {
-  document.title = newPage.title;
+  // An SPA page sets its own title. A late HTML response (for example on Back)
+  // must not replace it with the default brand title.
+  if (newPage.title !== getBasePageTitle()) document.title = newPage.title;
 
   await swapStylesheets(document, newPage);
   await swapHeadScripts(document.head, newPage.head);

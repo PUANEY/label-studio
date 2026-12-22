@@ -23,19 +23,18 @@ const LocalFilesServingWarning = () => {
   return (
     <>
       <Message variant="negative" title="Local file serving is disabled">
-        Set the "LOCAL_FILES_SERVING_ENABLED" environment variable to "true" and restart Label Studio to enable Local
-        Files storage. See the documentation for details:{" "}
+        Set the "LOCAL_FILES_SERVING_ENABLED" environment variable to "true" and restart 迈智数 to enable Local Files
+        storage. See the documentation for details:{" "}
         <a href="https://labelstud.io/guide/storage.html#Local-storage" target="_blank" rel="noreferrer">
           Local Storage documentation
         </a>
       </Message>
       {isCommunityEdition && (
         <Message variant="primary" className="mt-tight">
-          Tip: Create a "mydata" or "label-studio-data" directory next to the command you use to run Label Studio and
-          local file serving will be enabled automatically. If you run the Docker image, the app starts in
-          "/label-studio", so you can bind-mount your host folder to "/label-studio/mydata" or
-          "/label-studio/label-studio-data" inside the container to enable local file serving without extra
-          configuration.
+          Tip: Create a "mydata" or "label-studio-data" directory next to the command you use to run 迈智数 and local
+          file serving will be enabled automatically. If you run the Docker image, the app starts in "/label-studio", so
+          you can bind-mount your host folder to "/label-studio/mydata" or "/label-studio/label-studio-data" inside the
+          container to enable local file serving without extra configuration.
         </Message>
       )}
     </>
@@ -45,7 +44,7 @@ const LocalFilesServingWarning = () => {
 export const localFilesProvider: ProviderConfig = {
   name: "localfiles",
   title: "Local Files",
-  description: "Configure your local file storage connection with all required Label Studio settings",
+  description: "Configure your local file storage connection for 迈智数",
   icon: () => (
     <IconFolderOpen
       width={40}
@@ -70,7 +69,7 @@ export const localFilesProvider: ProviderConfig = {
       placeholder: defaultPathExample || "/data/my-folder/subdirectory",
       schema: pathSchema,
       defaultValue: defaultPathExample,
-      description: `This path must be an absolute path on the host machine where Label Studio is running and start with \n"${localFilesDocumentRoot}" (LOCAL_FILES_DOCUMENT_ROOT).`,
+      description: `This path must be an absolute path on the host machine where 迈智数 is running and start with \n"${localFilesDocumentRoot}" (LOCAL_FILES_DOCUMENT_ROOT).`,
     },
   ],
   layout: [{ fields: ["serving_warning"] }, { fields: ["path"] }],

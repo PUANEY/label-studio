@@ -20,10 +20,10 @@ describe("ExportPage", () => {
     mock.restore();
   });
 
-  const renderPage = (exportRaw: () => Promise<unknown>) => {
+  const renderPage = (exportRaw: () => Promise<unknown>, taskCount = 10) => {
     const callApi = mock(async (method: string) => {
       if (method === "exportFormats") return formats;
-      if (method === "project") return { task_number: 10 };
+      if (method === "project") return { task_number: taskCount };
       if (method === "exportRaw") return exportRaw();
       return null;
     });
@@ -58,6 +58,13 @@ describe("ExportPage", () => {
     await waitFor(() => expect(callApi).toHaveBeenCalledWith("exportRaw", { params: { pk: 4, exportType: "CSV" } }));
   });
 
+  it("shows CLI and SDK options for large projects without promoting Enterprise", async () => {
+    renderPage(async () => null, 1000);
+
+    expect(await screen.findByRole("link", { name: "CLI/SDK export options" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Enterprise" })).not.toBeInTheDocument();
+  });
+
   it("shows the timeout guidance when the export times out", async () => {
     renderPage(async () => ({ ok: false, status: 504 }));
 
@@ -66,5 +73,7 @@ describe("ExportPage", () => {
 
     expect(await screen.findByText("Export timed out")).toBeInTheDocument();
     expect(screen.getByText("label-studio export 4 JSON --export-path=<output-path>")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "export snapshots via the SDK" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Label Studio Enterprise" })).not.toBeInTheDocument();
   });
 });

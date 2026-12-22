@@ -81,9 +81,11 @@
   }
 
   &__logo {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--spacing-tight);
     color: var(--color-neutral-content);
-    height: 22px;
-    width: 142px;
+    font-weight: 600;
   }
 
   &__user {

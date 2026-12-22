@@ -11,9 +11,7 @@ import {
   AppTerminalIcon,
   AppDoorIcon,
   IconGithub,
-  IconSlack,
 } from "@humansignal/icons";
-import { LSLogo } from "../../assets/images";
 import { Button, Avatar, ThemeToggle } from "@humansignal/ui";
 import { useConfig } from "../../providers/ConfigProvider";
 import { useContextComponent, useFixedLocation } from "../../providers/RoutesProvider";
@@ -149,7 +147,10 @@ export const Menubar = ({ enabled, defaultOpened, defaultPinned, children, onSid
         <div className={menubarClass}>
           <Dropdown.Trigger dropdown={menuDropdownRef} closeOnClickOutside={!sidebarPinned}>
             <div className={`${menubarClass.elem("trigger")} main-menu-trigger`}>
-              <LSLogo className={`${menubarClass.elem("logo")}`} alt="Label Studio Logo" />
+              <span className={`${menubarClass.elem("logo")}`}>
+                <img src={absoluteURL("/favicon.ico")} alt="" width={24} height={24} />
+                迈智数
+              </span>
               <Hamburger opened={sidebarOpened} />
             </div>
           </Dropdown.Trigger>
@@ -260,8 +261,6 @@ export const Menubar = ({ enabled, defaultOpened, defaultPinned, children, onSid
 
                 <Menu.Spacer />
 
-                <VersionNotifier showNewVersion />
-
                 <Menu.Item
                   label="API"
                   href="https://api.labelstud.io/api-reference/introduction/getting-started"
@@ -270,20 +269,12 @@ export const Menubar = ({ enabled, defaultOpened, defaultPinned, children, onSid
                 />
                 <Menu.Item label="Docs" href="https://labelstud.io/guide" icon={<IconBook />} target="_blank" />
                 <Menu.Item
-                  label="GitHub"
+                  label="Upstream GitHub"
                   href="https://github.com/HumanSignal/label-studio"
                   icon={<IconGithub />}
                   target="_blank"
                   rel="noreferrer"
                 />
-                <Menu.Item
-                  label="Slack Community"
-                  href="https://slack.labelstud.io/?source=product-menu"
-                  icon={<IconSlack />}
-                  target="_blank"
-                  rel="noreferrer"
-                />
-
                 <VersionNotifier showCurrentVersion />
 
                 <Menu.Divider />

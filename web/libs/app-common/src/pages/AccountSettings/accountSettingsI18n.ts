@@ -14,8 +14,8 @@ export const accountSettingsStrings = {
   "account.connectedSince": { "zh-CN": "连接时间", "en-US": "Connected Since" },
   "account.emailPreferences": { "zh-CN": "邮件偏好", "en-US": "Email Preferences" },
   "account.newsletter": {
-    "zh-CN": "订阅 HumanSignal 的新闻和技巧（来自 Heidi）",
-    "en-US": "Subscribe to HumanSignal news and tips from Heidi",
+    "zh-CN": "接收迈智数的产品动态和使用技巧",
+    "en-US": "Receive news and tips about 迈智数",
   },
   "account.newsletterWhitelabel": { "zh-CN": "订阅新闻和技巧", "en-US": "Subscribe for news and tips" },
   "account.membershipInfo": { "zh-CN": "成员信息", "en-US": "Membership Info" },

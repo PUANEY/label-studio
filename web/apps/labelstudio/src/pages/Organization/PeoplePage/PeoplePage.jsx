@@ -1,10 +1,9 @@
 import { Button, ModalWindow } from "@humansignal/ui";
 import { useCallback, useMemo, useState } from "react";
 import { useUpdatePageTitle } from "@humansignal/core";
-import { HeidiTips } from "../../../components/HeidiTips/HeidiTips";
 import { Space } from "../../../components/Space/Space";
 import { cn } from "../../../utils/bem";
-import { FF_AUTH_TOKENS, FF_LSDV_E_297, isFF } from "../../../utils/feature-flags";
+import { FF_AUTH_TOKENS, isFF } from "../../../utils/feature-flags";
 import "./PeopleInvitation.prefix.css";
 import { PeopleList } from "./PeopleList";
 import "./PeoplePage.prefix.css";
@@ -67,11 +66,7 @@ export const PeoplePage = () => {
           onSelect={(user) => selectUser(user)}
         />
 
-        {selectedUser ? (
-          <SelectedUser user={selectedUser} onClose={() => selectUser(null)} />
-        ) : (
-          isFF(FF_LSDV_E_297) && <HeidiTips collection="organizationPage" />
-        )}
+        {selectedUser && <SelectedUser user={selectedUser} onClose={() => selectUser(null)} />}
       </div>
       <InviteLink
         opened={invitationOpen}

@@ -1,5 +1,6 @@
 import { Button, buttonVariant, ModalWindow, ToastContext, ToastType, Spinner } from "@humansignal/ui";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createTitleFromSegments, useUpdatePageTitle } from "@humansignal/core";
 import { generatePath, useHistory } from "react-router";
 import { Link, NavLink } from "react-router-dom";
 import { Space } from "../../components/Space/Space";
@@ -44,6 +45,9 @@ export const DataManagerPage = ({ ...props }) => {
   const [crashed, _setCrashed] = useState(false);
   const [dmInstance, setDmInstance] = useState(null);
   const [dmMode, setDmMode] = useState("explorer");
+  useUpdatePageTitle(
+    createTitleFromSegments([project?.title, t(dmMode === "explorer" ? "dm.dataTitle" : "dm.labeling")]),
+  );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [loading, setLoading] = useState(!window.DataManager || !window.LabelStudio);
   const dataManagerRef = useRef();

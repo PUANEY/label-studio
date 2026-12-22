@@ -118,7 +118,7 @@ const WebhookList = ({ onSelectActive, onAddWebhook, webhooks, fetchWebhooks }) 
               variant="primary"
               icon={<WebhooksLogoIcon weight="bold" />}
               title="Add your first webhook"
-              description="Setup integrations that subscribe to certain events using Webhooks. When an event is triggered, Label Studio sends an HTTP POST request to the configured webhook URL."
+              description="Set up webhooks to subscribe to events. When an event is triggered, 迈智数 sends an HTTP POST request to the configured webhook URL."
               actions={
                 canChangeWebhooks ? (
                   <Button variant="primary" look="filled" onClick={onAddWebhook}>

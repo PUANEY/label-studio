@@ -50,11 +50,33 @@
       "zh": "注册",
       "source": "label_studio/users/templates/users/new-ui/user_signup.html:18"
     },
-    "how_did_you_hear": {
-      "en": "How did you hear about Label Studio?",
-      "zh": "你是如何了解到 Label Studio 的？",
-      "source": "label_studio/users/templates/users/new-ui/user_signup.html:47"
+    "brand_name": {
+      "en": "MZS",
+      "zh": "迈智数 MZS"
     },
+    "brand_tagline": {
+      "en": "Data annotation platform",
+      "zh": "数据标注平台"
+    },
+    "account_newsletter": {
+      "en": "Receive MZS product updates by email",
+      "zh": "接收迈智数产品动态邮件"
+    },
+    "reset_email": {
+      "en": "Use this link to reset your MZS account password. If you did not request a reset, ignore this email.",
+      "zh": "请通过以下链接重置你的迈智数（MZS）账号密码。如果你没有申请重置密码，请忽略此邮件。"
+    },
+    "how_did_you_hear": {
+      "en": "How did you hear about MZS?",
+      "zh": "你是如何了解到迈智数的？",
+      "source": "label_studio/users/templates/users/new-ui/user_signup.html"
+    },
+    "referral_Gi": {"en": "GitHub", "zh": "GitHub"},
+    "referral_Em": {"en": "Email or newsletter", "zh": "电子邮件或订阅邮件"},
+    "referral_Se": {"en": "Search engine", "zh": "搜索引擎"},
+    "referral_Fr": {"en": "Friend or coworker", "zh": "朋友或同事"},
+    "referral_Ad": {"en": "Ad", "zh": "广告"},
+    "referral_Ot": {"en": "Other", "zh": "其他"},
     "select_an_option": {
       "en": "Select an option",
       "zh": "请选择",

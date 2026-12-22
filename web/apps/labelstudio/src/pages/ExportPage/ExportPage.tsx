@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useHistory } from "react-router";
 import { z } from "zod";
 import { Badge, Button, CodeBlock, Message, ModalWindow, Radio, Typography } from "@humansignal/ui";
-import { ArrowSquareOutIcon, BookOpenIcon, CodeIcon, TerminalIcon, WarningCircleIcon } from "@humansignal/icons";
+import { ArrowSquareOutIcon, BookOpenIcon, CodeIcon, TerminalIcon } from "@humansignal/icons";
 import { Form, FormMessage, FormRadioGroup, useAppForm, useFormValue } from "@humansignal/app-common/forms";
 import { useAPI } from "../../providers/ApiProvider";
 import { useFixedLocation, useParams } from "../../providers/RoutesProvider";
@@ -14,7 +14,6 @@ const LARGE_EXPORT_TASK_THRESHOLD = 1000;
 const EXPORT_TIMEOUT_DOCS_URL = "https://labelstud.io/guide/export.html#Export-timeout-in-Community-Edition";
 const EXPORT_CONSOLE_DOCS_URL = "https://labelstud.io/guide/export.html#Export-using-console-command";
 const EXPORT_SNAPSHOT_SDK_URL = "https://api.labelstud.io/api-reference/api-reference/projects/exports/create";
-const ENTERPRISE_URL = "https://docs.humansignal.com/guide/label_studio_compare";
 const EXPORT_FORM_ID = "export-form";
 
 type ExportFormat = { name: string; title: string; description?: string; disabled?: boolean; tags?: string[] };
@@ -203,16 +202,11 @@ export const ExportPage = () => {
           ))}
         </FormRadioGroup>
         <Typography variant="body" size="small" className="text-neutral-content-subtler">
-          Can't find an export format?
-          <br />
-          Please let us know in{" "}
-          <a href="https://slack.labelstud.io/?source=product-export" target="_blank" rel="noreferrer">
-            Slack
-          </a>{" "}
-          or submit an issue to the{" "}
+          To request another format, open an issue in the{" "}
           <a href="https://github.com/HumanSignal/label-studio-converter/issues" target="_blank" rel="noreferrer">
-            Repository
+            upstream converter repository
           </a>
+          .
         </Typography>
         <ExportLargeProjectWarning taskCount={projectTaskNumber} />
         {exportIssue === "timeout" && <ExportTimeoutGuidance projectId={pageParams.id} exportType={exportType} />}
@@ -235,15 +229,11 @@ const ExportLargeProjectWarning = ({ taskCount }: { taskCount: number | null }) 
 
   return (
     <Message variant="primary" size="small" title={`Large project detected (${taskCount?.toLocaleString()} tasks)`}>
-      To avoid potential timeouts during large dataset exports in the Community Edition, use the{" "}
+      Large exports in 迈智数 can time out. Use the{" "}
       <a href={EXPORT_TIMEOUT_DOCS_URL} target="_blank" rel="noreferrer">
         CLI/SDK export options
-      </a>{" "}
-      or consider{" "}
-      <a href={ENTERPRISE_URL} target="_blank" rel="noreferrer">
-        Enterprise
-      </a>{" "}
-      for background exports at scale.
+      </a>
+      .
     </Message>
   );
 };
@@ -262,8 +252,7 @@ const ExportTimeoutGuidance = ({ projectId, exportType }: { projectId: string | 
     <Message variant="warning" size="small" title="Export timed out">
       <div className="flex flex-col gap-base">
         <Typography variant="body" size="small">
-          This export is processed synchronously in the Community Edition UI and can exceed typical reverse-proxy
-          timeouts (often around 90 seconds) for large datasets.
+          The 迈智数 UI processes exports synchronously. Large datasets can exceed reverse-proxy timeouts.
         </Typography>
         <Typography variant="label" size="small">
           Recommended options:
@@ -278,13 +267,6 @@ const ExportTimeoutGuidance = ({ projectId, exportType }: { projectId: string | 
           <Typography variant="body" size="small">
             Use <ExternalLink href={EXPORT_SNAPSHOT_SDK_URL}>export snapshots via the SDK</ExternalLink> to create and
             download a snapshot without relying on a single UI request.
-          </Typography>
-        </GuidanceItem>
-        <GuidanceItem icon={<WarningCircleIcon size={16} weight="bold" />}>
-          <Typography variant="body" size="small">
-            For large-scale exports in the UI, consider{" "}
-            <ExternalLink href={ENTERPRISE_URL}>Label Studio Enterprise</ExternalLink> since it is designed for
-            large-scale projects and asynchronous exports.
           </Typography>
         </GuidanceItem>
         <GuidanceItem icon={<BookOpenIcon size={16} weight="bold" />}>

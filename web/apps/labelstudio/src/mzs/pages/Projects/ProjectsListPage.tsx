@@ -3,6 +3,7 @@
  * 数据来自 GET /api/mzs/v1/projects（q / status / page / page_size，默认 30）。
  */
 
+import { useUpdatePageTitle } from "@humansignal/core";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useHistory, useLocation } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -41,6 +42,7 @@ const nativeRejection = (result: { status?: number; error?: string; response?: R
 
 export const ProjectsListPage = () => {
   const { t } = useI18n();
+  useUpdatePageTitle(t("projects.title"));
   const history = useHistory();
   const queryClient = useQueryClient();
   const api = useAPI();

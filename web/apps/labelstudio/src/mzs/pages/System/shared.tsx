@@ -3,6 +3,7 @@
  * 表格统一用 DataTable；分页与每页条数用 DS 控件，样式对照截图 10–13。
  */
 
+import { useUpdatePageTitle } from "@humansignal/core";
 import type { ReactNode } from "react";
 import { Button, Card, Select, Typography } from "@humansignal/ui";
 import { CaretLeftIcon, CaretRightIcon } from "@phosphor-icons/react";
@@ -20,21 +21,24 @@ export const SystemPageLayout = ({
   filters?: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
-}) => (
-  <div className="mzs-page-layout mzs-page-frame flex flex-col gap-wide p-wide" data-testid="mzs-system-page">
-    <div className="flex flex-wrap items-center justify-between gap-tight">
-      <Typography variant="headline" size="small" className="text-xl font-semibold">
-        {title}
-      </Typography>
-      {actions}
+}) => {
+  useUpdatePageTitle(title);
+  return (
+    <div className="mzs-page-layout mzs-page-frame flex flex-col gap-wide p-wide" data-testid="mzs-system-page">
+      <div className="flex flex-wrap items-center justify-between gap-tight">
+        <Typography variant="headline" size="small" className="text-xl font-semibold">
+          {title}
+        </Typography>
+        {actions}
+      </div>
+      <Card size="compact" className="mzs-content-card flex flex-col gap-wide">
+        {filters && <div className="mzs-page-filters flex flex-wrap items-center gap-tight">{filters}</div>}
+        {children}
+        {footer}
+      </Card>
     </div>
-    <Card size="compact" className="mzs-content-card flex flex-col gap-wide">
-      {filters && <div className="mzs-page-filters flex flex-wrap items-center gap-tight">{filters}</div>}
-      {children}
-      {footer}
-    </Card>
-  </div>
-);
+  );
+};
 
 export const TableFooter = ({
   total,

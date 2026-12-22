@@ -105,8 +105,16 @@ urlpatterns = [
     re_path(r'^', include('jwt_auth.urls')),
     re_path(r'^', include('session_policy.urls')),
     path('docs/api/schema/', SpectacularAPIView.as_view(), name='schema'),
-    path('docs/api/schema/swagger-ui/', SpectacularSwaggerView.as_view(url_name='schema'), name='swagger-ui'),
-    path('docs/api/schema/redoc/', SpectacularRedocView.as_view(url_name='schema'), name='redoc'),
+    path(
+        'docs/api/schema/swagger-ui/',
+        SpectacularSwaggerView.as_view(url_name='schema', title=settings.SPECTACULAR_SETTINGS['TITLE']),
+        name='swagger-ui',
+    ),
+    path(
+        'docs/api/schema/redoc/',
+        SpectacularRedocView.as_view(url_name='schema', title=settings.SPECTACULAR_SETTINGS['TITLE']),
+        name='redoc',
+    ),
     path('docs/api/schema/json/', SpectacularJSONAPIView.as_view(), name='schema-json'),
     path('docs/api/schema/yaml/', SpectacularYAMLAPIView.as_view(), name='schema-yaml'),
     # History-mode SPA routes must resolve to the shell on direct navigation. Keep this allowlist

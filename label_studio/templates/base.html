@@ -7,7 +7,7 @@
 <html lang="{{ mzs_locale }}">
 <head>
   <meta charset="utf-8"/>
-  <meta name="author" content="Label Studio"/>
+  <meta name="author" content="MZS"/>
   <meta http-equiv="Content-Type" content="text/html;charset=utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
 
@@ -45,10 +45,8 @@
     window.exports = () => {};
   </script>
 
-  {% block page_labeling %}
-    <title>Label Studio</title>
-    <link href="{{org_origin}}{% static 'images/favicon.ico' %}" rel="shortcut icon"/>
-  {% endblock %}
+  <title>{% block page_labeling %}迈智数{% endblock %}</title>
+  {% include 'mzs_favicons.html' with asset_origin=org_origin %}
 
   {% block head %}
   {% endblock %}
@@ -138,7 +136,8 @@
     },
 
     {% block app_more_settings %}
-      page_title: "Label Studio",
+      page_title: "迈智数",
+      app_name: "迈智数",
       flags: {
         allow_organization_webhooks: {{settings.ALLOW_ORGANIZATION_WEBHOOKS|yesno:"true,false"}},
         storage_persistence: {{ settings.STORAGE_PERSISTENCE|yesno:"true,false" }},

@@ -5,6 +5,7 @@
  * 不使用 Label Studio 原生 Settings 页面，避免英文原生页与推广元素。
  */
 
+import { useUpdatePageTitle } from "@humansignal/core";
 import { useHistory, useParams } from "react-router-dom";
 import { Button, Typography } from "@humansignal/ui";
 import { ArrowLeftIcon } from "@phosphor-icons/react";
@@ -35,6 +36,8 @@ const ProjectSettingsPageBody = () => {
     onClose: backToProjects,
   });
   const { detail, tab, save, saving, policySaving, requestClose } = controller;
+  const title = detail ? t("settings.title", { name: detail.project.title }) : t("projects.settings");
+  useUpdatePageTitle(title);
 
   return (
     <div
@@ -53,7 +56,7 @@ const ProjectSettingsPageBody = () => {
             data-testid="mzs-settings-back"
           />
           <Typography variant="headline" size="small" className="truncate text-xl font-semibold">
-            {detail ? t("settings.title", { name: detail.project.title }) : t("projects.settings")}
+            {title}
           </Typography>
         </div>
         {tab !== "danger" && detail && (

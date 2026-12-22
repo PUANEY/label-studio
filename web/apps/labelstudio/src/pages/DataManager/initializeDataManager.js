@@ -10,7 +10,7 @@ import { APIConfig } from "./api-config";
  *   async hotkey load (e.g. unmount / destroy bumped a generation), skip constructing a DM.
  */
 export const initializeDataManager = async (root, props, params, { isCancelled } = {}) => {
-  if (!window.LabelStudio) throw Error("Label Studio Frontend doesn't exist on the page");
+  if (!window.LabelStudio) throw Error("The 迈智数 labeling editor is unavailable on this page");
   if (!root || root.dataset.dmInitialized) return;
 
   // Lock before the async hotkey load so overlapping callers cannot both construct a DM.

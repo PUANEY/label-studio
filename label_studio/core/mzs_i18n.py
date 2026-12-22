@@ -12,7 +12,9 @@ SUPPORTED_LOCALES = ('zh-CN', 'en-US')
 # key -> {locale: 文案}
 STRINGS: dict[str, dict[str, str]] = {
     # 登录 / 注册
-    'login.newsletter': {'zh-CN': '订阅 Heidi 的最新资讯', 'en-US': 'Get the latest news from Heidi'},
+    'login.brand_name': {'zh-CN': '迈智数 MZS', 'en-US': 'MZS'},
+    'login.brand_tagline': {'zh-CN': '数据标注平台', 'en-US': 'Data annotation platform'},
+    'login.account_newsletter': {'zh-CN': '接收迈智数产品动态邮件', 'en-US': 'Receive MZS product updates by email'},
     'login.forgot': {'zh-CN': '忘记密码？', 'en-US': 'Forgot password?'},
     'login.reset': {'zh-CN': '找回密码', 'en-US': 'Reset password'},
     'login.reset_hint': {
@@ -30,8 +32,8 @@ STRINGS: dict[str, dict[str, str]] = {
         'en-US': 'Password reset email is unavailable. Contact your administrator.',
     },
     'login.reset_email': {
-        'zh-CN': '请通过以下链接设置新密码。如果你没有申请重置密码，请忽略此邮件。',
-        'en-US': 'Use this link to set a new password. If you did not request a reset, ignore this email.',
+        'zh-CN': '请通过以下链接重置你的迈智数（MZS）账号密码。如果你没有申请重置密码，请忽略此邮件。',
+        'en-US': 'Use this link to reset your MZS account password. If you did not request a reset, ignore this email.',
     },
     'login.back_to_login': {'zh-CN': '返回登录', 'en-US': 'Back to login'},
     'login.email_invalid': {'zh-CN': '请输入有效的邮箱地址。', 'en-US': 'Enter a valid email address.'},
@@ -53,9 +55,15 @@ STRINGS: dict[str, dict[str, str]] = {
     'login.sign_up_link': {'zh-CN': '注册', 'en-US': 'Sign up'},
     'login.page_title_sign_up': {'zh-CN': '注册', 'en-US': 'Sign Up'},
     'login.how_did_you_hear': {
-        'zh-CN': '你是如何了解到 Label Studio 的？',
-        'en-US': 'How did you hear about Label Studio?',
+        'zh-CN': '你是如何了解到迈智数的？',
+        'en-US': 'How did you hear about MZS?',
     },
+    'login.referral_Gi': {'zh-CN': 'GitHub', 'en-US': 'GitHub'},
+    'login.referral_Em': {'zh-CN': '电子邮件或订阅邮件', 'en-US': 'Email or newsletter'},
+    'login.referral_Se': {'zh-CN': '搜索引擎', 'en-US': 'Search engine'},
+    'login.referral_Fr': {'zh-CN': '朋友或同事', 'en-US': 'Friend or coworker'},
+    'login.referral_Ad': {'zh-CN': '广告', 'en-US': 'Ad'},
+    'login.referral_Ot': {'zh-CN': '其他', 'en-US': 'Other'},
     'login.select_an_option': {'zh-CN': '请选择', 'en-US': 'Select an option'},
     'login.please_elaborate': {'zh-CN': '请补充说明', 'en-US': 'Please elaborate'},
     'login.create_account_button': {'zh-CN': '创建账号', 'en-US': 'Create Account'},

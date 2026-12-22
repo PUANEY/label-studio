@@ -1,13 +1,11 @@
 import { Fragment, useCallback, useMemo, useState } from "react";
 import sanitizeHtml from "sanitize-html";
-import { IconSlack } from "@humansignal/icons";
+import { WarningCircleIcon } from "@humansignal/icons";
 import { cn } from "../../utils/bem";
-import { absoluteURL, copyText } from "../../utils/helpers";
+import { copyText } from "../../utils/helpers";
 import { Button } from "@humansignal/ui";
 import { Space } from "../Space/Space";
 import "./Error.prefix.css";
-
-const SLACK_INVITE_URL = "https://slack.labelstud.io/?source=product-error-msg";
 
 export const ErrorWrapper = ({
   title,
@@ -36,12 +34,7 @@ export const ErrorWrapper = ({
   return (
     <div className={cn("error-message").toClassName()}>
       {!minimal && possum !== false && (
-        <img
-          className={cn("error-message").elem("heidi").toClassName()}
-          src={absoluteURL("/static/images/opossum_broken.svg")}
-          height="111"
-          alt="Heidi's down"
-        />
+        <WarningCircleIcon className={cn("error-message").elem("heidi").toClassName()} size={48} aria-hidden="true" />
       )}
 
       {!minimal && title && <div className={cn("error-message").elem("title").toClassName()}>{title}</div>}
@@ -91,38 +84,27 @@ export const ErrorWrapper = ({
 
       {!minimal && (
         <div className={cn("error-message").elem("actions").toClassName()}>
-          <Space spread>
-            <Button
-              className={cn("error-message").elem("action-slack").toClassName()}
-              target="_blank"
-              icon={<IconSlack />}
-              href={SLACK_INVITE_URL}
-            >
-              Ask on Slack
-            </Button>
-
-            <Space size="small">
-              {preparedStackTrace && (
-                <Button
-                  disabled={copied}
-                  onClick={copyStacktrace}
-                  className="w-[100px]"
-                  aria-label="Copy error stacktrace"
-                >
-                  {copied ? "Copied" : "Copy Stacktrace"}
-                </Button>
-              )}
-              {onGoBack && (
-                <Button onClick={onGoBack} aria-label="Go back">
-                  Go Back
-                </Button>
-              )}
-              {onReload && (
-                <Button onClick={onReload} aria-label="Reload page">
-                  Reload
-                </Button>
-              )}
-            </Space>
+          <Space size="small">
+            {preparedStackTrace && (
+              <Button
+                disabled={copied}
+                onClick={copyStacktrace}
+                className="w-[100px]"
+                aria-label="Copy error stacktrace"
+              >
+                {copied ? "Copied" : "Copy Stacktrace"}
+              </Button>
+            )}
+            {onGoBack && (
+              <Button onClick={onGoBack} aria-label="Go back">
+                Go Back
+              </Button>
+            )}
+            {onReload && (
+              <Button onClick={onReload} aria-label="Reload page">
+                Reload
+              </Button>
+            )}
           </Space>
         </div>
       )}
