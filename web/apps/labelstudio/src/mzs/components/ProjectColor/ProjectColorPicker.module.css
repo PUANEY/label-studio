@@ -48,7 +48,7 @@
 
 .input:focus-visible + .dot {
   outline: 2px solid var(--color-primary-content);
-  outline-offset: 2px;
+  outline-offset: 5px;
 }
 
 .dot {
@@ -92,6 +92,39 @@
     inset 0 0 0 1px rgba(var(--color-neutral-shadow-raw) / 16%),
     0 0 0 2px var(--color-neutral-surface),
     0 0 0 4px var(--color-primary-content);
+}
+
+.custom {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.apply {
+  border: 0;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-primary-content);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.apply:hover:not(:disabled) {
+  background: rgba(var(--color-primary-content-raw) / 10%);
+}
+
+.apply:focus-visible {
+  outline: 2px solid var(--color-primary-content);
+  outline-offset: 1px;
+}
+
+.apply:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 
 .listDot {

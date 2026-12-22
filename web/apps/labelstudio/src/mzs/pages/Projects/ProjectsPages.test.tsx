@@ -529,8 +529,9 @@ describe("mzs project pages", () => {
     await userEvent.click(screen.getByTestId("mzs-settings-close"));
 
     await waitFor(() => {
-      const dots = screen.getAllByTestId("mzs-project-color-dot");
-      expect(dots.some((dot) => dot.getAttribute("data-color") === "#D9D9D9")).toBe(true);
+      const row = screen.getByText("导入功能自动化测试").closest("tr");
+      expect(row).not.toBeNull();
+      expect(row?.querySelector('[data-testid="mzs-project-color-dot"]')?.getAttribute("data-color")).toBe("#D9D9D9");
     });
   });
 

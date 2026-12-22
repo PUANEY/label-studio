@@ -1,6 +1,8 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { getLocale, setLocale } from "../../i18n";
+import { getThemePreference, setThemePreference } from "../../theme";
 import {
+  getProjectColorCheckTone,
   normalizeProjectColor,
   ProjectColorDot,
   ProjectColorPicker,
@@ -8,6 +10,7 @@ import {
 } from "./ProjectColorPicker";
 
 const originalLocale = getLocale();
+const originalTheme = getThemePreference();
 
 const luminance = (hex: string) => {
   const base = hex.slice(0, 7);
@@ -31,6 +34,7 @@ describe("ProjectColorPicker", () => {
 
   afterEach(() => {
     setLocale(originalLocale);
+    setThemePreference(originalTheme);
   });
 
   it("renders eight native radios in one named group instead of raw buttons", () => {
@@ -41,7 +45,7 @@ describe("ProjectColorPicker", () => {
     expect(radios.every((radio) => radio.type === "radio")).toBe(true);
     expect(new Set(radios.map((radio) => radio.name)).size).toBe(1);
     expect(screen.getByRole("radiogroup", { name: "项目颜色" })).toBeTruthy();
-    expect(screen.queryAllByRole("button")).toHaveLength(0);
+    expect(screen.getByRole("radiogroup", { name: "项目颜色" }).querySelectorAll("button")).toHaveLength(0);
 
     const orange = radios.find((radio) => radio.getAttribute("aria-label") === "橙色");
     expect(orange?.checked).toBe(true);
@@ -57,6 +61,36 @@ describe("ProjectColorPicker", () => {
 
     fireEvent.change(screen.getByLabelText("自定义颜色"), { target: { value: "#123456" } });
     expect(onChange).toHaveBeenLastCalledWith("#123456");
+  });
+
+  it("applies the displayed custom colour when the native input emits no change", () => {
+    const onChange = mock();
+    const { rerender } = render(<ProjectColorPicker value={null} onChange={onChange} aria-label="项目颜色" />);
+
+    expect(screen.getByLabelText("自定义颜色")).toHaveValue("#ffffff");
+    fireEvent.click(screen.getByTestId("mzs-project-color-custom-apply"));
+    expect(onChange).toHaveBeenLastCalledWith("#FFFFFF");
+
+    rerender(<ProjectColorPicker value="#FF750F80" onChange={onChange} aria-label="项目颜色" />);
+    expect(screen.getByLabelText("自定义颜色")).toHaveValue("#ff750f");
+    fireEvent.click(screen.getByTestId("mzs-project-color-custom-apply"));
+    expect(onChange).toHaveBeenLastCalledWith("#FF750F");
+  });
+
+  it("composites alpha over the active theme surface before choosing the check tone", () => {
+    expect(getProjectColorCheckTone("#FF750F80", [249, 248, 246])).toBe("dark");
+    expect(getProjectColorCheckTone("#FF750F80", [30, 29, 26])).toBe("light");
+    expect(getProjectColorCheckTone("#1F1F1F80", [249, 248, 246])).toBe("dark");
+    expect(getProjectColorCheckTone("#1F1F1F80", [30, 29, 26])).toBe("light");
+
+    setThemePreference("light");
+    const { rerender } = render(<ProjectColorPicker value="#FF750F80" onChange={() => {}} aria-label="项目颜色" />);
+    const custom = () => screen.getByTestId("mzs-project-color-custom").querySelector("span");
+    expect(custom()?.getAttribute("data-tone")).toBe("dark");
+
+    setThemePreference("dark");
+    rerender(<ProjectColorPicker value="#FF750F80" onChange={() => {}} aria-label="项目颜色" />);
+    expect(custom()?.getAttribute("data-tone")).toBe("light");
   });
 
   it("shows non-preset six- and eight-digit values as the current custom colour", () => {
@@ -111,9 +145,10 @@ describe("ProjectColorPicker", () => {
     }
   });
 
-  it("disables every preset and the custom colour input", () => {
+  it("disables every preset, the custom colour input and the apply action", () => {
     render(<ProjectColorPicker value="#FF750F" onChange={() => {}} disabled aria-label="项目颜色" />);
     for (const radio of screen.getAllByRole("radio")) expect(radio).toBeDisabled();
     expect(screen.getByLabelText("自定义颜色")).toBeDisabled();
+    expect(screen.getByTestId("mzs-project-color-custom-apply")).toBeDisabled();
   });
 });

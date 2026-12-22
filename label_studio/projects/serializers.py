@@ -293,14 +293,16 @@ class ProjectSerializer(FlexFieldsModelSerializer):
         return cache[organization_id]
 
     def validate_color(self, value):
-        # color : "#FF4C25"
-        if value.startswith('#') and len(value) == 7:
+        # color: "#FF4C25" or "#FF750F80" (6/8 digit HEX); None clears the colour.
+        if value is None:
+            return None
+        if isinstance(value, str) and value.startswith('#') and len(value) in (7, 9):
             try:
                 int(value[1:], 16)
                 return value
             except ValueError:
                 pass
-        raise serializers.ValidationError('Color must be in "#RRGGBB" format')
+        raise serializers.ValidationError('Color must be in "#RRGGBB" or "#RRGGBBAA" format')
 
     def validate_control_weights(self, value):
         if not value:
@@ -318,6 +320,7 @@ class ProjectSerializer(FlexFieldsModelSerializer):
             'memberships': {'required': False},
             'title': {'required': False},
             'created_by': {'required': False},
+            'color': {'required': False, 'allow_null': True, 'allow_blank': True},
         }
         fields = [
             'id',

@@ -66,9 +66,10 @@ interface TabProps {
 const GeneralTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) => {
   const { t } = useI18n();
   const project = detail.project;
+  const initialColor = project.color ?? "";
   const [title, setTitle] = useState(project.title);
   const [description, setDescription] = useState(project.description ?? "");
-  const [color, setColor] = useState(project.color ?? "");
+  const [color, setColor] = useState(initialColor);
   const [sampling, setSampling] = useState(project.sampling ?? "Sequential sampling");
   const [titleError, setTitleError] = useState<string | null>(null);
 
@@ -94,7 +95,15 @@ const GeneralTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) =>
       return false;
     }
     setTitleError(null);
-    return saveProject({ title: title.trim(), description, color: color || null, sampling });
+    const patch: Record<string, string | null> = {
+      title: title.trim(),
+      description,
+      sampling,
+    };
+    // Unchanged legacy colours (including 8-digit HEX) stay out of the native PATCH;
+    // only an explicit change or clear sends the colour field.
+    if (color !== initialColor) patch.color = color || null;
+    return saveProject(patch);
   };
 
   useEffect(() => {
