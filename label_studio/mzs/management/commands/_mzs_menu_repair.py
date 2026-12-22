@@ -201,6 +201,66 @@ def _validate_plan_entries(plan):
     return repairs
 
 
+def _normalize_confirmed_mappings(plan, repairs):
+    raw = plan.get('confirmed_mappings') if isinstance(plan, dict) else None
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError('confirmed_mappings must be an object')
+    repair_rows = {
+        (int(entry['organization_id']), int(entry['row_id']))
+        for entry in repairs
+    }
+    normalized = {}
+    for org_key, mapping in raw.items():
+        try:
+            organization_id = int(org_key)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f'invalid confirmed_mappings organization key: {org_key!r}'
+            ) from exc
+        if organization_id in normalized:
+            raise ValueError(
+                f'duplicate confirmed_mappings for organization_id={organization_id}'
+            )
+        if not isinstance(mapping, dict) or not mapping:
+            raise ValueError(
+                f'confirmed_mappings for organization_id={organization_id} '
+                'must be a non-empty object'
+            )
+        org_map = {}
+        mapped_rows = {}
+        for spec_key, row_value in mapping.items():
+            if spec_key not in _0017.BUILTIN_SPECS_BY_KEY:
+                raise ValueError(
+                    f'unknown builtin key in confirmed_mappings: {spec_key!r}'
+                )
+            if isinstance(row_value, bool):
+                raise ValueError(
+                    f'invalid row id for confirmed mapping {spec_key!r}: {row_value!r}'
+                )
+            try:
+                row_id = int(row_value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f'invalid row id for confirmed mapping {spec_key!r}: {row_value!r}'
+                ) from exc
+            if (organization_id, row_id) not in repair_rows:
+                raise ValueError(
+                    f'confirmed mapping for organization_id={organization_id} '
+                    f'builtin {spec_key!r} row_id={row_id} is not consumed by a repair entry'
+                )
+            if row_id in mapped_rows:
+                raise ValueError(
+                    f'row_id={row_id} confirmed for multiple builtins in '
+                    f'organization_id={organization_id}'
+                )
+            mapped_rows[row_id] = spec_key
+            org_map[spec_key] = row_id
+        normalized[organization_id] = org_map
+    return normalized
+
+
 def _apply_plan_fields(row, fields, *, using):
     updates = []
     for field, value in fields.items():
@@ -231,11 +291,32 @@ def _apply_plan_fields(row, fields, *, using):
     return list(dict.fromkeys(updates))
 
 
+def _apply_confirmed_mapping_identity(row, spec_key, *, using):
+    """Apply only the explicitly confirmed built-in identity to one row."""
+    spec = _0017.BUILTIN_SPECS_BY_KEY[spec_key]
+    if row.type != spec['menu_type']:
+        row.type = spec['menu_type']
+    if row.key != spec['key']:
+        row.key = _0017._available_key(
+            Menu, row.organization_id, using, spec['key']
+        )
+    if row.route_key != spec['route_key']:
+        row.route_key = spec['route_key']
+    if not row.system:
+        row.system = True
+
+
 def run_menu_repair_plan(using, plan, *, dry_run=False):
-    """Apply an explicit row-ID plan with expected-version and after checks."""
+    """Apply explicit row-ID repairs without implicit organization normalization."""
     connection = connections[using]
     repairs = _validate_plan_entries(plan)
+    confirmed_mappings = _normalize_confirmed_mappings(plan, repairs)
     organization_ids = sorted({int(entry['organization_id']) for entry in repairs})
+    mapping_by_row = {
+        (organization_id, row_id): spec_key
+        for organization_id, mapping in confirmed_mappings.items()
+        for spec_key, row_id in mapping.items()
+    }
     changed = []
     try:
         with transaction.atomic(using=using):
@@ -285,13 +366,33 @@ def run_menu_repair_plan(using, plan, *, dry_run=False):
                 if parent_id == row.pk:
                     raise ValueError(f'Menu row {row.pk} cannot be its own parent')
 
+            # Confirmed mappings are explicit operator assertions.  Validate that
+            # every mapping belongs to the same organization and consumes a
+            # version-checked repair entry; never use it to normalize other rows.
+            for organization_id, mapping in confirmed_mappings.items():
+                for spec_key, row_id in mapping.items():
+                    row = rows_by_key.get((organization_id, row_id))
+                    if row is None:
+                        raise ValueError(
+                            f'confirmed mapping row {row_id} not found in '
+                            f'organization_id={organization_id}'
+                        )
+
             for entry in repairs:
                 organization_id = int(entry['organization_id'])
                 row_id = int(entry['row_id'])
                 row = rows_by_key[(organization_id, row_id)]
                 before = _menu_snapshot(row)
-                updates = _apply_plan_fields(row, entry['fields'], using=using)
-                if not updates:
+                _apply_plan_fields(row, entry['fields'], using=using)
+                confirmed_spec = mapping_by_row.get((organization_id, row_id))
+                if confirmed_spec is not None:
+                    _apply_confirmed_mapping_identity(row, confirmed_spec, using=using)
+                after_fields = _menu_snapshot(row)
+                changed_fields = [
+                    field for field in _0017.MUTABLE_SNAPSHOT_FIELDS
+                    if before.get(field) != after_fields.get(field)
+                ]
+                if not changed_fields:
                     # An explicit no-op plan entry is still an operator
                     # confirmation (for example keeping models.manage).  Record
                     # it without bumping the menu row version.
@@ -313,8 +414,12 @@ def run_menu_repair_plan(using, plan, *, dry_run=False):
                         'after': after,
                     })
                     continue
+                save_fields = [
+                    'parent' if field == 'parent_id' else field
+                    for field in changed_fields
+                ]
                 row.version += 1
-                row.save(update_fields=[*updates, 'version'])
+                row.save(update_fields=[*dict.fromkeys(save_fields), 'version'])
                 after = _menu_snapshot(row)
                 AccessAudit.objects.using(using).create(
                     organization_id=organization_id,
@@ -333,34 +438,22 @@ def run_menu_repair_plan(using, plan, *, dry_run=False):
                     'after': after,
                 })
 
-            schema_editor = _schema_editor(using)
             for organization_id in organization_ids:
-                result = _0017.upgrade_builtin_menus(
-                    global_apps,
-                    schema_editor,
-                    model_permission_repair='audit',
-                    confirmed_mappings=plan.get('confirmed_mappings') or {},
-                    journal_action='menu.migration_manual_repair',
-                    organization_ids=[organization_id],
-                )
-                if result['skipped_organizations']:
-                    skipped = result['skipped_organizations'][0]
-                    details = '; '.join(
-                        f"row_id={item['row_id']} key={item.get('key')!r} "
-                        f"route={item.get('route_key')!r}: {item['reason']}"
-                        for item in skipped['conflicts']
-                    )
-                    raise ValueError(
-                        f'menu identity conflict for organization_id={organization_id}; '
-                        f'plan aborted with no partial changes: {details}'
-                    )
                 rows = list(Menu.objects.using(using).filter(organization_id=organization_id))
                 _0017.validate_menu_graph(organization_id, rows)
             if dry_run:
                 raise _Rollback()
     except _Rollback:
-        return {'dry_run': True, 'changed': changed}
-    return {'dry_run': False, 'changed': changed}
+        return {
+            'dry_run': True,
+            'changed': changed,
+            'confirmed_mappings': confirmed_mappings,
+        }
+    return {
+        'dry_run': False,
+        'changed': changed,
+        'confirmed_mappings': confirmed_mappings,
+    }
 
 
 def _validate_rollback_row(row, journal, after, before):
@@ -385,8 +478,116 @@ def _validate_rollback_row(row, journal, after, before):
     return current
 
 
+def _plan_row_rollback(using, organization_id, row_id, journals, selected_ids):
+    journals = sorted(journals, key=lambda audit: audit.pk, reverse=True)
+    earliest_pk = min(audit.pk for audit in journals)
+    external = (
+        AccessAudit.objects.using(using)
+        .filter(
+            organization_id=organization_id,
+            object_id=row_id,
+            pk__gt=earliest_pk,
+        )
+        .exclude(action='menu.migration_review')
+        .exclude(pk__in=selected_ids)
+        .exists()
+    )
+    if external:
+        raise ValueError(
+            f'row {row_id} has later audit references outside the rollback batch; '
+            f'cannot roll back journal {journals[0].pk}'
+        )
+    row = (
+        Menu.objects.using(using)
+        .filter(organization_id=organization_id, pk=row_id)
+        .first()
+    )
+    if row is None:
+        raise ValueError(
+            f'Menu row {row_id} for journal {journals[0].pk} no longer exists'
+        )
+    current = _menu_snapshot(row)
+    simulated = dict(current)
+    consumed = []
+    delete_row = False
+    first = True
+    for journal in journals:
+        before = journal.before if isinstance(journal.before, dict) else None
+        after = journal.after if isinstance(journal.after, dict) else None
+        if before is None:
+            if not isinstance(after, dict):
+                raise ValueError(f'journal {journal.pk} has invalid before/after snapshots')
+            if delete_row or simulated is None:
+                raise ValueError(
+                    f'journal {journal.pk} has invalid creation order for row {row_id}'
+                )
+            mismatched = {
+                field: {'expected': after.get(field), 'current': simulated.get(field)}
+                for field in _0017.SNAPSHOT_FIELDS
+                if field != 'version' and simulated.get(field) != after.get(field)
+            }
+            if mismatched:
+                raise ValueError(
+                    f'journal {journal.pk} after-image conflict; later change detected: {mismatched}'
+                )
+            delete_row = True
+            simulated = None
+            consumed.append(journal)
+            first = False
+            continue
+        if not isinstance(after, dict) or simulated is None:
+            raise ValueError(f'journal {journal.pk} has invalid before/after snapshots')
+        mismatched = {}
+        for field in _0017.SNAPSHOT_FIELDS:
+            if field == 'version':
+                if first and after.get('version') is not None and simulated.get('version') != after.get('version'):
+                    mismatched[field] = {
+                        'expected': after.get('version'),
+                        'current': simulated.get('version'),
+                    }
+            elif simulated.get(field) != after.get(field):
+                mismatched[field] = {
+                    'expected': after.get(field),
+                    'current': simulated.get(field),
+                }
+        if mismatched:
+            raise ValueError(
+                f'journal {journal.pk} after-image conflict; later change detected: {mismatched}'
+            )
+        for field in _0017.MUTABLE_SNAPSHOT_FIELDS:
+            if before.get(field) != after.get(field):
+                simulated[field] = before.get(field)
+        consumed.append(journal)
+        first = False
+    if delete_row:
+        return {
+            'organization_id': organization_id,
+            'row_id': row_id,
+            'row': row,
+            'delete': True,
+            'consumed': consumed,
+            'current': current,
+            'final': None,
+            'delta_fields': [],
+        }
+    delta_fields = [
+        field for field in _0017.MUTABLE_SNAPSHOT_FIELDS
+        if current.get(field) != simulated.get(field)
+    ]
+    return {
+        'organization_id': organization_id,
+        'row_id': row_id,
+        'row': row,
+        'delete': False,
+        'consumed': consumed,
+        'current': current,
+        'final': simulated,
+        'delta_fields': delta_fields,
+    }
+
+
 def rollback_menu_repair_journals(using, journal_ids, *, dry_run=False):
-    """Roll back journals in reverse order, validating versions and after-images."""
+    """Roll back selected journals atomically in reverse application order."""
     connection = connections[using]
     ids = sorted(set(int(pk) for pk in journal_ids))
     if not ids:
@@ -403,111 +604,132 @@ def rollback_menu_repair_journals(using, journal_ids, *, dry_run=False):
             missing = sorted(set(ids) - found)
             if missing:
                 raise ValueError(f'not repairable rollback journals: {missing}')
+            consumed_ids = set(
+                AccessAudit.objects.using(using)
+                .filter(
+                    action='menu.migration_rollback',
+                    after__consumed_journal_id__in=ids,
+                )
+                .values_list('after__consumed_journal_id', flat=True)
+            )
+            already = sorted(set(ids) & consumed_ids)
+            if already:
+                raise ValueError(f'journals already consumed by rollback: {already}')
             organization_ids = sorted({audit.organization_id for audit in journals})
             _lock_organizations(using, organization_ids)
 
-            # Apply in reverse application order so a chain of journals on the
-            # same row can be unwound safely.
-            for journal in sorted(journals, key=lambda audit: audit.pk, reverse=True):
-                before = journal.before if isinstance(journal.before, dict) else None
-                after = journal.after if isinstance(journal.after, dict) else None
-                row = (
+            grouped = {}
+            for journal in journals:
+                grouped.setdefault((journal.organization_id, journal.object_id), []).append(journal)
+            selected_ids = {journal.pk for journal in journals}
+            plans = [
+                _plan_row_rollback(using, org_id, row_id, group, selected_ids)
+                for (org_id, row_id), group in grouped.items()
+            ]
+
+            delete_ids = {
+                (plan['organization_id'], plan['row_id'])
+                for plan in plans if plan['delete']
+            }
+            for plan in plans:
+                if not plan['delete']:
+                    continue
+                outside_children = (
                     Menu.objects.using(using)
-                    .filter(organization_id=journal.organization_id, pk=journal.object_id)
-                    .first()
+                    .filter(
+                        organization_id=plan['organization_id'],
+                        parent_id=plan['row_id'],
+                    )
+                    .exclude(pk__in=[row_id for (org_id, row_id) in delete_ids if org_id == plan['organization_id']])
+                    .exists()
                 )
-                if before is None:
-                    # Journal for a newly created row: delete only if it still
-                    # matches the recorded after-image and has no later refs.
-                    if row is None:
-                        consumed = AccessAudit.objects.using(using).filter(
-                            organization_id=journal.organization_id,
-                            action='menu.migration_rollback',
-                            object_id=journal.object_id,
-                            after__consumed_journal_id=journal.pk,
-                        ).exists()
-                        if consumed:
-                            raise ValueError(f'journal {journal.pk} was already consumed')
-                        raise ValueError(
-                            f'row {journal.object_id} for journal {journal.pk} no longer exists'
-                        )
-                    current = _validate_rollback_row(row, journal, after, before or {})
-                    if AccessAudit.objects.using(using).filter(
-                        organization_id=journal.organization_id,
-                        object_id=row.pk,
-                        pk__gt=journal.pk,
-                    ).exclude(action__in=NON_WRITE_AUDIT_ACTIONS).exists():
-                        raise ValueError(
-                            f'journal {journal.pk} has later audit references; cannot delete row'
-                        )
-                    if Menu.objects.using(using).filter(
-                        organization_id=journal.organization_id, parent_id=row.pk
-                    ).exists():
-                        raise ValueError(
-                            f'journal {journal.pk} row {row.pk} still has children; cannot delete'
-                        )
-                    row.delete()
+                if outside_children:
+                    raise ValueError(
+                        f'journal {plan["consumed"][0].pk} row {plan["row_id"]} still has children; cannot delete'
+                    )
+
+            # Apply updates first, then delete created rows deepest-first.
+            for plan in plans:
+                if plan['delete']:
+                    continue
+                row = plan['row']
+                for field in plan['delta_fields']:
+                    setattr(row, field, plan['final'].get(field))
+                row.version = row.version + 1
+                save_fields = [
+                    'parent' if field == 'parent_id' else field
+                    for field in plan['delta_fields']
+                ]
+                row.save(update_fields=[*dict.fromkeys(save_fields), 'version'])
+                after_snapshot = _menu_snapshot(row)
+                for journal in plan['consumed']:
                     AccessAudit.objects.using(using).create(
-                        organization_id=journal.organization_id,
+                        organization_id=plan['organization_id'],
                         actor=None,
                         action='menu.migration_rollback',
-                        object_id=journal.object_id,
-                        before=current,
+                        object_id=plan['row_id'],
+                        before=plan['current'],
                         after={
+                            **after_snapshot,
                             'consumed_journal_id': journal.pk,
-                            'row_id': journal.object_id,
-                            'deleted': True,
                         },
                         access_version=0,
                     )
                     rolled_back.append({
                         'journal_id': journal.pk,
-                        'organization_id': journal.organization_id,
-                        'row_id': journal.object_id,
-                        'action': 'deleted_created_row',
+                        'organization_id': plan['organization_id'],
+                        'row_id': plan['row_id'],
+                        'action': 'restored_delta',
+                        'fields': plan['delta_fields'],
                     })
-                    continue
 
-                if row is None:
-                    raise ValueError(
-                        f'Menu row {journal.object_id} for journal {journal.pk} no longer exists'
-                    )
-                current = _validate_rollback_row(row, journal, after, before)
-                delta_fields = [
-                    field for field in ROLLBACK_FIELDS
-                    if before.get(field) != after.get(field)
-                ]
-                if delta_fields:
-                    for field in delta_fields:
-                        if field == 'parent_id':
-                            row.parent_id = before.get(field)
-                        elif field == 'key':
-                            row.key = before.get(field)
-                        else:
-                            setattr(row, field, before.get(field))
-                    if before.get('version') is not None:
-                        row.version = before.get('version')
-                    save_fields = [
-                        'parent' if field == 'parent_id' else field
-                        for field in delta_fields
-                    ]
-                    row.save(update_fields=[*dict.fromkeys(save_fields), 'version'])
-                rolled_back.append({
-                    'journal_id': journal.pk,
-                    'organization_id': journal.organization_id,
-                    'row_id': row.pk,
-                    'action': 'restored_delta',
-                    'fields': delta_fields,
-                })
-                AccessAudit.objects.using(using).create(
-                    organization_id=journal.organization_id,
-                    actor=None,
-                    action='menu.migration_rollback',
-                    object_id=row.pk,
-                    before=current,
-                    after=_menu_snapshot(row),
-                    access_version=0,
+            delete_plans = [plan for plan in plans if plan['delete']]
+            for organization_id in sorted({plan['organization_id'] for plan in delete_plans}):
+                parent_map = dict(
+                    Menu.objects.using(using)
+                    .filter(organization_id=organization_id)
+                    .values_list('pk', 'parent_id')
                 )
+
+                def depth(row_id):
+                    seen = set()
+                    value = 0
+                    current_id = row_id
+                    while current_id is not None and current_id not in seen:
+                        seen.add(current_id)
+                        current_id = parent_map.get(current_id)
+                        value += 1
+                    return value
+
+                for plan in sorted(
+                    [item for item in delete_plans if item['organization_id'] == organization_id],
+                    key=lambda item: depth(item['row_id']),
+                    reverse=True,
+                ):
+                    row = plan['row']
+                    current = _menu_snapshot(row)
+                    row.delete()
+                    for journal in plan['consumed']:
+                        AccessAudit.objects.using(using).create(
+                            organization_id=plan['organization_id'],
+                            actor=None,
+                            action='menu.migration_rollback',
+                            object_id=plan['row_id'],
+                            before=current,
+                            after={
+                                'consumed_journal_id': journal.pk,
+                                'row_id': plan['row_id'],
+                                'deleted': True,
+                            },
+                            access_version=0,
+                        )
+                        rolled_back.append({
+                            'journal_id': journal.pk,
+                            'organization_id': plan['organization_id'],
+                            'row_id': plan['row_id'],
+                            'action': 'deleted_created_row',
+                        })
+
             for organization_id in organization_ids:
                 rows = list(Menu.objects.using(using).filter(organization_id=organization_id))
                 _0017.validate_menu_graph(organization_id, rows)
