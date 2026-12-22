@@ -1,3 +1,4 @@
+import json
 from io import StringIO
 from unittest.mock import patch
 
@@ -103,7 +104,9 @@ class AccessTests(TestCase):
         roles = self.get('system/roles').json()['results']
         assert all('created_at' in role for role in roles)
         response = self.client.post(
-            '/api/mzs/v1/system/roles', {'key': 'reviewer', 'name': 'Reviewer'}, format='json',
+            '/api/mzs/v1/system/roles',
+            {'key': 'reviewer', 'name': 'Reviewer'},
+            format='json',
             HTTP_IDEMPOTENCY_KEY='create-reviewer',
         )
         self.assertEqual(response.status_code, 201)
@@ -118,7 +121,8 @@ class AccessTests(TestCase):
         member_data = self.get(f'system/users/{member.pk}').json()
         self.assertTrue(member_data['created_at'])
         deleted = self.client.delete(
-            f'/api/mzs/v1/system/roles/{role["id"]}', HTTP_IDEMPOTENCY_KEY='delete-reviewer',
+            f'/api/mzs/v1/system/roles/{role["id"]}',
+            HTTP_IDEMPOTENCY_KEY='delete-reviewer',
             HTTP_IF_MATCH=f'"{role["version"]}"',
         )
         self.assertEqual(deleted.status_code, 409)
@@ -126,7 +130,9 @@ class AccessTests(TestCase):
 
     def invite(self):
         return self.client.post(
-            '/api/mzs/v1/system/users', {'email': 'invited@example.test'}, format='json',
+            '/api/mzs/v1/system/users',
+            {'email': 'invited@example.test'},
+            format='json',
             HTTP_IDEMPOTENCY_KEY='invite-new',
         )
 
@@ -256,6 +262,17 @@ class AccessTests(TestCase):
         from mzs.access.models import MemberAccess
 
         output = StringIO()
-        call_command('mzs_role_mapping', '--dry-run', stdout=output)
-        self.assertIn('organization_admin', output.getvalue())
+        call_command('mzs_role_mapping', '--dry-run', '--organization-id', str(self.org.pk), stdout=output)
+        self.assertEqual(
+            [json.loads(line) for line in output.getvalue().splitlines()],
+            [
+                {
+                    'organization_id': self.org.pk,
+                    'member_id': self.member.pk,
+                    'user_id': self.admin.pk,
+                    'basis': 'organization_admin',
+                    'proposed_role': 'admin',
+                }
+            ],
+        )
         self.assertFalse(MemberAccess.objects.exists())

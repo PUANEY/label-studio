@@ -39,7 +39,6 @@ class Command(BaseCommand):
                         organization_id=member.organization_id,
                         member_id=member.pk,
                         user_id=member.user_id,
-                        email=member.user.email,
                         basis=basis,
                         proposed_role=role,
                     ),

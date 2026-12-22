@@ -16,7 +16,7 @@
 以下 `ops` 指仓库根目录的 `scripts/mzs/ops`。`deploy/migrate/upgrade/rollback/backup/restore` 默认只展示计划，变更须 `--run` 并在调用进程设置 `MZS_CONFIRM_MUTATION=YES`。确认变量仅当次传入，不要写入常驻环境或示例。镜像、环境文件、项目名和宿主目录在操作期间保持不变，先核对 shell 覆盖值。禁用直接 `compose up` 发布。
 
 1. **始终强制授权**：`MZS_ACCESS_ENFORCED=true`。`config/preflight` 检查渲染后的 app、迁移、dispatcher 和全部 worker；容器入口与 Django 设置再次校验。不得通过旧镜像或开关退回只校验登录。TLS 由宿主代理终止，预检不验证证书、到期或热更新。
-2. **先隔离再授权**：关外部入口、直连、私有下载及消费者。初装或存量扩表用 `ops migrate <env> --run`，只走一次锁定迁移，不发布应用。对正确组织执行 `manage.py mzs_role_mapping --dry-run [--organization-id ID]`，严格保管含邮箱清单。它只报告建议，没有 apply，种子角色不等于成员授权。通过已批准的管理流程真正分派、复核有效角色及拒绝清单；无可用管理员、无首位管理员引导流程、未完成映射时保持隔离并升级处理，不自动提权。
+2. **先隔离再授权**：关外部入口、直连、私有下载及消费者。初装或存量扩表用 `ops migrate <env> --run`，只走一次锁定迁移，不发布应用。对正确组织执行 `manage.py mzs_role_mapping --dry-run [--organization-id ID]`，按组织、成员和用户内部 ID 复核清单，不输出邮箱或姓名。它只报告建议，没有 apply，种子角色不等于成员授权。通过已批准的管理流程真正分派、复核有效角色及拒绝清单；无可用管理员、无首位管理员引导流程、未完成映射时保持隔离并升级处理，不自动提权。
 3. **核实后发布**：在隔离环境做双账号管理员登录、允许/拒绝和审计验证，保留证据。`deploy <env>`、`upgrade <env> <dump>`、`rollback <当前env> <旧镜像env>` 执行时另需 `MZS_ROLE_MAPPING_VERIFIED=YES`、`MZS_ADMINS_VERIFIED=YES`。脚本检查实际组织、每组织至少一名具备完整管理员权限的有效管理员，以及启用成员的有效授权。没有组织、启用却无权限的成员均阻断，后者含有意无角色者，须业务审查；不要为过检查随意授权。人工确认不替代数据库检查，数据库检查也不证明双账号实登。
 4. **迁移后复核**：`ops drift <env>` 在数据库运行且应用镜像可用时启动临时迁移容器，执行原生 `check_schema_drift` 并记录原始错误与退出码；脚本只读，不补状态。`migrate/deploy/upgrade` 迁移后自动执行，回滚切换前用当前构建执行。只分类[演练记录](../../docs/maizhishu/operations/o1-local-drill.md)列出的完整迁移名；按项目缺状态还须当次 `MZS_FRESH_DB_VERIFIED=YES` 且实际零项目。非新库、已有项目、异步未完、索引或回填不符均停止，先查明再复核，不要补假状态。迁移可能已提交，失败不等于自动回退。
 
