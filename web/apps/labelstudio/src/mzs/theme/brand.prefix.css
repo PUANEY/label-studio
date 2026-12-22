@@ -78,6 +78,86 @@
   --mzs-nav-active-fg: var(--mzs-brand);
   --mzs-nav-hover-bg: #f7faff;
   --mzs-table-head-bg: #f5f8fc;
+
+  /* Product typography, based on the project list. */
+  --mzs-type-page: 1.5rem;
+  --mzs-type-section: 1rem;
+  --mzs-type-body: 0.875rem;
+  --mzs-type-table: 0.8125rem;
+  --mzs-type-caption: 0.75rem;
+}
+
+:global {
+  /* Set the scale above the shell so dialogs, drawers and menus inherit it through their portals. */
+  body:has([data-testid="mzs-shell"]),
+  body:has(.mzs-account-shell) {
+    --font-size-headline-small: var(--mzs-type-page);
+    --font-size-headline-medium: var(--mzs-type-page);
+    --font-size-headline-large: var(--mzs-type-page);
+    --font-size-title-large: var(--mzs-type-section);
+    --font-size-title-medium: var(--mzs-type-section);
+    --font-size-title-small: var(--mzs-type-section);
+    --font-size-body-medium: var(--mzs-type-body);
+    --font-size-label-medium: var(--mzs-type-body);
+    --line-height-headline-medium: var(--line-height-headline-small);
+    --line-height-headline-large: var(--line-height-headline-small);
+    --line-height-title-large: var(--line-height-title-small);
+    --line-height-title-medium: var(--line-height-title-small);
+    --line-height-body-medium: var(--line-height-body-small);
+    --line-height-label-medium: var(--line-height-label-small);
+  }
+
+  [data-testid="mzs-shell"],
+  .mzs-account-shell,
+  body:has([data-testid="mzs-shell"]) [data-slot="modal-window-content"] {
+    font-size: var(--mzs-type-body);
+
+    [class*="bodyCell--"],
+    .lsf-table__cell {
+      font-size: var(--mzs-type-table);
+    }
+
+    [class*="headCell--"],
+    .lsf-table-head__column {
+      font-size: var(--mzs-type-body);
+    }
+
+    .empty-state__title,
+    .lsf-empty-state__title {
+      font-size: var(--mzs-type-section);
+      line-height: 1.5;
+    }
+
+    .empty-state__description,
+    .lsf-empty-state__description,
+    p.text-neutral-content-subtler,
+    [data-slot="modal-window-description"] {
+      font-size: var(--mzs-type-caption);
+      line-height: 1.5;
+    }
+  }
+
+  body:has([data-testid="mzs-shell"]) [data-slot="modal-window-content"],
+  body:has(.mzs-account-shell) [data-slot="modal-window-content"] {
+    [data-slot="modal-window-title"] {
+      font-size: var(--mzs-type-page);
+      line-height: var(--line-height-headline-small);
+    }
+  }
+
+  [data-testid="mzs-task-center"] > div:first-child > span {
+    font-size: var(--mzs-type-section);
+  }
+
+  [data-testid="mzs-task-center-page"] [data-testid="mzs-task-center"] > div:first-child > span {
+    font-size: var(--mzs-type-page);
+  }
+
+  .lsf-configure__header h1,
+  .lsf-configure h1 {
+    font-size: var(--mzs-type-page);
+    line-height: 1.333;
+  }
 }
 
 [data-color-scheme="dark"] {
@@ -365,8 +445,9 @@
     color: var(--mzs-ink);
   }
 
-  .mzs-overview .mzs-overview-heading h1 {
-    font-size: 24px;
+  .mzs-overview .mzs-overview-heading h1,
+  .mzs-overview .mzs-overview-heading h2 {
+    font-size: var(--mzs-type-page);
     line-height: 32px;
   }
 
@@ -464,7 +545,7 @@
   [data-testid="mzs-recent-projects"] {
     border: 0;
     border-radius: 14px 14px 0 0;
-    font-size: 14px;
+    font-size: var(--mzs-type-table);
   }
 
   [data-testid="mzs-recent-projects"] > :first-child {
@@ -496,7 +577,7 @@
   }
 
   [data-testid="mzs-recent-projects"] > :first-child > div > div > div {
-    font-size: 14px;
+    font-size: var(--mzs-type-body);
   }
 
   [data-testid="mzs-recent-projects"] > :first-child > div > div::after {
@@ -574,7 +655,7 @@
   }
 
   .mzs-projects-table [data-testid^="data-table-row-"] > div {
-    font-size: 13px;
+    font-size: var(--mzs-type-table);
   }
 
   .mzs-projects-table a {
