@@ -96,6 +96,37 @@ describe("StorageProviderForm dialog", () => {
     }
   });
 
+  it("localizes a storage scan timeout and shows partial counts in review", async () => {
+    setLocale("zh-CN");
+    try {
+      renderForm(mock(), {
+        callApi: mock(async () => ({
+          $meta: { ok: true, status: 200 },
+          files: [
+            { key: "sample.json", size: 10, last_modified: null },
+            { key: "... storage scan timeout reached ...", size: null, last_modified: null },
+          ],
+        })),
+      });
+      press("下一步");
+      await screen.findByText("存储名称");
+      fireEvent.change(field("title"), { target: { value: "测试源" } });
+      fireEvent.change(field("bucket"), { target: { value: "test-bucket" } });
+      press("测试连接");
+      await screen.findByRole("button", { name: "连接已验证" });
+      press("下一步");
+      await screen.findByRole("button", { name: "加载预览" });
+      press("加载预览");
+      expect(await screen.findByText("存储扫描超时，仅显示部分结果")).toBeInTheDocument();
+      expect(screen.getByText("sample.json")).toBeInTheDocument();
+      press("下一步");
+      expect(await screen.findByText("已扫描到 1 个文件")).toBeInTheDocument();
+      expect(screen.getByText("已扫描文件大小")).toBeInTheDocument();
+    } finally {
+      setLocale("en-US");
+    }
+  });
+
   it("uses the dialog header for the title and description", () => {
     renderForm();
 

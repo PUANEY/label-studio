@@ -2,7 +2,7 @@ import { formatDistanceToNow } from "date-fns";
 import { FileIcon, MagnifyingGlassIcon } from "@humansignal/icons";
 import { Button, EmptyState, Select, Tooltip, Typography } from "@humansignal/ui";
 import { FormControl, FormInput, FormSection, FormToggle, useFormValue, formStack } from "../../../forms";
-import type { StorageFile, StorageForm } from "../values";
+import { type StorageFile, type StorageForm, isStorageScanTimeout } from "../values";
 import { useStorageCopy } from "../storageCopy";
 import { zhCN } from "date-fns/locale";
 
@@ -74,9 +74,11 @@ const FilesPreview = ({
           key={file.key ?? `more-${index}`}
           className="flex justify-between gap-base rounded-small bg-neutral-surface px-tight py-tightest"
         >
-          {file.key === null ? (
+          {file.key === null || isStorageScanTimeout(file) ? (
             <Typography variant="body" size="smaller" fontStyle="italic">
-              {copy("... preview limit reached ...", "… 已达到预览上限 …")}
+              {file.key === null
+                ? copy("... preview limit reached ...", "… 已达到预览上限 …")
+                : copy("Storage scan timed out. Showing partial results.", "存储扫描超时，仅显示部分结果")}
             </Typography>
           ) : (
             <Tooltip title={file.key}>

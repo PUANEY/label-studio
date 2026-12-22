@@ -6,7 +6,12 @@ import { coalesceSelectFieldValue, extractDefaultValues, omitHiddenProviderField
 export type StorageValues = Record<string, any>;
 export type StorageForm = AppForm<StorageValues, StorageValues>;
 export type StorageTarget = "import" | "export";
-export type StorageFile = { key: string | null; size?: number; last_modified?: string };
+export type StorageFile = { key: string | null; size?: number | null; last_modified?: string | null };
+
+export const STORAGE_SCAN_TIMEOUT_KEY = "... storage scan timeout reached ...";
+
+export const isStorageScanTimeout = (file: StorageFile) =>
+  file.key === STORAGE_SCAN_TIMEOUT_KEY && file.size === null && file.last_modified === null;
 
 /** Keys a storage has whatever its provider. */
 const COMMON_KEYS = [
