@@ -44,6 +44,7 @@ const renderPage = async (
   path = "/",
   mode = "mock",
   prepare?: (queryClient: QueryClient) => void,
+  previousPath: string | null = "/",
 ) => {
   // setMode 同时重置模块级解析缓存：否则上一个用例解析出的 mock 会残留到 real 用例。
   const { resetMock, setMode } = await import("../../api");
@@ -55,8 +56,8 @@ const renderPage = async (
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   prepare?.(queryClient);
   const history = createMemoryHistory({
-    initialEntries: ["/", path],
-    initialIndex: 1,
+    initialEntries: previousPath === null ? [path] : [previousPath, path],
+    initialIndex: previousPath === null ? 0 : 1,
     getUserConfirmation: (message, done) => {
       expect(message).toBe(LEAVE_BLOCKER_KEY);
       leaveBlockerCallback.current = done;
@@ -107,6 +108,47 @@ describe("mzs project pages", () => {
     expect(screen.getByTestId("mzs-settings-general")).toBeTruthy();
   });
 
+  it("returns to the filtered project list using the previous history entry", async () => {
+    const { history } = await renderPage(await productionProjectRoutes(), "/projects?q=导入");
+    await userEvent.click(await screen.findByTestId("mzs-project-settings-44"));
+    await userEvent.click(await screen.findByTestId("mzs-settings-back"));
+
+    expect(history.action).toBe("POP");
+    expect(new URLSearchParams(history.location.search).get("q")).toBe("导入");
+    expect(await screen.findByTestId("mzs-projects-search")).toHaveValue("导入");
+  });
+
+  it("returns to the previous data page and keeps its query", async () => {
+    const { ProjectSettingsPage } = await import("./ProjectSettingsPage");
+    const { Route } = await import("react-router-dom");
+    const { history } = await renderPage(
+      <Route path="/projects/:id/settings" component={ProjectSettingsPage} />,
+      "/projects/44/settings",
+      "mock",
+      undefined,
+      "/projects/44/data?tab=2",
+    );
+    await userEvent.click(await screen.findByTestId("mzs-settings-back"));
+    expect(history.location).toMatchObject({ pathname: "/projects/44/data", search: "?tab=2" });
+  });
+
+  it("returns a direct entry without prior history to the project list after resolving the draft", async () => {
+    const { history } = await renderPage(
+      await productionProjectRoutes(),
+      "/projects/44/settings",
+      "mock",
+      undefined,
+      null,
+    );
+    await userEvent.type(await screen.findByTestId("mzs-settings-title"), " draft");
+    await userEvent.click(screen.getByTestId("mzs-settings-back"));
+    await userEvent.click(await screen.findByTestId("mzs-unsaved-discard"));
+
+    expect(await screen.findByTestId("mzs-projects-table")).toBeTruthy();
+    expect(history.location.pathname).toBe("/projects");
+    expect(history.action).toBe("REPLACE");
+  });
+
   it("blocks history back and push until the settings draft is resolved", async () => {
     const { history } = await renderPage(await productionProjectRoutes(), "/projects/44/settings");
     const title = await screen.findByTestId("mzs-settings-title");
@@ -114,7 +156,7 @@ describe("mzs project pages", () => {
     const unload = new Event("beforeunload", { cancelable: true });
     expect(window.dispatchEvent(unload)).toBe(false);
 
-    history.goBack();
+    await userEvent.click(screen.getByTestId("mzs-settings-back"));
     await userEvent.click(await screen.findByTestId("mzs-unsaved-keep"));
     expect(history.location.pathname).toBe("/projects/44/settings");
     expect(title).toHaveValue("导入功能自动化测试 draft");

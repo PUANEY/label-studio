@@ -52,6 +52,17 @@ const ProjectSettingsPageBody = ({ projectId }: { projectId: number }) => {
   const title = detail ? t("settings.title", { name: detail.project.title }) : t("projects.settings");
   useUpdatePageTitle(title);
 
+  const goBack = () => {
+    const navigation = (window as Window & { navigation?: { canGoBack: boolean } }).navigation;
+    // Unlike history.length, these APIs distinguish back entries from forward-only entries.
+    const canGoBack =
+      "canGo" in history && typeof history.canGo === "function"
+        ? history.canGo(-1)
+        : (navigation?.canGoBack ?? history.length > 1);
+    if (canGoBack) history.goBack();
+    else history.replace("/projects");
+  };
+
   return (
     <div
       className="mzs-project-settings-page mx-auto flex w-full max-w-[920px] flex-col gap-wide p-wide"
@@ -65,7 +76,7 @@ const ProjectSettingsPageBody = ({ projectId }: { projectId: number }) => {
             variant="neutral"
             size="small"
             aria-label={t("common.back")}
-            onClick={() => history.push("/projects")}
+            onClick={goBack}
             leading={<ArrowLeftIcon />}
             data-testid="mzs-settings-back"
           />
