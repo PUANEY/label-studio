@@ -391,7 +391,7 @@ export const DEFAULT_MENU_TREE: MenuNode[] = [
   node({
     id: 14,
     type: "page",
-    key: "model_registry",
+    key: "models",
     parent_id: 13,
     title_zh: "模型仓库",
     title_en: "Model registry",
@@ -413,7 +413,7 @@ export const DEFAULT_MENU_TREE: MenuNode[] = [
   node({
     id: 16,
     type: "page",
-    key: "delivery_center",
+    key: "deliveries",
     parent_id: 15,
     title_zh: "交付中心",
     title_en: "Delivery center",

@@ -1,14 +1,6 @@
 import { DEFAULT_MENU_TREE } from "../access/catalog";
 import type { MenuNode } from "../types";
-import {
-  buildMenuTree,
-  buildSidebarTree,
-  getMenuIcon,
-  getRoutePath,
-  isPathActive,
-  isNavigable,
-  isRouteAvailable,
-} from "./menu";
+import { buildMenuTree, getMenuIcon, getRoutePath, isPathActive, isNavigable, isRouteAvailable } from "./menu";
 
 describe("mzs sidebar menu", () => {
   const tree = buildMenuTree(DEFAULT_MENU_TREE);
@@ -22,14 +14,17 @@ describe("mzs sidebar menu", () => {
     expect(system?.children.map((child) => child.key)).toEqual(["system_users", "system_roles", "system_menus"]);
   });
 
-  it("groups authorized legacy pages without adding unauthorized pages or duplicating existing groups", () => {
-    const legacy = DEFAULT_MENU_TREE.filter((node) => ["home", "projects", "system"].includes(node.key)).map(
-      (node) => ({ ...node, parent_id: null }),
+  it("does not synthesize directories when the menu tree omits them", () => {
+    const withoutDirectories = DEFAULT_MENU_TREE.filter(
+      (node) => !["data", "model_management", "delivery_management"].includes(node.key),
     );
-    const sidebar = buildSidebarTree(legacy);
-    expect(sidebar.map((node) => node.key)).toEqual(["home", "data", "system"]);
-    expect(sidebar[1].children.map((node) => node.key)).toEqual(["projects"]);
-    expect(buildSidebarTree(DEFAULT_MENU_TREE).map((node) => node.key)).toEqual(tree.map((node) => node.key));
+    const sidebar = buildMenuTree(withoutDirectories);
+    expect(sidebar.map((node) => node.key)).not.toContain("data");
+    expect(sidebar.map((node) => node.key)).not.toContain("model_management");
+    expect(sidebar.map((node) => node.key)).not.toContain("delivery_management");
+    expect(sidebar.map((node) => node.key)).toEqual(
+      expect.arrayContaining(["home", "projects", "models", "deliveries", "system"]),
+    );
   });
 
   it("uses a distinct semantic icon for every built-in sidebar node", () => {
@@ -39,10 +34,8 @@ describe("mzs sidebar menu", () => {
       "projects",
       "model_management",
       "models",
-      "model_registry",
       "delivery_management",
       "deliveries",
-      "delivery_center",
       "system",
       "system_users",
       "system_roles",
@@ -54,7 +47,7 @@ describe("mzs sidebar menu", () => {
 
   it("maps route keys to in-app paths and marks unimplemented pages", () => {
     const users = DEFAULT_MENU_TREE.find((node) => node.key === "system_users");
-    const delivery = DEFAULT_MENU_TREE.find((node) => node.key === "delivery_center");
+    const delivery = DEFAULT_MENU_TREE.find((node) => node.key === "deliveries");
 
     expect(users && getRoutePath(users)).toBe("/system/users");
     expect(users && isRouteAvailable(users)).toBe(true);

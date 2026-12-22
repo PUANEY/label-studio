@@ -83,8 +83,8 @@ describe("MzsShell", () => {
 
     // 目录默认折叠；展开后已接通的页面渲染为站内链接。
     await userEvent.click(screen.getByTestId("mzs-nav-group-delivery_management"));
-    expect(screen.getByTestId("mzs-nav-delivery_center").getAttribute("aria-disabled")).toBeNull();
-    expect(screen.getByTestId("mzs-nav-delivery_center").getAttribute("href")).toBe("/deliveries");
+    expect(screen.getByTestId("mzs-nav-deliveries").getAttribute("aria-disabled")).toBeNull();
+    expect(screen.getByTestId("mzs-nav-deliveries").getAttribute("href")).toBe("/deliveries");
   });
 
   it("keeps the route content mounted when collapsing the navigation", async () => {
