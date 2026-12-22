@@ -1,701 +1,309 @@
-/**
- * 数据集交付中心（对照截图 08）：筛选、创建交付、详情与包/清单下载、取消 / 重试 / 删除。
- *
- * 权限：deliveries.view 看列表与详情；deliveries.create 创建；deliveries.download 下载；
- * deliveries.manage 处置（取消、重试、删除）。下载每次重新鉴权，不缓存公开链接。
- */
-
 import { useUpdatePageTitle } from "@humansignal/core";
-import { useMemo, useState } from "react";
-import {
-  Badge,
-  Button,
-  ConfirmDialog,
-  DataTable,
-  Input,
-  ModalWindow,
-  SearchInput,
-  Select,
-  Toggle,
-  useToast,
-  ToastType,
-  type ExtendedDataTableColumnDef,
-} from "@humansignal/ui";
 import { ArrowClockwiseIcon } from "@phosphor-icons/react";
-import {
-  useCreateDelivery,
-  useDeleteDelivery,
-  useDeliveries,
-  useDeliveryFormats,
-  useJobAction,
-  usePermissions,
-  useProjects,
-} from "../../api/hooks";
-import { mzsDownload } from "../../api";
-import { PageLayout } from "../../components/PageLayout";
-import { ErrorState, LoadingState, NoPermissionState, useErrorMessage } from "../../components/StateViews";
-import { formatBytes, formatDateTime, useI18n, type I18nKey } from "../../i18n";
+import { Alert, Button, Input, Select, Space, type TableColumnsType } from "antd5";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useRef, useState } from "react";
+import { useHistory, useLocation } from "react-router";
+import { mzsRequest } from "../../api";
+import { useAccess, useDeliveries, usePermissions, useProjects } from "../../api/hooks";
+import { useErrorMessage } from "../../components/StateViews";
+import { formatBytes, formatDateTime, useI18n } from "../../i18n";
 import type { Delivery, JobState } from "../../types";
-import { RowAction, TableFooter } from "../System/shared";
+import { DangerConfirm, DataTable, EmptyState, FilterBar, PageHeader, StatusTag } from "../../ui";
+import layout from "../../ui/layout.module.css";
 import styles from "./DeliveryCenterPage.module.css";
+import { DeliveryCreateModal } from "./DeliveryCreateModal";
+import { DeliveryDetail } from "./DeliveryDetail";
+import { type DeliveryLocationState, deliveryIdFromSearch, deliverySearch, isTaskListLocation } from "./deliveryFlow";
+import { activeDelivery, deliveryStatusTone, DownloadLink, STATE_LABEL } from "./deliveryStatus";
 
-const PAGE_SIZE_DEFAULT = 20;
+const FORMATS = ["JSON", "CSV", "YOLO", "YOLO_WITH_IMAGES", "ASR_MANIFEST"];
+const DEFAULT_PAGE_SIZE = 20;
 
-const STATES: JobState[] = ["queued", "running", "paused", "succeeded", "partial_failed", "failed", "canceled"];
+function positiveInt(value: string | null, fallback: number) {
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number > 0 ? number : fallback;
+}
 
-/** 契约首发支持的导出格式（用于列表筛选；项目实际可用范围以能力接口为准）。 */
-const ALL_FORMATS = ["JSON", "CSV", "YOLO", "YOLO_WITH_IMAGES", "ASR_MANIFEST"];
-
-const STATUS_LABEL: Record<JobState, I18nKey> = {
-  queued: "jobs.state.queued",
-  running: "jobs.state.running",
-  pausing: "jobs.state.pausing",
-  paused: "jobs.state.paused",
-  canceling: "jobs.state.canceling",
-  canceled: "jobs.state.canceled",
-  succeeded: "jobs.state.succeeded",
-  partial_failed: "jobs.state.partial_failed",
-  failed: "jobs.state.failed",
-};
-
-const stateVariant = (status: JobState) => {
-  if (status === "succeeded") return "positive" as const;
-  if (status === "failed" || status === "partial_failed") return "negative" as const;
-  if (status === "running" || status === "queued") return "primary" as const;
-  if (status === "paused" || status === "pausing" || status === "canceling") return "warning" as const;
-  return "neutral" as const;
-};
-
-export const DeliveryCenterPage = () => {
-  const { t } = useI18n();
+export function DeliveryCenterPage() {
+  const { t, isZh } = useI18n();
   useUpdatePageTitle(t("deliveries.title"));
-  const toast = useToast();
   const errorMessage = useErrorMessage();
-  const { has, isLoading: accessLoading } = usePermissions();
-
-  const canView = has("deliveries.view");
-  const canCreate = has("deliveries.create");
-  const canDownload = has("deliveries.download");
-  const canManage = has("deliveries.manage");
-
-  const [query, setQuery] = useState("");
-  const [projectFilter, setProjectFilter] = useState<number | "">("");
-  const [formatFilter, setFormatFilter] = useState<string>("");
-  const [statusFilter, setStatusFilter] = useState<string>("");
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(PAGE_SIZE_DEFAULT);
-
+  const history = useHistory<DeliveryLocationState>();
+  const location = useLocation<DeliveryLocationState>();
+  const { has, isLoading, isError } = usePermissions();
+  const { error: accessError } = useAccess();
+  const canView = has("deliveries.view") && !isError;
+  const canCreate = has("deliveries.create") && has("projects.view") && !isError;
+  const canDownload = has("deliveries.download") && !isError;
+  const canManage = has("deliveries.manage") && !isError;
   const [creating, setCreating] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [name, setName] = useState("");
-  const [projectId, setProjectId] = useState<number | "">("");
-  const [format, setFormat] = useState<string>("");
-  const [scope, setScope] = useState<"all" | "selected">("all");
-  const [taskIds, setTaskIds] = useState("");
-  const [includeMedia, setIncludeMedia] = useState<boolean | undefined>(undefined);
-
-  const [detail, setDetail] = useState<Delivery | null>(null);
-  const [deleting, setDeleting] = useState<Delivery | null>(null);
-
-  const params = useMemo(
-    () => ({
-      q: query.trim() || undefined,
-      project_id: projectFilter === "" ? undefined : projectFilter,
-      format: formatFilter === "" ? undefined : formatFilter,
-      status: statusFilter === "" ? undefined : (statusFilter as JobState),
-      page,
-      page_size: pageSize,
-    }),
-    [query, projectFilter, formatFilter, statusFilter, page, pageSize],
-  );
-
-  const deliveriesQuery = useDeliveries(params, { enabled: canView });
-  const projectsQuery = useProjects({ page_size: 100 }, { enabled: canView });
-  const formatsQuery = useDeliveryFormats(typeof projectId === "number" ? projectId : undefined, {
-    enabled: canCreate && typeof projectId === "number",
+  const [deleting, setDeleting] = useState<Delivery>();
+  const [notice, setNotice] = useState<{ type: "success" | "error" | "info"; message: string }>();
+  const queryClient = useQueryClient();
+  const deleteAttempt = useRef<{ id: string; key: string }>();
+  const deletion = useMutation({
+    mutationFn: ({ id, key }: { id: string; key: string }) =>
+      mzsRequest("DELETE", `/deliveries/${encodeURIComponent(id)}`, { idempotencyKey: key }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["mzs", "deliveries"] });
+      queryClient.invalidateQueries({ queryKey: ["mzs", "jobs"] });
+    },
   });
-  const createDelivery = useCreateDelivery();
-  const deleteDelivery = useDeleteDelivery();
-  const jobAction = useJobAction();
-
-  const projects = projectsQuery.data?.results ?? [];
-  const deliveries = deliveriesQuery.data?.results ?? [];
-  const formats = formatsQuery.data?.formats ?? [];
-
-  const projectName = (id: number) => projects.find((project) => project.id === id)?.title ?? String(id);
-
-  const openCreate = () => {
-    setFormError(null);
-    setName("");
-    setProjectId("");
-    setFormat("");
-    setScope("all");
-    setTaskIds("");
-    setIncludeMedia(undefined);
-    setCreating(true);
+  const detailId = deliveryIdFromSearch(location.search);
+  const query = new URLSearchParams(location.search);
+  const state = query.get("status");
+  const scope = {
+    q: query.get("q")?.trim() || undefined,
+    project_id: positiveInt(query.get("project"), 0) || undefined,
+    format: FORMATS.find((item) => item === query.get("format")),
+    status: state && Object.hasOwn(STATE_LABEL, state) ? (state as JobState) : undefined,
+    page: positiveInt(query.get("page"), 1),
+    page_size: Math.min(100, positiveInt(query.get("pageSize"), DEFAULT_PAGE_SIZE)),
   };
+  const deliveries = useDeliveries(scope, { enabled: canView });
+  const projects = useProjects({ page_size: 100 }, { enabled: canView });
+  const projectRows = projects.data?.results ?? [];
+  const projectLabel = (id: number) => projectRows.find((project) => project.id === id)?.title ?? String(id);
 
-  const submitCreate = async () => {
-    setFormError(null);
-    if (typeof projectId !== "number") {
-      setFormError(t("deliveries.field.project"));
-      return;
+  const updateList = (changes: Record<string, string | number | undefined>) => {
+    for (const [name, value] of Object.entries(changes)) {
+      if (value) query.set(name, String(value));
+      else query.delete(name);
     }
-    const ids = taskIds
-      .split(/[,\s]+/)
-      .map((value) => Number(value))
-      .filter((value) => Number.isFinite(value) && value > 0);
-
-    try {
-      const result = await createDelivery.mutateAsync({
-        project_id: projectId,
-        name: name.trim(),
-        format,
-        scope: scope === "selected" ? { type: "selected", task_ids: ids } : { type: "all" },
-        ...(includeMedia === undefined ? {} : { include_media: includeMedia }),
-      });
-      toast?.show({
-        message: t("deliveries.created", { number: result.delivery.number }),
-        type: ToastType.info,
-      });
-      setCreating(false);
-    } catch (error) {
-      setFormError(errorMessage(error));
-    }
+    const search = query.toString();
+    history.replace({ ...location, search: search ? `?${search}` : "" });
+  };
+  const openDetail = (id: string) =>
+    history.push({
+      pathname: location.pathname,
+      search: deliverySearch(location.search, id),
+      state: { deliveryOpenedHere: true },
+    });
+  const taskList = location.state?.taskList;
+  const fromTasks = !!taskList && isTaskListLocation(taskList);
+  const closeDetail = () => {
+    if (location.state?.deliveryOpenedHere) history.goBack();
+    else if (fromTasks) history.goBack();
+    else history.replace({ ...location, search: deliverySearch(location.search) });
   };
 
   const confirmDelete = async () => {
-    if (!deleting) return;
-    const target = deleting;
-    setDeleting(null);
+    if (!deleting || deletion.isLoading) return;
+    if (deleteAttempt.current?.id !== deleting.id) {
+      deleteAttempt.current = { id: deleting.id, key: crypto.randomUUID() };
+    }
     try {
-      await deleteDelivery.mutateAsync(target.id);
-      toast?.show({ message: t("deliveries.deleted", { number: target.number }), type: ToastType.info });
+      await deletion.mutateAsync(deleteAttempt.current);
+      deleteAttempt.current = undefined;
+      if (detailId === deleting.id) closeDetail();
+      setNotice({ type: "success", message: t("deliveries.deleted", { number: deleting.number }) });
+      setDeleting(undefined);
     } catch (error) {
-      toast?.show({ message: errorMessage(error), type: ToastType.error });
+      setNotice({ type: "error", message: errorMessage(error) });
     }
   };
 
-  const actJob = async (delivery: Delivery, action: "cancel" | "retry") => {
-    try {
-      await jobAction.mutateAsync({ id: delivery.job_id, action });
-      toast?.show({
-        message: action === "cancel" ? t("deliveries.cancelled") : t("deliveries.retried"),
-        type: ToastType.info,
-      });
-    } catch (error) {
-      toast?.show({ message: errorMessage(error), type: ToastType.error });
-    }
-  };
+  const columns: TableColumnsType<Delivery> = [
+    { title: t("deliveries.column.number"), dataIndex: "number", width: 170, ellipsis: true },
+    { title: t("deliveries.column.name"), dataIndex: "name", ellipsis: true },
+    {
+      title: t("deliveries.column.project"),
+      width: 150,
+      ellipsis: true,
+      render: (_, item) => projectLabel(item.project_id),
+    },
+    {
+      title: t("deliveries.column.format"),
+      dataIndex: "format",
+      width: 150,
+      render: (value) => <StatusTag>{value}</StatusTag>,
+    },
+    { title: t("deliveries.column.count"), dataIndex: "task_count", width: 78, align: "right" },
+    {
+      title: t("deliveries.column.size"),
+      width: 100,
+      align: "right",
+      render: (_, item) => (item.package ? formatBytes(item.package.size_bytes) : "—"),
+    },
+    {
+      title: t("deliveries.column.status"),
+      width: 104,
+      render: (_, item) => <StatusTag tone={deliveryStatusTone(item.status)}>{t(STATE_LABEL[item.status])}</StatusTag>,
+    },
+    { title: t("deliveries.column.createdAt"), dataIndex: "created_at", width: 145, render: formatDateTime },
+    {
+      title: t("common.actions"),
+      key: "actions",
+      width: 186,
+      render: (_, item) => (
+        <Space size={0} wrap>
+          <Button
+            type="link"
+            size="small"
+            onClick={() => openDetail(item.id)}
+            data-testid={`mzs-delivery-detail-${item.number}`}
+          >
+            {t("deliveries.detail")}
+          </Button>
+          {canDownload && item.status === "succeeded" && (
+            <DownloadLink delivery={item} kind="package" testId={`mzs-delivery-download-${item.number}`} />
+          )}
+          {canManage && !activeDelivery(item.status) && (
+            <Button
+              type="link"
+              danger
+              size="small"
+              onClick={() => setDeleting(item)}
+              data-testid={`mzs-delivery-delete-${item.number}`}
+            >
+              {t("common.delete")}
+            </Button>
+          )}
+        </Space>
+      ),
+    },
+  ];
 
-  const download = async (delivery: Delivery, kind: "package" | "manifest") => {
-    const meta = kind === "package" ? delivery.package : delivery.manifest;
-    if (!meta) return;
-    try {
-      const { blob, filename } = await mzsDownload(meta.download_path);
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = filename ?? meta.filename;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      URL.revokeObjectURL(url);
-      toast?.show({
-        message: t("deliveries.downloadStarted", { filename: filename ?? meta.filename }),
-        type: ToastType.info,
-      });
-    } catch (error) {
-      toast?.show({ message: errorMessage(error), type: ToastType.error });
-    }
-  };
-
-  const columns = useMemo<ExtendedDataTableColumnDef<Delivery>[]>(
-    () => [
-      {
-        id: "number",
-        header: t("deliveries.column.number"),
-        size: 95,
-        cell: ({ row }) => <span className="text-primary-content">{row.original.number}</span>,
-      },
-      {
-        id: "name",
-        header: t("deliveries.column.name"),
-        size: 128,
-        cell: ({ row }) => <span className="truncate block">{row.original.name}</span>,
-      },
-      {
-        id: "project",
-        header: t("deliveries.column.project"),
-        size: 128,
-        cell: ({ row }) => (
-          <span className="truncate block text-primary-content">{projectName(row.original.project_id)}</span>
-        ),
-      },
-      {
-        id: "format",
-        header: t("deliveries.column.format"),
-        size: 96,
-        cell: ({ row }) => (
-          <Badge variant="neutral" look="ghost">
-            {row.original.format}
-          </Badge>
-        ),
-      },
-      {
-        id: "count",
-        header: t("deliveries.column.count"),
-        size: 68,
-        cell: ({ row }) => <span className="tabular-nums">{row.original.task_count}</span>,
-      },
-      {
-        id: "size",
-        header: t("deliveries.column.size"),
-        size: 78,
-        cell: ({ row }) => (
-          <span className="tabular-nums">
-            {row.original.package ? formatBytes(row.original.package.size_bytes) : "—"}
-          </span>
-        ),
-      },
-      {
-        id: "status",
-        header: t("deliveries.column.status"),
-        size: 84,
-        cell: ({ row }) => (
-          <div className="flex flex-col gap-tightest">
-            <Badge variant={stateVariant(row.original.status)}>{t(STATUS_LABEL[row.original.status])}</Badge>
-            {row.original.snapshot_status === "expired" && (
-              <span className="text-xs text-warning-content">{t("deliveries.snapshotExpiredHint")}</span>
-            )}
-          </div>
-        ),
-      },
-      {
-        id: "created_at",
-        header: t("deliveries.column.createdAt"),
-        size: 136,
-        cell: ({ row }) => (
-          <span className="text-neutral-content-subtle">{formatDateTime(row.original.created_at)}</span>
-        ),
-      },
-      {
-        id: "actions",
-        header: t("common.actions"),
-        size: 138,
-        cell: ({ row }) => (
-          <div className="flex flex-wrap items-center gap-tightest">
-            <RowAction onClick={() => setDetail(row.original)} testId={`mzs-delivery-detail-${row.original.number}`}>
-              {t("deliveries.detail")}
-            </RowAction>
-            {canDownload && row.original.package && (
-              <RowAction
-                onClick={() => download(row.original, "package")}
-                testId={`mzs-delivery-download-${row.original.number}`}
-              >
-                {t("deliveries.download")}
-              </RowAction>
-            )}
-            {canDownload && row.original.manifest && (
-              <RowAction
-                onClick={() => download(row.original, "manifest")}
-                testId={`mzs-delivery-manifest-${row.original.number}`}
-              >
-                {t("deliveries.manifest")}
-              </RowAction>
-            )}
-            {canManage && ["queued", "running"].includes(row.original.status) && (
-              <RowAction
-                onClick={() => actJob(row.original, "cancel")}
-                testId={`mzs-delivery-cancel-${row.original.number}`}
-              >
-                {t("deliveries.cancel")}
-              </RowAction>
-            )}
-            {canManage && ["failed", "partial_failed", "canceled"].includes(row.original.status) && (
-              <RowAction
-                onClick={() => actJob(row.original, "retry")}
-                testId={`mzs-delivery-retry-${row.original.number}`}
-              >
-                {t("deliveries.retry")}
-              </RowAction>
-            )}
-            {canManage && (
-              <RowAction
-                danger
-                onClick={() => setDeleting(row.original)}
-                testId={`mzs-delivery-delete-${row.original.number}`}
-              >
-                {t("common.delete")}
-              </RowAction>
-            )}
-          </div>
-        ),
-      },
-    ],
-    [t, canDownload, canManage, projectName, download, actJob],
-  );
-
-  if (accessLoading) return <LoadingState rows={6} />;
-  if (!canView) return <NoPermissionState />;
-
-  const data = deliveriesQuery.data;
+  if (isLoading) return <DataTable loading rowKey="id" />;
+  if (!canView)
+    return (
+      <div data-testid="mzs-no-permission">
+        <EmptyState description={isError && accessError ? errorMessage(accessError) : t("state.forbidden.title")} />
+      </div>
+    );
 
   return (
-    <PageLayout
-      title={t("deliveries.title")}
-      description={t("deliveries.description")}
-      actions={
-        canCreate ? (
-          <Button onClick={openCreate} data-testid="mzs-delivery-create">
-            {t("deliveries.create")}
-          </Button>
-        ) : undefined
-      }
-      filters={
-        <>
-          <SearchInput
-            size="small"
-            value={query}
-            placeholder={t("deliveries.search")}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setPage(1);
-            }}
-            data-testid="mzs-delivery-search"
-          />
-          <Select
-            size="small"
-            value={projectFilter}
-            options={[
-              { value: "" as const, label: t("deliveries.filter.project") },
-              ...projects.map((project) => ({ value: project.id, label: project.title })),
-            ]}
-            onChange={(value: number | "") => {
-              setProjectFilter(value);
-              setPage(1);
-            }}
-            dataTestid="mzs-delivery-project-filter"
-            aria-label={t("deliveries.column.project")}
-          />
-          <Select
-            size="small"
-            value={formatFilter}
-            options={[
-              { value: "", label: t("deliveries.filter.format") },
-              ...ALL_FORMATS.map((value) => ({ value, label: value })),
-            ]}
-            onChange={(value: string) => {
-              setFormatFilter(value);
-              setPage(1);
-            }}
-            dataTestid="mzs-delivery-format-filter"
-            aria-label={t("deliveries.column.format")}
-          />
-          <Select
-            size="small"
-            value={statusFilter}
-            options={[
-              { value: "", label: t("deliveries.filter.status") },
-              ...STATES.map((value) => ({ value, label: t(STATUS_LABEL[value]) })),
-            ]}
-            onChange={(value: string) => {
-              setStatusFilter(value);
-              setPage(1);
-            }}
-            dataTestid="mzs-delivery-status-filter"
-            aria-label={t("common.status")}
-          />
+    <main className={layout.pageStack}>
+      <PageHeader
+        title={t("deliveries.title")}
+        description={t("deliveries.description")}
+        actions={
+          canCreate && (
+            <Button type="primary" onClick={() => setCreating(true)} data-testid="mzs-delivery-create">
+              {t("deliveries.create")}
+            </Button>
+          )
+        }
+      />
+      <FilterBar
+        label={t("deliveries.search")}
+        actions={
           <Button
-            look="ghost"
-            variant="neutral"
-            size="small"
-            leading={<ArrowClockwiseIcon className="w-4 h-4" />}
-            onClick={() => deliveriesQuery.refetch()}
+            icon={<ArrowClockwiseIcon />}
             aria-label={t("jobs.refresh")}
+            onClick={() => deliveries.refetch()}
+            loading={deliveries.isFetching}
             data-testid="mzs-delivery-refresh"
           />
-        </>
-      }
-      footer={
-        data ? (
-          <TableFooter
-            total={data.count}
-            page={page}
-            pageSize={pageSize}
-            onPageChange={setPage}
-            onPageSizeChange={(next) => {
-              setPageSize(next);
-              setPage(1);
+        }
+      >
+        <Input
+          className={styles.search}
+          value={query.get("q") ?? ""}
+          maxLength={255}
+          allowClear
+          placeholder={t("deliveries.search")}
+          aria-label={t("deliveries.search")}
+          onChange={(e) => updateList({ q: e.target.value, page: undefined })}
+          data-testid="mzs-delivery-search"
+        />
+        <Select
+          className={styles.filter}
+          value={scope.project_id}
+          allowClear
+          placeholder={t("deliveries.filter.project")}
+          aria-label={t("deliveries.column.project")}
+          options={projectRows.map(({ id, title }) => ({ value: id, label: title }))}
+          onChange={(project) => updateList({ project, page: undefined })}
+          data-testid="mzs-delivery-project-filter"
+        />
+        <Select
+          className={styles.filter}
+          value={scope.format}
+          allowClear
+          placeholder={t("deliveries.filter.format")}
+          aria-label={t("deliveries.column.format")}
+          options={FORMATS.map((format) => ({ value: format, label: format }))}
+          onChange={(format) => updateList({ format, page: undefined })}
+          data-testid="mzs-delivery-format-filter"
+        />
+        <Select
+          className={styles.filter}
+          value={scope.status}
+          allowClear
+          placeholder={t("deliveries.filter.status")}
+          aria-label={t("common.status")}
+          options={Object.entries(STATE_LABEL).map(([value, label]) => ({ value, label: t(label) }))}
+          onChange={(status) => updateList({ status, page: undefined })}
+          data-testid="mzs-delivery-status-filter"
+        />
+      </FilterBar>
+      {notice && (
+        <Alert type={notice.type} message={notice.message} showIcon closable onClose={() => setNotice(undefined)} />
+      )}
+      {deliveries.isError ? (
+        <Alert
+          type="error"
+          showIcon
+          message={errorMessage(deliveries.error)}
+          action={<Button onClick={() => deliveries.refetch()}>{t("common.retry")}</Button>}
+        />
+      ) : (
+        <div data-testid={deliveries.isLoading ? undefined : "mzs-deliveries-table"}>
+          <DataTable
+            columns={columns}
+            dataSource={deliveries.data?.results ?? []}
+            loading={deliveries.isLoading}
+            rowKey="id"
+            scroll={{ x: 1120 }}
+            locale={{ emptyText: <EmptyState description={t("state.empty.title")} /> }}
+            pagination={{
+              current: scope.page,
+              pageSize: scope.page_size,
+              total: deliveries.data?.count,
+              showSizeChanger: true,
+              onChange: (page, pageSize) => updateList({ page: pageSize === scope.page_size ? page : 1, pageSize }),
             }}
           />
-        ) : undefined
-      }
-    >
-      {deliveriesQuery.isLoading ? (
-        <LoadingState rows={5} />
-      ) : deliveriesQuery.isError ? (
-        <ErrorState error={deliveriesQuery.error} onRetry={() => deliveriesQuery.refetch()} />
-      ) : (
-        <DataTable
-          data={deliveries}
-          columns={columns}
-          enableSorting={false}
-          className={styles.table}
-          bodyCellClassName={styles.cell}
-          getRowId={(row) => row.id}
-          emptyState={{ title: t("state.empty.title"), description: t("state.empty.description") }}
-          dataTestId="mzs-deliveries-table"
+        </div>
+      )}
+      {canCreate && creating && (
+        <DeliveryCreateModal
+          projects={projectRows}
+          onClose={() => setCreating(false)}
+          onCreated={({ delivery }) => {
+            setCreating(false);
+            setNotice({ type: "info", message: t("deliveries.created", { number: delivery.number }) });
+            openDetail(delivery.id);
+          }}
         />
       )}
-
-      <ModalWindow
-        open={creating}
-        onOpenChange={(open) => {
-          if (!open) setCreating(false);
-        }}
-        title={t("deliveries.createTitle")}
-        size="small"
-        dataTestId="mzs-delivery-modal"
-        footer={
-          <div className="flex justify-end gap-tight">
-            <Button look="outlined" variant="neutral" onClick={() => setCreating(false)}>
-              {t("common.cancel")}
-            </Button>
-            <Button onClick={submitCreate} waiting={createDelivery.isPending} data-testid="mzs-delivery-save">
-              {t("common.create")}
-            </Button>
-          </div>
-        }
-      >
-        <div className="flex flex-col gap-wide">
-          <label className="flex flex-col gap-tightest text-sm">
-            <span>
-              {t("deliveries.field.project")} <span className="text-negative-content">*</span>
-            </span>
-            <Select
-              value={projectId}
-              options={[
-                { value: "" as const, label: t("deliveries.filter.project") },
-                ...projects.map((project) => ({ value: project.id, label: project.title })),
-              ]}
-              onChange={(value: number | "") => {
-                setProjectId(value);
-                setFormat("");
-                setIncludeMedia(undefined);
-              }}
-              dataTestid="mzs-delivery-project"
-              aria-label={t("deliveries.field.project")}
-            />
-          </label>
-
-          <label className="flex flex-col gap-tightest text-sm">
-            <span>
-              {t("deliveries.field.name")} <span className="text-negative-content">*</span>
-            </span>
-            <Input value={name} onChange={(event) => setName(event.target.value)} data-testid="mzs-delivery-name" />
-          </label>
-
-          <label className="flex flex-col gap-tightest text-sm">
-            <span>
-              {t("deliveries.field.format")} <span className="text-negative-content">*</span>
-            </span>
-            <Select
-              value={format}
-              options={[
-                { value: "" as const, label: t("deliveries.filter.format") },
-                ...formats.map((item) => ({
-                  value: item.key,
-                  label: item.enabled ? item.key : t("deliveries.formatUnavailable", { reason: item.reason ?? "" }),
-                })),
-              ]}
-              onChange={(value: string) => {
-                setFormat(value);
-                const selected = formats.find((item) => item.key === value);
-                setIncludeMedia(selected ? selected.includes_media : undefined);
-              }}
-              dataTestid="mzs-delivery-format"
-              aria-label={t("deliveries.field.format")}
-            />
-            {formats.find((item) => item.key === format && !item.enabled) && (
-              <span className="text-xs text-negative-content">
-                {t("deliveries.formatUnavailable", {
-                  reason: formats.find((item) => item.key === format)?.reason ?? "",
-                })}
-              </span>
-            )}
-          </label>
-
-          <label className="flex flex-col gap-tightest text-sm">
-            <span>{t("deliveries.field.scope")}</span>
-            <Select
-              value={scope}
-              options={[
-                { value: "all" as const, label: t("deliveries.scope.all") },
-                { value: "selected" as const, label: t("deliveries.scope.selected") },
-              ]}
-              onChange={(value: "all" | "selected") => setScope(value)}
-              dataTestid="mzs-delivery-scope"
-              aria-label={t("deliveries.field.scope")}
-            />
-          </label>
-
-          {scope === "selected" && (
-            <label className="flex flex-col gap-tightest text-sm">
-              <span>{t("deliveries.field.taskIds")}</span>
-              <Input
-                value={taskIds}
-                placeholder="1001, 1002"
-                onChange={(event) => setTaskIds(event.target.value)}
-                data-testid="mzs-delivery-task-ids"
-              />
-            </label>
-          )}
-
-          <div className="flex flex-col gap-tightest">
-            <Toggle
-              checked={includeMedia ?? false}
-              onChange={(event) => setIncludeMedia(event.target.checked)}
-              label={t("deliveries.field.includeMedia")}
-              data-testid="mzs-delivery-include-media"
-            />
-            <span className="text-xs text-neutral-content-subtler">{t("deliveries.includeMediaHint")}</span>
-          </div>
-
-          {formError && (
-            <p className="text-sm text-negative-content" role="alert" data-testid="mzs-delivery-form-error">
-              {formError}
-            </p>
-          )}
-        </div>
-      </ModalWindow>
-
-      <ModalWindow
-        open={detail !== null}
-        onOpenChange={(open) => {
-          if (!open) setDetail(null);
-        }}
-        title={t("deliveries.detailTitle")}
-        size="small"
-        dataTestId="mzs-delivery-detail-modal"
-        footer={
-          <div className="flex justify-end gap-tight">
-            <Button look="outlined" variant="neutral" onClick={() => setDetail(null)}>
-              {t("common.close")}
-            </Button>
-          </div>
-        }
-      >
-        {detail && (
-          <dl className="flex flex-col gap-tight text-sm">
-            <div className="flex justify-between gap-tight">
-              <dt className="text-neutral-content-subtle">{t("deliveries.column.number")}</dt>
-              <dd>{detail.number}</dd>
-            </div>
-            <div className="flex justify-between gap-tight">
-              <dt className="text-neutral-content-subtle">{t("deliveries.column.name")}</dt>
-              <dd className="truncate">{detail.name}</dd>
-            </div>
-            <div className="flex justify-between gap-tight">
-              <dt className="text-neutral-content-subtle">{t("deliveries.column.project")}</dt>
-              <dd>{projectName(detail.project_id)}</dd>
-            </div>
-            <div className="flex justify-between gap-tight">
-              <dt className="text-neutral-content-subtle">{t("deliveries.detail.format")}</dt>
-              <dd>{detail.format}</dd>
-            </div>
-            <div className="flex justify-between gap-tight">
-              <dt className="text-neutral-content-subtle">{t("deliveries.detail.count")}</dt>
-              <dd>{detail.task_count}</dd>
-            </div>
-            <div className="flex justify-between gap-tight">
-              <dt className="text-neutral-content-subtle">{t("deliveries.detail.snapshot")}</dt>
-              <dd data-testid="mzs-delivery-snapshot">{t(`deliveries.snapshot.${detail.snapshot_status}`)}</dd>
-            </div>
-            {detail.captured_at && (
-              <div className="flex justify-between gap-tight">
-                <dt className="text-neutral-content-subtle">{t("deliveries.detail.capturedAt")}</dt>
-                <dd>{formatDateTime(detail.captured_at)}</dd>
-              </div>
-            )}
-            <div className="flex justify-between gap-tight">
-              <dt className="text-neutral-content-subtle">{t("deliveries.detail.job")}</dt>
-              <dd>{detail.job_id}</dd>
-            </div>
-
-            <div className="flex flex-col gap-tightest pt-tight">
-              <span className="text-neutral-content-subtle">{t("deliveries.detail.package")}</span>
-              {detail.package ? (
-                <div className="flex flex-col gap-tightest">
-                  <span>
-                    {t("deliveries.detail.size")}: {formatBytes(detail.package.size_bytes)}
-                  </span>
-                  <span className="break-all text-xs">
-                    {t("deliveries.detail.sha256")}: {detail.package.checksum.value}
-                  </span>
-                  {canDownload && (
-                    <Button
-                      look="outlined"
-                      size="small"
-                      onClick={() => download(detail, "package")}
-                      data-testid="mzs-delivery-detail-package"
-                    >
-                      {t("deliveries.download")}
-                    </Button>
-                  )}
-                </div>
-              ) : (
-                <span className="text-neutral-content-subtler">—</span>
-              )}
-            </div>
-
-            <div className="flex flex-col gap-tightest">
-              <span className="text-neutral-content-subtle">{t("deliveries.detail.manifest")}</span>
-              {detail.manifest ? (
-                <div className="flex flex-col gap-tightest">
-                  <span>
-                    {t("deliveries.detail.size")}: {formatBytes(detail.manifest.size_bytes)}
-                  </span>
-                  <span className="break-all text-xs">
-                    {t("deliveries.detail.sha256")}: {detail.manifest.checksum.value}
-                  </span>
-                  {canDownload && (
-                    <Button
-                      look="outlined"
-                      size="small"
-                      onClick={() => download(detail, "manifest")}
-                      data-testid="mzs-delivery-detail-manifest"
-                    >
-                      {t("deliveries.manifest")}
-                    </Button>
-                  )}
-                </div>
-              ) : (
-                <span className="text-neutral-content-subtler">—</span>
-              )}
-            </div>
-
-            {detail.snapshot_status === "expired" && (
-              <p className="text-sm text-warning-content">{t("deliveries.snapshotExpiredHint")}</p>
-            )}
-          </dl>
-        )}
-      </ModalWindow>
-
-      <ConfirmDialog
-        open={deleting !== null}
-        onOpenChange={(open) => {
-          if (!open) setDeleting(null);
-        }}
+      {detailId && (
+        <DeliveryDetail
+          key={detailId}
+          id={detailId}
+          canDownload={canDownload}
+          canManage={canManage}
+          projectLabel={projectLabel}
+          onClose={closeDetail}
+          onDelete={setDeleting}
+          onUpdate={() => deliveries.refetch()}
+          returnLabel={fromTasks ? (isZh ? "返回任务列表" : "Back to task list") : undefined}
+        />
+      )}
+      <DangerConfirm
+        open={!!deleting && canManage}
+        loading={deletion.isLoading}
         title={t("deliveries.deleteTitle")}
-        okText={t("common.delete")}
+        confirmText={t("common.delete")}
         cancelText={t("common.cancel")}
-        buttonLook="negative"
-        onOk={confirmDelete}
-        dataTestId="mzs-delivery-delete-dialog"
+        onConfirm={confirmDelete}
+        onCancel={() => setDeleting(undefined)}
       >
-        {deleting ? t("deliveries.deleteConfirm", { name: deleting.name }) : ""}
-      </ConfirmDialog>
-    </PageLayout>
+        {deleting && t("deliveries.deleteConfirm", { name: deleting.name })}
+        {deletion.isError && notice?.type === "error" && <Alert type="error" message={notice.message} />}
+      </DangerConfirm>
+    </main>
   );
-};
+}

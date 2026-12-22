@@ -1,47 +1,46 @@
-/* 数据管理上方的定开工具条；高度通过 --mzs-dm-bar-height 参与 DM 根节点的高度计算。 */
-
 .mzs-dm-wrapper {
-  --mzs-dm-bar-height: 0px;
-  display: flex;
-  flex-direction: column;
+  height: calc(100dvh - var(--header-height));
   min-width: 0;
 }
 
-.mzs-dm-wrapper_with-bar {
-  --mzs-dm-bar-height: 56px;
-}
-
-.mzs-dm-bar {
+.mzs-dm-bar,
+.mzs-workbench-nav {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--spacing-tight);
-  height: var(--mzs-dm-bar-height);
-  padding: 0 var(--spacing-wide);
+  min-height: 56px;
+  padding: var(--spacing-tight) var(--spacing-wide);
   background: var(--mzs-topbar-bg);
   border-bottom: 1px solid var(--mzs-divider);
   flex-shrink: 0;
 }
 
-.mzs-dm-bar__chips {
+.mzs-dm-bar__chips,
+.mzs-dm-bar__actions,
+.mzs-workbench-nav__steps {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--spacing-tight);
-}
-
-.mzs-dm-bar__actions {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-tight);
-  padding-left: var(--spacing-base);
-  border-left: 1px solid var(--mzs-divider);
-  margin-left: var(--spacing-tight);
 }
 
 .mzs-dm-bar__stats {
-  margin-left: auto;
-  font-size: 14px;
-  color: var(--color-neutral-content-subtler);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  margin-inline: auto 0;
+  max-width: 100%;
+  white-space: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.mzs-workbench-nav__task {
+  flex: 1;
+  min-width: max-content;
+  padding-inline-start: var(--spacing-base);
+  border-inline-start: 1px solid var(--mzs-divider);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.mzs-dm-wrapper[data-mzs-workbench] .mzs-workbench-nav {
+  width: 100%;
 }

@@ -4,7 +4,7 @@ import { observer } from "mobx-react-lite";
 import { useI18n } from "../../i18n";
 
 export const FocusBar = observer(({ store }) => {
-  const { t } = useI18n();
+  const { t, isZh } = useI18n();
   const { focus } = store.SDK;
   const current = store.taskStore.selected?.id;
   return (
@@ -47,12 +47,12 @@ export const FocusBar = observer(({ store }) => {
         footer={
           <div className="flex flex-wrap justify-end gap-tight">
             <Button variant="neutral" look="outlined" onClick={() => focus.choose("keep")}>
-              {t("settings.unsavedKeep")}
+              {isZh ? "继续编辑" : "Keep editing"}
             </Button>
             <Button variant="negative" look="outlined" onClick={() => focus.choose("discard")}>
-              {t("settings.unsavedDiscard")}
+              {isZh ? "放弃修改" : "Discard changes"}
             </Button>
-            <Button onClick={() => focus.choose("save")}>{t("settings.unsavedSave")}</Button>
+            <Button onClick={() => focus.choose("save")}>{isZh ? "保存并继续" : "Save and continue"}</Button>
           </div>
         }
       >

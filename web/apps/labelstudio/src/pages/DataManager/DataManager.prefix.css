@@ -1,7 +1,8 @@
 .datamanager {
-  /* 定开工具条存在时由 --mzs-dm-bar-height 扣掉自身高度。 */
-  height: calc(100vh - var(--header-height) - var(--mzs-dm-bar-height, 0px));
   position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
   z-index: 1;
 
   #label-studio-dm [class*="Annotations_annotation_selected"] {

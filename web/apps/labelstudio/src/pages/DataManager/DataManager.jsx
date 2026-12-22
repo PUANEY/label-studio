@@ -1,6 +1,11 @@
 import { Button, buttonVariant, ModalWindow, ToastContext, ToastType, Spinner } from "@humansignal/ui";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Button as AntButton, Layout, Modal as AntModal, Tooltip as AntTooltip } from "antd5";
+import { ArrowLeftIcon, CaretLeftIcon, CaretRightIcon } from "@phosphor-icons/react";
+import keymaster from "keymaster";
+import { observer } from "mobx-react-lite";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createTitleFromSegments, useUpdatePageTitle } from "@humansignal/core";
+import { useI18n as useSdkI18n } from "@humansignal/core/lib/i18n";
 import { generatePath, useHistory } from "react-router";
 import { Link, NavLink } from "react-router-dom";
 import { Space } from "../../components/Space/Space";
@@ -15,6 +20,9 @@ import { ExportPage } from "../ExportPage/ExportPage";
 import { clearProjectHotkeysRuntime } from "@humansignal/app-common/pages/AccountSettings/hooks/useHotkeys";
 import { initializeDataManager } from "./initializeDataManager";
 import { MzsDmBar } from "../../mzs/pages/DataManager/MzsDmBar";
+import { DmDeliveryAction } from "../../mzs/pages/Deliveries/DmDeliveryAction";
+import { getThemePreference, resolveTheme, subscribeTheme } from "../../mzs/theme";
+import { MzsAntProvider } from "../../mzs/ui/theme";
 import { ProjectSettingsModal } from "../../mzs/pages/Projects/ProjectSettingsModal";
 import { usePermissions } from "../../mzs/api/hooks";
 import { useI18n } from "../../mzs/i18n";
@@ -24,6 +32,98 @@ import { sanitizeHtml } from "../../../../../libs/editor/src/utils/sanitizeHtml"
 import "./DataManager.prefix.css";
 
 const loadDependencies = () => [import("@humansignal/datamanager"), import("@humansignal/editor")];
+
+const DmSdkProvider = ({ children }) => {
+  const { locale } = useI18n();
+  const themeMode = useSyncExternalStore(
+    subscribeTheme,
+    () => resolveTheme(getThemePreference()),
+    () => "light",
+  );
+  return (
+    <MzsAntProvider themeMode={themeMode} locale={locale}>
+      {children}
+    </MzsAntProvider>
+  );
+};
+
+const DmFocusBar = observer(({ store }) => {
+  const { t, isZh } = useSdkI18n();
+  const { focus } = store.SDK;
+  const current = store.taskStore.selected?.id;
+  const promptOpen = !!focus.prompt;
+  useEffect(() => {
+    if (!promptOpen) return;
+    const previousScope = keymaster.getScope();
+    keymaster.setScope("__none__");
+    return () => {
+      if (keymaster.getScope() === "__none__") keymaster.setScope(previousScope);
+    };
+  }, [promptOpen]);
+  return (
+    <nav className="mzs-workbench-nav" aria-label={t("dm.labeling")} data-testid="mzs-focus">
+      <AntButton type="text" icon={<ArrowLeftIcon />} onClick={() => focus.leave()}>
+        {t("dm.focus.back")}
+      </AntButton>
+      <span className="mzs-workbench-nav__task" aria-live="polite">
+        {current != null && t("dm.focus.task", { id: current })}
+      </span>
+      <div className="mzs-workbench-nav__steps">
+        <AntButton icon={<CaretLeftIcon />} disabled={!focus.neighbor(-1)} onClick={() => focus.move(-1)}>
+          {t("dm.focus.previous")}
+        </AntButton>
+        <AntButton
+          icon={<CaretRightIcon />}
+          iconPosition="end"
+          disabled={!focus.neighbor(1)}
+          onClick={() => focus.move(1)}
+        >
+          {t("dm.focus.next")}
+        </AntButton>
+      </div>
+      <AntModal
+        open={promptOpen}
+        maskClosable={false}
+        onCancel={() => focus.choose("keep")}
+        title={t("dm.focus.unsaved")}
+        centered
+        footer={[
+          <AntButton key="keep" onClick={() => focus.choose("keep")}>
+            {isZh ? "继续编辑" : "Keep editing"}
+          </AntButton>,
+          <AntButton key="discard" danger onClick={() => focus.choose("discard")}>
+            {isZh ? "放弃修改" : "Discard changes"}
+          </AntButton>,
+          <AntButton key="save" type="primary" onClick={() => focus.choose("save")}>
+            {isZh ? "保存并继续" : "Save and continue"}
+          </AntButton>,
+        ]}
+      >
+        <div data-testid="mzs-focus-prompt">{t("dm.focus.saveHint")}</div>
+      </AntModal>
+    </nav>
+  );
+});
+
+const DmRowActionButton = ({ action, busy, children, ...props }) => (
+  <AntButton
+    {...props}
+    size="small"
+    type={action === "confirm" ? "primary" : action === "cancel" ? "default" : "link"}
+    danger={action === "delete" || action === "confirm"}
+    loading={busy}
+  >
+    {children}
+  </AntButton>
+);
+
+// The SDK has its own ReactDOM root. Keep these component identities stable across theme and locale changes.
+const dmAppUI = {
+  Provider: DmSdkProvider,
+  FocusBar: DmFocusBar,
+  RowActionButton: DmRowActionButton,
+  RowActionTooltip: AntTooltip,
+};
 
 export { initializeDataManager };
 
@@ -49,6 +149,7 @@ export const DataManagerPage = ({ ...props }) => {
   const [crashed, _setCrashed] = useState(false);
   const [dmInstance, setDmInstance] = useState(null);
   const [dmMode, setDmMode] = useState("explorer");
+  const [deliverySelection, setDeliverySelection] = useState(null);
   useUpdatePageTitle(
     createTitleFromSegments([project?.title, t(dmMode === "explorer" ? "dm.dataTitle" : "dm.labeling")]),
   );
@@ -82,6 +183,7 @@ export const DataManagerPage = ({ ...props }) => {
       root.current,
       {
         ...props,
+        appUI: dmAppUI,
         tabControls: canChangeSettings
           ? props?.tabControls
           : { add: false, delete: false, edit: false, duplicate: false, lock: false, persist: false },
@@ -112,6 +214,7 @@ export const DataManagerPage = ({ ...props }) => {
     dataManagerRef.current = created;
     const dataManager = created;
     setDmInstance(created);
+    setDmMode(created.mode ?? "explorer");
     dataManager.on("modeChanged", setDmMode);
 
     Object.assign(window, { dataManager });
@@ -223,6 +326,7 @@ export const DataManagerPage = ({ ...props }) => {
     }
     setDmInstance(null);
     setDmMode("explorer");
+    setDeliverySelection(null);
     // Allow re-init if the same root node is reused across projects.
     if (root.current?.dataset?.dmInitialized) {
       delete root.current.dataset.dmInitialized;
@@ -260,14 +364,27 @@ export const DataManagerPage = ({ ...props }) => {
           <Spinner size="large" fill />
         </div>
       )}
-      <div
-        className={`mzs-dm-wrapper${dmInstance && dmMode === "explorer" ? " mzs-dm-wrapper_with-bar" : ""}`}
-        data-mzs-workbench={dmInstance && dmMode !== "explorer" ? dmMode : undefined}
-      >
-        {dmInstance && <MzsDmBar dm={dmInstance} projectId={projectId} projectTitle={project?.title ?? ""} />}
-        {/* Allow this to exist before the DataManager is initialized as the async app.fetchData call eventually calls startLabeling, and that requires the root element to exist */}
+      <Layout className="mzs-dm-wrapper" data-mzs-workbench={dmInstance && dmMode !== "explorer" ? dmMode : undefined}>
+        {dmInstance && (
+          <MzsDmBar
+            dm={dmInstance}
+            projectId={projectId}
+            projectTitle={project?.title ?? ""}
+            onCreateDelivery={(taskIds) => setDeliverySelection({ projectId, taskIds })}
+          />
+        )}
+        {/* The node must exist before the SDK initializes and starts labeling. */}
         <div ref={root} className={cn("datamanager").toClassName()} />
-      </div>
+      </Layout>
+
+      {deliverySelection && deliverySelection.projectId === projectId && (
+        <DmDeliveryAction
+          projectId={projectId}
+          projectTitle={project?.title ?? ""}
+          selectedTaskIds={deliverySelection.taskIds}
+          onClose={() => setDeliverySelection(null)}
+        />
+      )}
 
       {canChangeSettings && settingsOpen && projectId !== undefined && (
         <ProjectSettingsModal

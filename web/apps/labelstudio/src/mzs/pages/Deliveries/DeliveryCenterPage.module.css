@@ -1,5 +1,34 @@
-/* Let wrapped actions and status text determine the row height. */
-.table .cell {
-  height: auto;
-  min-height: 32px;
+.search {
+  width: min(100%, 260px);
+}
+
+.filter {
+  min-width: 152px;
+}
+
+.detail {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.detail .detailTitle {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.artifact {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  min-width: 0;
+  padding: 12px 16px;
+  border: 1px solid var(--mzs-divider);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.checksum code {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }

@@ -37,6 +37,12 @@
  * apiTransform?: Record<string, Record<string, Function>
  * tabControls?: { add?: boolean, delete?: boolean, edit?: boolean, duplicate?: boolean, lock?: boolean, persist?: boolean },
  * AgreementSettingsSummary?: import("react").ComponentType<{ filters: unknown }>,
+ * appUI?: {
+ *   Provider?: import("react").ComponentType<import("react").PropsWithChildren>,
+ *   FocusBar?: import("react").ComponentType<any>,
+ *   RowActionButton?: import("react").ComponentType<any>,
+ *   RowActionTooltip?: import("react").ComponentType<any>,
+ * },
  * }} DMConfig
  */
 
@@ -191,6 +197,7 @@ export class DataManager {
     this.datasetId = config.datasetId;
     this.settings = config.settings;
     this.labelStudioOptions = config.labelStudio;
+    this.appUI = config.appUI;
     this.env = config.env ?? process.env.NODE_ENV ?? this.env;
     this.mode = config.mode ?? this.mode;
     this.tableConfig = config.table ?? {};

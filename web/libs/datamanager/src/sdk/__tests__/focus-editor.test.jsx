@@ -236,6 +236,31 @@ it("selects the linked prediction and region on the reused editor", () =>
     editor.annotationStore.toggleViewingAllAnnotations();
   }));
 
+it("localizes all draft confirmation actions when the DM locale changes", () =>
+  withEditor(async ({ dm, wrapper }) => {
+    edit(wrapper.currentAnnotation, "on");
+    setLocale("zh-CN");
+    const view = render(<FocusBar store={dm.store} />);
+    let pending;
+    try {
+      act(() => {
+        pending = dm.focus.request({ id: 22 });
+      });
+      for (const name of ["保存并继续", "放弃修改", "继续编辑"]) {
+        expect(await screen.findByRole("button", { name })).toBeInTheDocument();
+      }
+      act(() => setLocale("en-US"));
+      for (const name of ["Save and continue", "Discard changes", "Keep editing"]) {
+        expect(screen.getByRole("button", { name })).toBeInTheDocument();
+      }
+      await userEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+      expect(await pending).toBe(false);
+    } finally {
+      if (dm.focus.prompt) act(() => dm.focus.choose("keep"));
+      view.unmount();
+    }
+  }));
+
 it("keeps the live editor through locale, prediction, retry and task changes", () =>
   withEditor(async ({ dm, wrapper, editor, draft }) => {
     const source = wrapper.currentAnnotation;

@@ -1,3 +1,4 @@
+import React from "react";
 import ReactDOM from "react-dom";
 import { App } from "../components/App/App";
 import { AppStore } from "../stores/AppStore";
@@ -94,7 +95,13 @@ export const createApp = async (rootNode, datamanager) => {
 
   window.DM = appStore;
 
-  ReactDOM.render(<App app={appStore} />, rootNode);
+  const Wrapper = datamanager.appUI?.Provider ?? React.Fragment;
+  ReactDOM.render(
+    <Wrapper>
+      <App app={appStore} />
+    </Wrapper>,
+    rootNode,
+  );
 
   return appStore;
 };
