@@ -14,7 +14,8 @@ import { ArrowClockwiseIcon, BroomIcon } from "@phosphor-icons/react";
 import { Link } from "react-router-dom";
 import { useDismissTerminalJobs, useJobAction, useJobs, usePermissions } from "../../api/hooks";
 import { useErrorMessage } from "../StateViews";
-import { useI18n, type I18nKey } from "../../i18n";
+import { translateErrorCode, useI18n, type I18nKey } from "../../i18n";
+import { zhCN } from "../../i18n/dictionary";
 import type { Job, JobKind, JobState } from "../../types";
 
 export const ACTIVE_STATES: JobState[] = ["queued", "running", "pausing", "paused", "canceling"];
@@ -216,7 +217,7 @@ export const TaskCenterPanel = () => {
               onClick={() => setKindFilter(kind)}
               data-testid={`mzs-jobs-kind-${kind}`}
             >
-              {kind === "all" ? t("jobs.kind.all") : t(`jobs.kind.${kind}` as I18nKey)}
+              {t(`jobs.kind.${kind}`)}
             </Button>
           ))}
         </div>
@@ -237,6 +238,14 @@ export const TaskCenterPanel = () => {
           jobs.map((job) => {
             const link = resultLink(job);
             const percent = progressPercent(job);
+            const phaseKey = `jobs.phase.${job.progress.phase}`;
+            const phaseLabel = job.progress.phase
+              ? t(Object.hasOwn(zhCN, phaseKey) ? (phaseKey as I18nKey) : "jobs.phase.unknown")
+              : "";
+            const errorLabel = job.error_code ? t("jobs.errorCode", { code: job.error_code }) : "";
+            const details = [phaseLabel, translateErrorCode(job.error_code, ""), errorLabel]
+              .filter(Boolean)
+              .join(" · ");
             return (
               <article
                 key={job.id}
@@ -263,10 +272,7 @@ export const TaskCenterPanel = () => {
                 </div>
 
                 <div className="flex items-center justify-between gap-tight">
-                  <span className="text-xs text-neutral-content-subtler">
-                    {t(`jobs.phase.${job.progress.phase}` as I18nKey)}
-                    {job.error_code ? ` · ${t("jobs.errorCode", { code: job.error_code })}` : ""}
-                  </span>
+                  <span className="text-xs text-neutral-content-subtler">{details}</span>
                   <div className="flex items-center gap-tightest">
                     {link && (
                       <Link

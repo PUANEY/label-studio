@@ -41,8 +41,8 @@ const ERROR_STRINGS = {
     "en-US": "The model is unavailable; check health, enabled state and config revision",
   },
   "error.PRELABEL_UNAVAILABLE": {
-    "zh-CN": "当前阶段只能保存关闭态的预标注",
-    "en-US": "Only the disabled prelabeling state can be saved at this stage",
+    "zh-CN": "请先为项目绑定兼容模型",
+    "en-US": "Bind a compatible model to the project first",
   },
   "error.PRELABEL_DISABLED": {
     "zh-CN": "预标注已停用，不再接受新的运行",
@@ -63,6 +63,40 @@ const ERROR_STRINGS = {
   "error.PURGE_CONFIRMATION_REQUIRED": {
     "zh-CN": "整项目清理必须走预览与确认流程",
     "en-US": "Whole-project cleanup must go through preview and confirmation",
+  },
+  "error.ACCESS_REVOKED": { "zh-CN": "执行权限已被撤销", "en-US": "Permission to run the job was revoked" },
+  "error.CONVERSION_FAILED": { "zh-CN": "导出转换失败", "en-US": "Export conversion failed" },
+  "error.ENDPOINT_NOT_ALLOWED": {
+    "zh-CN": "推理服务地址未获准",
+    "en-US": "Inference service address is not approved",
+  },
+  "error.HANDLER_UNAVAILABLE": {
+    "zh-CN": "任务处理程序不可用",
+    "en-US": "The job handler is unavailable",
+  },
+  "error.INCOMPLETE_JOB": { "zh-CN": "任务未处理完所有项目", "en-US": "The job did not process all items" },
+  "error.INPUT_REVISION_CHANGED": {
+    "zh-CN": "输入已变化，请重新确认",
+    "en-US": "The input changed. Confirm it again.",
+  },
+  "error.INVALID_MODEL_OUTPUT": { "zh-CN": "模型返回的结果无效", "en-US": "The model returned an invalid result" },
+  "error.INVALID_PRELABEL_SNAPSHOT": {
+    "zh-CN": "预标注任务快照无效",
+    "en-US": "The prelabeling job snapshot is invalid",
+  },
+  "error.INVALID_PURGE_SNAPSHOT": { "zh-CN": "清理任务快照无效", "en-US": "The purge job snapshot is invalid" },
+  "error.JOB_EXECUTION_FAILED": { "zh-CN": "任务执行失败", "en-US": "Job execution failed" },
+  "error.MAINTENANCE_LATCH_LOST": {
+    "zh-CN": "此任务已不再持有项目维护锁，请重新发起清理",
+    "en-US": "This job no longer holds the project maintenance lock. Start a new purge.",
+  },
+  "error.PAYLOAD_TOO_LARGE": { "zh-CN": "推理请求过大", "en-US": "The inference request is too large" },
+  "error.PURGE_DISABLED": { "zh-CN": "项目清理已停用", "en-US": "Project cleanup is disabled" },
+  "error.UNSUPPORTED_ADAPTER": { "zh-CN": "不支持此模型适配器", "en-US": "This model adapter is unsupported" },
+  "error.UPSTREAM_REJECTED": { "zh-CN": "推理服务拒绝了请求", "en-US": "The inference service rejected the request" },
+  "error.UPSTREAM_TEMPORARY": {
+    "zh-CN": "上游服务暂时不可用",
+    "en-US": "The upstream service is temporarily unavailable",
   },
   "error.SNAPSHOT_EXPIRED": {
     "zh-CN": "交付快照已过期，请新建交付",

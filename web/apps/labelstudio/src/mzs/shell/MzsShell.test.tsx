@@ -22,11 +22,13 @@ const authState = {
   permissions: { can: () => true, canAny: () => true, canAll: () => true },
 };
 
+import type { Job } from "../types";
+
 const I18nModule = await import("../i18n");
 /** 共享进程里跑多个测试文件：壳会把账户偏好写进全局 locale，用完恢复初始值。 */
 const initialLocale = I18nModule.getLocale();
 
-const renderShell = async () => {
+const renderShell = async (options: { staleTime?: number } = {}) => {
   window.localStorage.setItem("mzs.api.mode", "mock");
 
   const { MzsShell } = await import("./MzsShell");
@@ -37,7 +39,7 @@ const renderShell = async () => {
 
   resetMock();
 
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, ...options } } });
 
   const result = render(
     <QueryClientProvider client={queryClient}>
@@ -96,6 +98,42 @@ describe("MzsShell", () => {
     await waitFor(() => {
       expect(screen.getByTestId("mzs-nav-home").textContent).toContain("Home");
     });
+  });
+
+  it("localizes task phases and known errors while handling empty and new backend values", async () => {
+    const { queryClient } = await renderShell({ staleTime: Number.POSITIVE_INFINITY });
+    const { mzsKeys } = await import("../api/hooks");
+    const job = (number: string, phase: string, error_code?: string): Job => ({
+      id: number,
+      number,
+      kind: "prelabel",
+      project_id: null,
+      title: number,
+      state: error_code ? "failed" : "queued",
+      progress: { total: 1, processed: 0, succeeded: 0, failed: 0, skipped: 0, phase },
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+      version: 1,
+      allowed_actions: [],
+      error_code,
+    });
+    const results = [
+      job("offline", "offline_generate"),
+      job("blank", "", "ENDPOINT_NOT_ALLOWED"),
+      job("future", "new_phase", "NEW_JOB_ERROR"),
+    ];
+    queryClient.setQueryData(mzsKeys.jobs({ page_size: 50 }), { count: results.length, results });
+
+    await userEvent.click(await screen.findByTestId("mzs-task-center-trigger"));
+    expect((await screen.findByTestId("mzs-job-offline")).textContent).toContain("离线生成");
+    const blank = screen.getByTestId("mzs-job-blank");
+    expect(blank.textContent).toContain("推理服务地址未获准 · 错误码 ENDPOINT_NOT_ALLOWED");
+    expect(blank.textContent).not.toContain("mzs.jobs.phase.");
+    expect(screen.getByTestId("mzs-job-future").textContent).toContain("未知阶段 · 错误码 NEW_JOB_ERROR");
+
+    I18nModule.setLocale("en-US");
+    expect(await screen.findByText("Offline generation")).toBeTruthy();
+    expect(blank.textContent).toContain("Inference service address is not approved · Error code ENDPOINT_NOT_ALLOWED");
   });
 
   it("shows an empty menu when the account has no role", async () => {
