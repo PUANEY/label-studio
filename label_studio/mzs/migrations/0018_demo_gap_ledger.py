@@ -4,7 +4,7 @@ import django.db.models.deletion
 
 class Migration(migrations.Migration):
     dependencies = [
-        ('mzs', '0019_menu_legacy_repair'),
+        ('mzs', '0017_menu_directories'),
     ]
 
     operations = [
