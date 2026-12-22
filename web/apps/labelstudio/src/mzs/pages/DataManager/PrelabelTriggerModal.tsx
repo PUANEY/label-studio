@@ -1,12 +1,7 @@
-/**
- * 开始智能预标注（对照截图 07）：选范围 → 预览影响 → 立即开始。
- *
- * 范围口径来自契约：默认「仅未标注且无预测」；selected 只收明确勾选的 ID；
- * 覆盖只影响该模型的预测，不动正式标注。M1 未启用预标注时提交会被服务端以 409 PRELABEL_DISABLED 拒绝。
- */
-
-import { useEffect, useState } from "react";
-import { Button, ModalWindow, Radio, RadioGroup, Spinner, Toggle, useToast, ToastType } from "@humansignal/ui";
+import { Alert, Button, Card, Descriptions, Flex, Modal, Radio, Spin, Switch, Typography, notification } from "antd5";
+import { useEffect, useRef, useState } from "react";
+import { mzsRequest } from "../../api";
+import { MzsApiError } from "../../api/client";
 import {
   usePrelabelPolicy,
   usePrelabelPreview,
@@ -15,200 +10,287 @@ import {
   type PrelabelScope,
 } from "../../api/hooks";
 import { useErrorMessage } from "../../components/StateViews";
-import { useI18n, type I18nKey } from "../../i18n";
+import { useI18n } from "../../i18n";
+import type { Job } from "../../types";
 
-const SCOPES: PrelabelScope[] = ["unlabeled_without_prediction", "selected", "unlabeled", "all"];
+const SCOPES = ["unlabeled_without_prediction", "selected", "unlabeled", "all"] as const;
+const COUNT_KEYS = ["total", "unlabeled", "unlabeled_without_prediction", "selected"] as const;
 
 interface PrelabelTriggerModalProps {
   projectId: number;
   projectTitle: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** 数据管理里已勾选的任务 ID；未勾选时为 undefined。 */
   selectedTaskIds?: number[];
+  /** The focused task for explicit single-task AI. */
+  taskId?: number;
   onSubmitted?: (jobId: string) => void;
 }
 
-export const PrelabelTriggerModal = ({
+export const PrelabelTriggerModal = (props: PrelabelTriggerModalProps) => (
+  <TriggerDialog key={`${props.projectId}:${props.taskId ?? "batch"}`} {...props} />
+);
+
+const TriggerDialog = ({
   projectId,
   projectTitle,
   open,
   onOpenChange,
   selectedTaskIds,
+  taskId,
   onSubmitted,
 }: PrelabelTriggerModalProps) => {
-  const { t } = useI18n();
-  const toast = useToast();
+  const { t, isZh } = useI18n();
+  const [notice, holder] = notification.useNotification();
   const errorMessage = useErrorMessage();
   const policyQuery = usePrelabelPolicy(projectId, { enabled: open });
-  const preview = usePrelabelPreview();
+  const { mutateAsync: runPreview } = usePrelabelPreview();
   const submit = useSubmitPrelabel();
-
-  const [scope, setScope] = useState<PrelabelScope>("unlabeled_without_prediction");
-  const [overwrite, setOverwrite] = useState(false);
-  const [counts, setCounts] = useState<PrelabelPreviewResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const policy = policyQuery.data;
-  const selectedIds = scope === "selected" ? selectedTaskIds : undefined;
-  const selectedEmpty = scope === "selected" && (!selectedIds || selectedIds.length === 0);
+  const [batchScope, setBatchScope] = useState<PrelabelScope>("unlabeled_without_prediction");
+  const [batchOverwrite, setBatchOverwrite] = useState(false);
+  const [verification, setVerification] = useState<{ key: string; counts?: PrelabelPreviewResult; error?: unknown }>();
+  const [attempt, setAttempt] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const [submitError, setSubmitError] = useState<unknown>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const submitLock = useRef(false);
+  const active = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
-    setError(null);
-    preview
-      .mutateAsync({ id: projectId, scope, taskIds: selectedIds, overwrite })
-      .then((result) => setCounts(result))
-      .catch((previewError) => setError(errorMessage(previewError)));
-    // 范围或覆盖开关变化时重新预览。
-  }, [open, projectId, scope, overwrite, selectedIds?.length]);
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
 
-  const start = async () => {
-    if (!counts) return;
-    setError(null);
-    try {
-      const job = await submit.mutateAsync({
-        id: projectId,
-        scope,
-        taskIds: selectedIds,
-        overwrite,
-        policyVersion: counts.policy_version,
+  const single = taskId !== undefined;
+  const scope = single ? "selected" : batchScope;
+  const overwrite = single || batchOverwrite;
+  const taskIdsKey = single ? String(taskId) : [...new Set(selectedTaskIds)].sort((a, b) => a - b).join(",");
+  const selectedEmpty = scope === "selected" && !taskIdsKey;
+  const policy = policyQuery.data;
+  const policyVersion = policy?.version;
+  const canPreview = open && !selectedEmpty && !!policy?.enabled && !policyQuery.isError && !refreshing;
+  const selectionKey = scope === "selected" ? taskIdsKey : "";
+  const key = JSON.stringify([scope, selectionKey, overwrite, policyVersion, attempt]);
+  const current = canPreview && verification?.key === key ? verification : undefined;
+  const versionMismatch = current?.counts !== undefined && current.counts.policy_version !== policyVersion;
+  const counts = versionMismatch ? undefined : current?.counts;
+  const canSubmit = Boolean(counts && counts.eligible > 0 && !policyQuery.isFetching && !submitting);
+
+  useEffect(() => {
+    setVerification(undefined);
+    if (!canPreview) return;
+    let stale = false;
+    runPreview({
+      id: projectId,
+      scope,
+      taskIds: selectionKey ? selectionKey.split(",").map(Number) : undefined,
+      overwrite,
+    })
+      .then((counts) => {
+        if (!stale) setVerification({ key, counts });
+      })
+      .catch((error) => {
+        if (!stale) setVerification({ key, error });
       });
-      onSubmitted?.(job.id);
-      toast?.show({ message: t("prelabel.accepted", { number: job.number }), type: ToastType.info });
-      onOpenChange(false);
-    } catch (submitError) {
-      setError(errorMessage(submitError));
+    return () => {
+      stale = true;
+    };
+  }, [canPreview, key, overwrite, projectId, runPreview, scope, selectionKey]);
+
+  const refresh = async () => {
+    setVerification(undefined);
+    setRefreshing(true);
+    try {
+      await policyQuery.refetch();
+    } finally {
+      setAttempt((value) => value + 1);
+      setRefreshing(false);
     }
   };
 
-  return (
-    <ModalWindow
-      open={open}
-      onOpenChange={onOpenChange}
-      title={t("prelabel.title")}
-      description={t("prelabel.description", { project: projectTitle })}
-      size="medium"
-      dataTestId="mzs-prelabel-modal"
-      footer={
-        <div className="flex justify-end gap-tight">
-          <Button look="outlined" variant="neutral" onClick={() => onOpenChange(false)}>
-            {t("common.cancel")}
-          </Button>
-          <Button
-            onClick={start}
-            disabled={!counts || selectedEmpty || policy?.enabled === false}
-            waiting={submit.isPending}
-            data-testid="mzs-prelabel-submit"
-          >
-            {t("prelabel.submit")}
-          </Button>
-        </div>
+  const start = async () => {
+    if (!canSubmit || !counts || submitLock.current) return;
+    submitLock.current = true;
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      let job: Job;
+      if (single) {
+        const { data } = await mzsRequest<Job>("POST", `/projects/${projectId}/tasks/${taskId}/prelabels`, {
+          body: { reason: "manual" },
+          idempotencyKey: crypto.randomUUID(),
+        });
+        job = data;
+      } else {
+        job = await submit.mutateAsync({
+          id: projectId,
+          scope,
+          taskIds: selectionKey ? selectionKey.split(",").map(Number) : undefined,
+          overwrite,
+          policyVersion: counts.policy_version,
+        });
       }
-    >
-      <div className="flex flex-col gap-wide">
-        <div className="rounded-small border border-neutral-border-subtle p-tight flex flex-col gap-tightest text-sm">
-          <div className="flex items-center justify-between gap-wide">
-            <span className="text-neutral-content-subtle">{t("prelabel.model")}</span>
-            <span className="font-medium">{counts?.model_version ?? "—"}</span>
-          </div>
-          <div className="flex items-center justify-between gap-wide">
-            <span className="text-neutral-content-subtle">{t("prelabel.policy")}</span>
-            <span className="font-medium">
-              {policy
-                ? t("prelabel.policyValue", {
-                    display: policy.display_threshold,
-                    auto: t(policy.auto_accept ? "prelabel.autoOn" : "prelabel.autoOff"),
-                  })
-                : "—"}
-            </span>
-          </div>
-          {counts && (
-            <div className="flex flex-wrap gap-tight pt-tightest">
-              {(
-                [
-                  ["total", counts.total],
-                  ["unlabeled", counts.unlabeled],
-                  ["unlabeled_without_prediction", counts.unlabeled_without_prediction],
-                  ["selected", counts.selected],
-                ] as const
-              ).map(([key, value]) => (
-                <span key={key} className="rounded-small bg-neutral-surface-inset px-tight py-tightest text-xs">
-                  {t(`prelabel.count.${key}` as I18nKey)} {value}
-                </span>
-              ))}
-            </div>
+      onSubmitted?.(job.id);
+      if (!active.current) return;
+      notice.success({ message: t("prelabel.accepted", { number: job.number }) });
+      onOpenChange(false);
+    } catch (error) {
+      setSubmitError(error);
+      if (error instanceof MzsApiError && error.code === "POLICY_VERSION_CHANGED") {
+        await refresh();
+        setSubmitError(null);
+      }
+    } finally {
+      submitLock.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const close = () => {
+    if (submitLock.current) return;
+    setSubmitError(null);
+    setVerification(undefined);
+    onOpenChange(false);
+  };
+  const previewError = policyQuery.error ?? current?.error;
+  const error = previewError ?? (versionMismatch ? t("error.POLICY_VERSION_CHANGED") : submitError);
+  const loading = policyQuery.isLoading || refreshing || (canPreview && !current);
+  const eligibleLabel = isZh ? "本次可处理" : "Eligible for this run";
+
+  return (
+    <>
+      {holder}
+      <Modal
+        title={single ? (isZh ? "AI 预标注当前任务" : "AI prelabel current task") : t("prelabel.title")}
+        open={open}
+        onCancel={close}
+        onOk={start}
+        okText={t("prelabel.submit")}
+        cancelText={t("common.cancel")}
+        okButtonProps={
+          { disabled: !canSubmit, "data-testid": "mzs-prelabel-submit" } as React.ComponentProps<typeof Button>
+        }
+        cancelButtonProps={{ disabled: submitting }}
+        confirmLoading={submitting}
+        closable={!submitting}
+        keyboard={!submitting}
+        maskClosable={false}
+        zIndex={2001}
+      >
+        <Flex vertical gap={16} data-testid="mzs-prelabel-modal">
+          <Typography.Text type="secondary">
+            {single ? `${projectTitle} · #${taskId}` : t("prelabel.description", { project: projectTitle })}
+          </Typography.Text>
+          <Card size="small">
+            <Descriptions
+              column={1}
+              size="small"
+              items={[
+                { key: "model", label: t("prelabel.model"), children: counts?.model_version ?? "—" },
+                {
+                  key: "policy",
+                  label: t("prelabel.policy"),
+                  children: policy
+                    ? t("prelabel.policyValue", {
+                        display: policy.display_threshold,
+                        auto: t(policy.auto_accept ? "prelabel.autoOn" : "prelabel.autoOff"),
+                      })
+                    : "—",
+                },
+                {
+                  key: "eligible",
+                  label: eligibleLabel,
+                  children: (
+                    <strong aria-live="polite" data-testid="mzs-prelabel-eligible">
+                      {counts?.eligible ?? "—"}
+                    </strong>
+                  ),
+                },
+                ...(!single && counts
+                  ? COUNT_KEYS.map((name) => ({
+                      key: name,
+                      label: t(`prelabel.count.${name}`),
+                      children: counts[name],
+                    }))
+                  : []),
+              ]}
+            />
+          </Card>
+          {!single && (
+            <Flex vertical gap={8}>
+              <Typography.Text strong>{t("prelabel.scope")}</Typography.Text>
+              <Radio.Group
+                aria-label={t("prelabel.scope")}
+                value={scope}
+                disabled={submitting}
+                onChange={(event) => {
+                  setSubmitError(null);
+                  setBatchScope(event.target.value);
+                }}
+              >
+                <Flex vertical gap={8}>
+                  {SCOPES.map((item) => (
+                    <Radio key={item} value={item} data-testid={`mzs-prelabel-scope-${item}`}>
+                      <Flex vertical>
+                        <span>{t(`prelabel.scope.${item}`)}</span>
+                        <Typography.Text type="secondary">{t(`prelabel.scope.${item}.hint`)}</Typography.Text>
+                      </Flex>
+                    </Radio>
+                  ))}
+                </Flex>
+              </Radio.Group>
+              {selectedEmpty && <Alert type="warning" message={t("prelabel.selectedEmpty")} />}
+            </Flex>
           )}
-        </div>
-
-        <div className="mzs-batch-scope flex flex-col">
-          <span className="text-sm font-medium">{t("prelabel.scope")}</span>
-          <RadioGroup
-            name="mzs-prelabel-scope"
-            value={scope}
-            onValueChange={(value) => setScope(value as PrelabelScope)}
-            disabled={preview.isPending}
-          >
-            {SCOPES.map((item) => (
-              <Radio
-                key={item}
-                value={item}
-                label={
-                  <span className="flex items-center gap-tight">
-                    <span>{t(`prelabel.scope.${item}` as I18nKey)}</span>
-                    {counts && (
-                      <span className="rounded-small bg-neutral-surface-inset px-tightest text-xs tabular-nums">
-                        {item === "all"
-                          ? counts.total
-                          : item === "selected"
-                            ? counts.selected
-                            : item === "unlabeled"
-                              ? counts.unlabeled
-                              : counts.unlabeled_without_prediction}
-                      </span>
-                    )}
-                  </span>
-                }
-                description={t(`prelabel.scope.${item}.hint` as I18nKey)}
-                data-testid={`mzs-prelabel-scope-${item}`}
-              />
-            ))}
-          </RadioGroup>
-          {selectedEmpty && <span className="text-xs text-negative-content">{t("prelabel.selectedEmpty")}</span>}
-        </div>
-
-        <div className="flex items-start justify-between gap-wide rounded-small border border-neutral-border-subtle p-tight">
-          <div className="flex flex-col gap-tightest">
-            <span className="font-medium text-sm">{t("prelabel.overwrite")}</span>
-            <span className="text-xs text-neutral-content-subtler">{t("prelabel.overwrite.hint")}</span>
-          </div>
-          <Toggle
-            checked={overwrite}
-            onChange={(event) => setOverwrite(event.target.checked)}
-            aria-label={t("prelabel.overwrite")}
-            data-testid="mzs-prelabel-overwrite"
-          />
-        </div>
-
-        {policy?.enabled === false && (
-          <p className="rounded-small bg-primary-background text-primary-content p-tight text-sm" role="note">
-            {t("prelabel.disabled")}
-          </p>
-        )}
-
-        {preview.isPending && (
-          <div className="flex items-center gap-tight text-sm text-neutral-content-subtler" role="status">
-            <Spinner size="small" />
-            {t("common.loading")}
-          </div>
-        )}
-
-        {error && (
-          <p className="text-sm text-negative-content" role="alert" data-testid="mzs-prelabel-error">
-            {error}
-          </p>
-        )}
-      </div>
-    </ModalWindow>
+          <Flex justify="space-between" align="start" gap={16}>
+            <Flex vertical gap={4}>
+              <Typography.Text strong>{t("prelabel.overwrite")}</Typography.Text>
+              <Typography.Text type="secondary">{t("prelabel.overwrite.hint")}</Typography.Text>
+            </Flex>
+            <Switch
+              aria-label={t("prelabel.overwrite")}
+              data-testid="mzs-prelabel-overwrite"
+              checked={overwrite}
+              disabled={single || submitting}
+              onChange={(checked) => {
+                setSubmitError(null);
+                setBatchOverwrite(checked);
+              }}
+            />
+          </Flex>
+          {policy?.enabled === false && <Alert showIcon type="info" message={t("prelabel.disabled")} />}
+          {counts?.eligible === 0 && (
+            <Alert
+              showIcon
+              type="info"
+              message={isZh ? "当前范围内没有可预标注的任务。" : "No eligible tasks in this scope."}
+            />
+          )}
+          {loading && (
+            <Flex gap={8} role="status">
+              <Spin size="small" />
+              {t("common.loading")}
+            </Flex>
+          )}
+          {!!error && (
+            <Alert
+              showIcon
+              type="error"
+              data-testid="mzs-prelabel-error"
+              message={typeof error === "string" ? error : errorMessage(error)}
+              action={
+                (previewError || versionMismatch) && !loading ? (
+                  <Button size="small" onClick={refresh}>
+                    {t("common.retry")}
+                  </Button>
+                ) : undefined
+              }
+            />
+          )}
+        </Flex>
+      </Modal>
+    </>
   );
 };

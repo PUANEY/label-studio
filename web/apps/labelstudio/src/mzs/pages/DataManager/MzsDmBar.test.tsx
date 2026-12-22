@@ -4,11 +4,16 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import assert from "node:assert/strict";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { ToastProvider } from "@humansignal/ui";
+import { Button, ToastProvider } from "@humansignal/ui";
+import { observable, runInAction } from "mobx";
 import { mzsKeys } from "../../api/hooks";
+import { MzsAntProvider } from "../../ui/theme";
 import { MzsDmBar } from "./MzsDmBar";
+
+globalThis.ShadowRoot ??= window.ShadowRoot;
+const realFetch = globalThis.fetch;
 
 const QUICK_ID = "filter:tasks:completed_at";
 
@@ -39,7 +44,7 @@ const makeView = (conjunction: string, others: number) => {
     }),
     save: mock(() => undefined),
     isLockedByManager: false,
-    selected: { snapshot: { all: false, included: [] as (number | string)[] } },
+    selected: { snapshot: { all: false, included: [] } },
   };
 };
 
@@ -51,35 +56,55 @@ const renderBar = async (
   view: ReturnType<typeof makeView>,
   focus?: any,
   project = {},
-  onCreateDelivery?: (ids: number[]) => void,
+  onCreateDeliveryOrMode?: ((ids: number[]) => void) | string,
   permissions?: string[],
 ) => {
-  window.localStorage.setItem("mzs.api.mode", "mock");
-  const { resetMock } = await import("../../api");
-  resetMock();
+  const mode = typeof onCreateDeliveryOrMode === "string" ? onCreateDeliveryOrMode : "explorer";
+  const onCreateDelivery =
+    typeof onCreateDeliveryOrMode === "function" ? onCreateDeliveryOrMode : undefined;
+  if (mode === "explorer") {
+    window.localStorage.setItem("mzs.api.mode", "mock");
+    const { resetMock } = await import("../../api");
+    resetMock();
+  }
   const { setLocale } = await import("../../i18n");
   setLocale("zh-CN");
 
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const dm = { store: { mode: "explorer", currentView: view, project, taskStore: { total: 3 } }, focus };
+  const dm = { store: { mode, currentView: view, project, taskStore: { total: 3 } }, focus };
   if (permissions) queryClient.setQueryData(mzsKeys.access, { permissions });
 
   const renderTree = () => (
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
-        <MzsDmBar dm={dm} projectId={45} projectTitle="测试项目" onCreateDelivery={onCreateDelivery} />
+        <MzsAntProvider>
+          <div>
+            <MzsDmBar
+              dm={dm}
+              projectId={45}
+              projectTitle="测试项目"
+              onCreateDelivery={onCreateDelivery}
+            />
+            {dm.store.mode !== "explorer" && (
+              <div data-testid="mzs-focus">
+                <Button>Native next task</Button>
+              </div>
+            )}
+          </div>
+        </MzsAntProvider>
       </ToastProvider>
     </QueryClientProvider>
   );
   return { ...render(renderTree()), dm, renderTree };
 };
 
-describe("MzsDmBar 快捷筛选", () => {
-  afterEach(() => {
-    window.localStorage.removeItem("mzs.api.mode");
-    I18nModule.setLocale(initialLocale);
-  });
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  window.localStorage.removeItem("mzs.api.mode");
+  I18nModule.setLocale(initialLocale);
+});
 
+describe("MzsDmBar 快捷筛选", () => {
   it("hands off a detached snapshot of explicitly selected task IDs", async () => {
     const view = makeView("and", 0);
     view.selected.snapshot.included.push(4, "9");
@@ -192,4 +217,96 @@ describe("MzsDmBar 快捷筛选", () => {
 
     await waitFor(() => assert.equal(focus.refreshPredictions.mock.calls.length, 2));
   });
+});
+
+const renderEditor = async () => {
+  window.localStorage.setItem("mzs.api.mode", "real");
+  const previews: unknown[] = [];
+  const submitted: Array<{ path: string; body: unknown; finish: (response: Response) => void }> = [];
+  const jobs: string[] = [];
+  globalThis.fetch = (async (input, init) => {
+    const path = String(input);
+    if (path.endsWith("/me/access")) return Response.json({ permissions: ["prelabel.run"] });
+    if (path.endsWith("/prelabel-policy")) return Response.json({ enabled: true, version: 1, trigger: "manual" });
+    if (path.endsWith("/preview")) {
+      previews.push(JSON.parse(String(init?.body)));
+      return Response.json({ selected: 1, eligible: 1, policy_version: 1 });
+    }
+    if (path.endsWith("/prelabels")) {
+      return new Promise<Response>((finish) => submitted.push({ path, body: JSON.parse(String(init?.body)), finish }));
+    }
+    if (path.includes("/jobs/")) {
+      jobs.push(path);
+      return Response.json({ id: path.split("/").at(-1), state: "succeeded" });
+    }
+    throw new Error(`Unexpected request: ${path}`);
+  }) as typeof fetch;
+  const focus = observable.object(
+    {
+      task: { id: 11 },
+      generation: 1,
+      taskGeneration: 1,
+      busy: false,
+      refreshPredictions: mock(async () => undefined),
+    },
+    {},
+    { deep: false },
+  );
+  return { ...(await renderBar(makeView("and", 0), focus, {}, "labeling")), focus, previews, submitted, jobs };
+};
+
+const openEditorPrelabel = async () => {
+  const entry = await screen.findByTestId("mzs-dm-editor-prelabel");
+  expect(screen.getByTestId("mzs-focus").contains(entry)).toBe(true);
+  expect(screen.getByRole("button", { name: "Native next task" })).toBeTruthy();
+  expect(screen.queryByTestId("mzs-dm-bar")).toBeNull();
+  fireEvent.click(entry);
+  const submit = await screen.findByTestId<HTMLButtonElement>("mzs-prelabel-submit");
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  return submit;
+};
+
+it("submits manual AI only for the focused task and refreshes predictions on completion", async () => {
+  const { focus, previews, submitted, jobs } = await renderEditor();
+  fireEvent.click(await openEditorPrelabel());
+  expect(previews).toEqual([{ scope: "selected", task_ids: [11], overwrite: true }]);
+  await waitFor(() => expect(submitted).toHaveLength(1));
+  expect(submitted[0].path.endsWith("/projects/45/tasks/11/prelabels")).toBe(true);
+  expect(submitted[0].body).toEqual({ reason: "manual" });
+  await act(async () => submitted[0].finish(Response.json({ id: "current", number: "PL-1" }, { status: 202 })));
+  await waitFor(() => expect(focus.refreshPredictions).toHaveBeenCalledTimes(2));
+  expect(jobs).toHaveLength(1);
+});
+
+it("closes on navigation and ignores a late submission response after returning to the same task", async () => {
+  const { focus, submitted, jobs } = await renderEditor();
+  fireEvent.click(await openEditorPrelabel());
+  await waitFor(() => expect(submitted).toHaveLength(1));
+  act(() =>
+    runInAction(() => {
+      focus.generation++;
+      focus.busy = true;
+    }),
+  );
+  await waitFor(() => expect(screen.queryByTestId("mzs-prelabel-modal")).toBeNull());
+
+  act(() =>
+    runInAction(() => {
+      focus.busy = false;
+    }),
+  );
+  await openEditorPrelabel();
+  const refreshes = focus.refreshPredictions.mock.calls.length;
+  await act(async () => submitted[0].finish(Response.json({ id: "stale", number: "PL-1" }, { status: 202 })));
+  expect(jobs).toHaveLength(0);
+  expect(focus.refreshPredictions).toHaveBeenCalledTimes(refreshes);
+  expect(screen.queryByTestId("mzs-prelabel-modal")).toBeTruthy();
+
+  act(() =>
+    runInAction(() => {
+      focus.task = { id: 12 };
+      focus.taskGeneration++;
+    }),
+  );
+  await waitFor(() => expect(screen.queryByTestId("mzs-prelabel-modal")).toBeNull());
 });

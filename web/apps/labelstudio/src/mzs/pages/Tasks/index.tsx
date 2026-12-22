@@ -1,7 +1,8 @@
 import { usePermissions } from "../../api/hooks";
 import { LoadingState, NoPermissionState } from "../../components/StateViews";
-import { TaskCenterPanel } from "../../components/TaskCenter/TaskCenterPanel";
+import { TaskCenterContent } from "../../components/TaskCenter/TaskCenterContent";
 import { t } from "../../i18n";
+import layout from "../../ui/layout.module.css";
 
 export const TaskCenterPage = () => {
   const { has, isLoading } = usePermissions();
@@ -9,8 +10,8 @@ export const TaskCenterPage = () => {
   if (!has("jobs.view")) return <NoPermissionState />;
 
   return (
-    <div className="px-4 py-4" data-testid="mzs-task-center-page">
-      <TaskCenterPanel />
+    <div className={layout.pageStack} data-testid="mzs-task-center-page">
+      <TaskCenterContent />
     </div>
   );
 };

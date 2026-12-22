@@ -706,5 +706,5 @@ export const useJob = (id: string | undefined, options: { enabled?: boolean } = 
     retry: false,
     // react-query v4：回调第一个参数是当前数据。
     refetchInterval: (job?: Job) =>
-      job && ["queued", "running", "pausing", "canceling"].includes(job.state) ? 3000 : false,
+      job && ["queued", "running", "pausing", "paused", "canceling"].includes(job.state) ? 3000 : false,
   });

@@ -11,6 +11,23 @@ from django.urls import resolve
         ('GET', '/tasks', True),
         ('GET', '/tasks/', True),
         ('POST', '/tasks', False),
+        ('GET', '/projects', True),
+        ('GET', '/projects/create', True),
+        ('GET', '/projects/123/data/456', True),
+        ('GET', '/models', True),
+        ('GET', '/models/', True),
+        ('GET', '/deliveries', True),
+        ('GET', '/system', True),
+        ('GET', '/system/users', True),
+        ('GET', '/system/roles', True),
+        ('GET', '/system/menus', True),
+        ('GET', '/user/account', True),
+        ('POST', '/user/account', False),
+        ('POST', '/deliveries', False),
+        ('GET', '/api/label_links/', True),
+        ('GET', '/api/label_links.json', True),
+        ('POST', '/api/label_links/', False),
+        ('GET', '/api/label_links/123/', False),
         ('GET', '/health/', True),
         ('POST', '/health/', False),
         ('GET', '/api/version/', True),
@@ -96,6 +113,8 @@ def test_registry_entries_resolve_to_expected_handlers():
 
 
 def _representative_path(route):
+    if route.startswith('^(?:projects(?:/create)?|'):
+        return 'deliveries'
     path = re.sub(r'\(\?P<format>.*?\)', 'json', route)
     if '/jobs/' in route or '/deliveries/' in route:
         path = re.sub(r'\(\?P<pk>.*?\)', '00000000-0000-0000-0000-000000000001', path)
@@ -137,6 +156,37 @@ def test_gate_is_installed_after_jwt():
     assert settings.MIDDLEWARE.index('mzs.access.route_gate.RouteGateMiddleware') == (
         settings.MIDDLEWARE.index('jwt_auth.middleware.JWTAuthenticationMiddleware') + 1
     )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(('role', 'delivery_status'), [('admin', 200), ('annotator', 403), (None, 403)])
+def test_spa_refresh_and_role_scoped_apis(client, settings, django_user_model, role, delivery_status):
+    from mzs.access.models import MemberAccess, Role
+    from mzs.access.services import seed_organization
+    from organizations.models import Organization, OrganizationMember
+
+    settings.MZS_ACCESS_ENFORCED = True
+    organization = Organization.objects.create(title='Route gate')
+    user = django_user_model.objects.create_user(
+        email='route-gate@example.test', password='route-gate-test-password', active_organization=organization
+    )
+    member = OrganizationMember.objects.create(organization=organization, user=user)
+    seed_organization(organization.pk)
+    if role:
+        access, _ = MemberAccess.objects.get_or_create(member=member)
+        access.roles.add(Role.objects.get(organization=organization, key=role))
+    assert client.get('/deliveries').status_code == 302
+    login = client.post('/user/login/', {'email': user.email, 'password': 'route-gate-test-password'})
+    assert login.status_code == 302
+    for path in ('/deliveries', '/system/roles', '/projects/create'):
+        for _ in range(2):
+            response = client.get(path)
+            assert response.status_code == 200, (path, response.status_code, response.get('Location'))
+            assert response['Content-Type'].startswith('text/html')
+    assert client.get('/api/mzs/v1/deliveries').status_code == delivery_status
+    assert client.get('/api/label_links/').status_code == (200 if role else 403)
+    assert client.get('/api/labels/').status_code == 403
+    assert client.post('/api/label_links/').status_code == 403
 
 
 @pytest.mark.django_db

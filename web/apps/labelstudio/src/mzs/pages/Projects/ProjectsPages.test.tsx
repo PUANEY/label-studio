@@ -2,8 +2,9 @@
  * 项目列表、两步新建与设置弹窗的渲染冒烟（mock 模式）。
  */
 
+import { StyleProvider } from "@ant-design/cssinjs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Router } from "react-router-dom";
 import { createMemoryHistory } from "history";
@@ -69,7 +70,10 @@ const renderPage = async (
     ...render(
       <QueryClientProvider client={queryClient}>
         <Router history={history}>
-          <ToastProvider>{node}</ToastProvider>
+          {/* Ant's focus-visible rules hit a selector bug in jsdom when Radix opens a dialog. */}
+          <StyleProvider mock="server">
+            <ToastProvider>{node}</ToastProvider>
+          </StyleProvider>
         </Router>
       </QueryClientProvider>,
     ),
@@ -86,6 +90,7 @@ describe("mzs project pages", () => {
 
   afterEach(() => {
     window.localStorage.removeItem("mzs.api.mode");
+    window.sessionStorage.removeItem("mzs.create-project.draft");
     I18nModule.setLocale(initialLocale);
   });
 
@@ -106,6 +111,8 @@ describe("mzs project pages", () => {
     expect(screen.getByText("标注配置")).toBeTruthy();
     expect(screen.getByText("危险操作")).toBeTruthy();
     expect(screen.getByTestId("mzs-settings-general")).toBeTruthy();
+    await userEvent.click(screen.getByTestId("mzs-settings-tab-prelabel"));
+    expect(await screen.findByTestId("mzs-prelabel-policy-section")).toBeTruthy();
   });
 
   it("returns to the filtered project list using the previous history entry", async () => {
@@ -292,6 +299,128 @@ describe("mzs project pages", () => {
     toastSpy.mockRestore();
   });
 
+  it("saves a settings policy with its own version and leaves binding to the registry", async () => {
+    const { ProjectSettingsModal } = await import("./ProjectSettingsModal");
+    const { mzsKeys } = await import("../../api/hooks");
+    const original = fetch;
+    const policy = {
+      enabled: true,
+      trigger: "manual",
+      display_threshold: 0.35,
+      accept_threshold: 0.9,
+      auto_accept: false,
+      version: 7,
+    };
+    const writes: Array<{ path: string; version: string | null; body: unknown }> = [];
+    globalThis.fetch = (async (input, init) => {
+      const path = String(input);
+      if (init?.method === "PUT") {
+        writes.push({ path, version: new Headers(init.headers).get("If-Match"), body: JSON.parse(String(init.body)) });
+        return Response.json({ ...policy, enabled: false, version: 8 });
+      }
+      if (path.endsWith("/prelabel-policy")) return Response.json(policy);
+      if (path.includes("/models")) return Response.json({ results: [{ id: 11, name: "Bound model" }] });
+      return Response.json({
+        project: { id: 44, title: "Project", version: 92 },
+        model_binding: { model_id: 11 },
+        prelabel_policy: policy,
+      });
+    }) as typeof fetch;
+    try {
+      await renderPage(<ProjectSettingsModal projectId={44} onClose={() => undefined} />, "/", "real", (client) => {
+        client.setQueryData(mzsKeys.access, {
+          permissions: ["projects.view", "projects.change", "prelabel.manage", "models.view", "models.bind"],
+        });
+      });
+      fireEvent.click(await screen.findByTestId("mzs-settings-tab-prelabel"));
+      const enable = await screen.findByRole("switch", { name: "开启智能预标注" });
+      await waitFor(() => expect(enable).toBeEnabled());
+      expect(enable).toHaveAttribute("aria-checked", "true");
+      expect(screen.getByRole("combobox")).toBeDisabled();
+      expect(screen.getAllByRole("switch")[1]).toBeDisabled();
+      fireEvent.click(enable);
+      fireEvent.click(screen.getByTestId("mzs-settings-prelabel-save"));
+      await waitFor(() =>
+        expect(writes).toEqual([
+          {
+            path: expect.stringMatching(/\/projects\/44\/prelabel-policy$/),
+            version: '"7"',
+            body: {
+              enabled: false,
+              trigger: "manual",
+              display_threshold: 0.35,
+              accept_threshold: 0.9,
+              auto_accept: false,
+            },
+          },
+        ]),
+      );
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  it("checks the final label config and uses the returned endpoint revision when creating", async () => {
+    const { CreateProjectPage } = await import("./CreateProjectPage");
+    const { mzsKeys } = await import("../../api/hooks");
+    const original = fetch;
+    const requests: Array<[string, unknown]> = [];
+    window.sessionStorage.setItem(
+      "mzs.create-project.draft",
+      JSON.stringify({ title: "Project", prelabelEnabled: true, modelId: 11, autoAccept: true }),
+    );
+    globalThis.fetch = (async (input, init) => {
+      const path = String(input).split("?")[0];
+      if (init?.method === "POST") requests.push([path, JSON.parse(String(init.body))]);
+      if (path.endsWith("/compatibility"))
+        return Response.json({
+          compatible: true,
+          capabilities: { modes: ["batch"] },
+          endpoint_revision: 19,
+          issues: [],
+          proposed_label_map: { yes: "yes" },
+        });
+      if (path.endsWith("/models")) return Response.json({ results: [{ id: 11, name: "Compatible model" }] });
+      return Response.json({ project: { id: 55, title: "Project" } }, { status: 201 });
+    }) as typeof fetch;
+    try {
+      const { history } = await renderPage(<CreateProjectPage />, "/projects/create", "real", (client) => {
+        client.setQueryData(mzsKeys.access, {
+          permissions: ["projects.create", "prelabel.manage", "models.view", "models.bind"],
+        });
+      });
+      expect(screen.getByRole("switch", { name: "开启智能预标注" })).toBeEnabled();
+      fireEvent.click(screen.getByTestId("mzs-create-next"));
+      const config = '<View><Text name="text" value="$text" /></View>';
+      fireEvent.change(screen.getByTestId("mzs-create-config"), { target: { value: config } });
+      fireEvent.click(screen.getByTestId("mzs-create-submit"));
+      await waitFor(() => expect(history.location.pathname).toBe("/projects/55/data"));
+      expect(requests).toEqual([
+        [expect.stringMatching(/\/models\/11\/compatibility$/), { label_config: config }],
+        [
+          expect.stringMatching(/\/projects$/),
+          {
+            title: "Project",
+            description: "",
+            label_config: config,
+            prelabel: {
+              enabled: true,
+              model_id: 11,
+              label_map: { yes: "yes" },
+              expected_endpoint_revision: 19,
+              trigger: "manual",
+              display_threshold: 0.35,
+              accept_threshold: 0.9,
+              auto_accept: false,
+            },
+          },
+        ],
+      ]);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
   it("keeps the two-step form input and guards unsaved navigation", async () => {
     const { CreateProjectPage } = await import("./CreateProjectPage");
     await renderPage(<CreateProjectPage />, "/projects/create");
@@ -311,6 +440,7 @@ describe("mzs project pages", () => {
 
     // M1：预标注开关锁定为关闭。
     await userEvent.click(screen.getByTestId("mzs-create-prev"));
+    expect(screen.getByTestId("mzs-prelabel-policy-section")).toBeTruthy();
     const toggle = screen.getByLabelText("开启智能预标注");
     expect(toggle.hasAttribute("disabled")).toBe(true);
 

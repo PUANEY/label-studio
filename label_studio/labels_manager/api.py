@@ -15,6 +15,7 @@ from labels_manager.serializers import (
     LabelLinkSerializer,
     LabelSerializer,
 )
+from mzs.access.legacy import enforced, require, scoped_projects
 from rest_framework import views, viewsets
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
@@ -214,18 +215,18 @@ class LabelLinkAPI(viewsets.ModelViewSet):
     )
 
     def get_queryset(self):
-        return (
-            LabelLink.objects.filter(label__organization=self.request.user.active_organization)
-            .annotate(
-                annotations_count=Count(
-                    'project__tasks__annotations',
-                    filter=Q(
-                        project__tasks__annotations__result__icontains=Cast('label__value', output_field=CharField())
-                    ),
-                )
+        links = LabelLink.objects.filter(label__organization=self.request.user.active_organization)
+        if enforced() and self.action == 'list':
+            require(self.request, 'tasks.view', project_id=getattr(self.request, 'embed_project_id', None))
+            links = links.filter(project_id__in=scoped_projects(self.request).values('pk'))
+        return links.annotate(
+            annotations_count=Count(
+                'project__tasks__annotations',
+                filter=Q(
+                    project__tasks__annotations__result__icontains=Cast('label__value', output_field=CharField())
+                ),
             )
-            .order_by('id')
-        )
+        ).order_by('id')
 
     @api_webhook('LABEL_LINK_UPDATED')
     def update(self, request, *args, **kwargs):

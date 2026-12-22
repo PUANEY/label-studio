@@ -2,7 +2,7 @@
  * 项目设置弹窗（对照截图 05、06）：常规 / 标注配置 / 标注界面 / 智能标注 / 危险操作。
  *
  * - 常规、标注配置、标注界面：契约里仍走原生项目 PATCH；mock 模式走定开 mock 的同名扩展端点。
- * - 智能标注：GET/PUT /projects/{id}/prelabel-policy；M1 只能保存关闭态。
+ * - 智能标注：GET/PUT /projects/{id}/prelabel-policy；模型绑定由模型仓库管理。
  * - 危险操作：预览 → 输入项目名确认 → 维护 Job，Job 进度轮询到终态。
  */
 
@@ -14,10 +14,8 @@ import {
   ColorSwatchGroup,
   Input,
   ModalWindow,
-  NumberInput,
   Radio,
   RadioGroup,
-  Select,
   Spinner,
   TextArea,
   Toggle,
@@ -41,15 +39,17 @@ import {
   useUpdateProject,
 } from "../../api/hooks";
 import { ErrorState, LoadingState, useErrorMessage } from "../../components/StateViews";
+import { PrelabelPolicySection, type PrelabelPolicyDraft } from "../../features/prelabel";
+import { Alert, Button as AntButton } from "antd5";
+import { MzsApiError } from "../../api/client";
 import { useI18n, type I18nKey } from "../../i18n";
-import type { Job, PrelabelTrigger, ProjectDetail, ProjectNativeFields, PurgeKind, PurgePreview } from "../../types";
+import type { Job, ProjectDetail, ProjectNativeFields, PurgeKind, PurgePreview } from "../../types";
 import { parseLabels, validateLabelConfig } from "./templates";
 
 type TabKey = "general" | "config" | "interface" | "prelabel" | "danger";
 
 const TABS: TabKey[] = ["general", "config", "interface", "prelabel", "danger"];
 const PURGE_KINDS: PurgeKind[] = ["tasks", "annotations", "predictions"];
-const TRIGGERS: PrelabelTrigger[] = ["import_sync", "manual", "on_open"];
 
 const jobStateKey = (state: Job["state"]) =>
   state === "queued" || state === "running" || state === "pausing" || state === "canceling"
@@ -344,45 +344,42 @@ const PrelabelTab = ({
   const { t } = useI18n();
   const toast = useToast();
   const errorMessage = useErrorMessage();
+  const queryClient = useQueryClient();
   const { has } = usePermissions();
+  const canViewModels = has("models.view");
+  const canEdit = has("projects.change") && has("prelabel.manage");
+  const canAutoAccept = has("prelabel.auto_accept");
   const projectId = detail.project.id;
   const policyQuery = usePrelabelPolicy(projectId);
-  const modelsQuery = useModels({ page_size: 100 }, { enabled: has("models.view") });
-
+  const modelsQuery = useModels({ page_size: 100 }, { enabled: canViewModels });
+  const [edit, setEdit] = useState<{ version: number; value: PrelabelPolicyDraft }>();
+  const [versionConflict, setVersionConflict] = useState(false);
   const policy = policyQuery.data ?? detail.prelabel_policy;
-  const [trigger, setTrigger] = useState<PrelabelTrigger>(policy.trigger);
-  const [displayThreshold, setDisplayThreshold] = useState(policy.display_threshold);
-  const [acceptThreshold, setAcceptThreshold] = useState(policy.accept_threshold);
-  const [autoAccept, setAutoAccept] = useState(policy.auto_accept);
-
-  useEffect(() => {
-    setTrigger(policy.trigger);
-    setDisplayThreshold(policy.display_threshold);
-    setAcceptThreshold(policy.accept_threshold);
-    setAutoAccept(policy.auto_accept);
-    onDirty(false);
-  }, [policy.version]);
-
-  const models = modelsQuery.data?.results ?? [];
+  const modelId = canViewModels ? (detail.model_binding?.model_id ?? null) : null;
+  const value = { ...(edit?.value ?? policy), model_id: modelId };
+  const disabled = !canEdit || !policyQuery.data || updatePolicy.isLoading || versionConflict;
 
   const save = async (): Promise<boolean> => {
+    if (disabled || !edit) return false;
+    const { enabled, trigger, display_threshold, auto_accept, accept_threshold } = edit.value;
+    if (display_threshold < 0 || display_threshold > accept_threshold || accept_threshold > 1) return false;
+    if (auto_accept && !canAutoAccept) {
+      toast?.show({ message: t("error.PERMISSION_DENIED"), type: ToastType.error });
+      return false;
+    }
     try {
-      await updatePolicy.mutateAsync({
+      const saved = await updatePolicy.mutateAsync({
         id: projectId,
-        version: policy.version,
-        policy: {
-          // M1 只能保存关闭态；开启由服务端以 PRELABEL_UNAVAILABLE 拒绝。
-          enabled: false,
-          trigger,
-          display_threshold: displayThreshold,
-          auto_accept: autoAccept,
-          accept_threshold: acceptThreshold,
-        },
+        version: edit.version,
+        policy: { enabled, trigger, display_threshold, auto_accept, accept_threshold },
       });
+      queryClient.setQueryData(mzsKeys.policy(projectId), saved);
+      setEdit(undefined);
       toast?.show({ message: t("settings.saved"), type: ToastType.info });
       onDirty(false);
       return true;
     } catch (error) {
+      if (error instanceof MzsApiError && error.code === "VERSION_CONFLICT") setVersionConflict(true);
       toast?.show({ message: errorMessage(error), type: ToastType.error });
       return false;
     }
@@ -395,104 +392,51 @@ const PrelabelTab = ({
 
   return (
     <div className="mzs-policy" data-testid="mzs-settings-prelabel">
-      <div className="flex items-start justify-between gap-wide">
-        <div className="flex flex-col gap-tightest">
-          <Typography variant="title" size="small">
-            {t("settings.prelabel.title")}
-          </Typography>
-          <span className="text-sm text-neutral-content-subtler">{t("settings.prelabel.hint")}</span>
-        </div>
-        <div className="flex items-center gap-tight">
-          <Toggle checked={false} disabled onChange={() => undefined} aria-label={t("create.prelabel.enable")} />
-          <span className="text-sm text-neutral-content-subtle">{t("settings.prelabel.off")}</span>
-        </div>
+      <div className="flex flex-col gap-tightest">
+        <Typography variant="title" size="small">
+          {t("settings.prelabel.title")}
+        </Typography>
+        <span className="text-sm text-neutral-content-subtler">{t("settings.prelabel.hint")}</span>
       </div>
-
-      <div className="mzs-policy-columns">
-        <div className="flex flex-col gap-normal">
-          <label className="flex flex-col gap-tight text-sm">
-            <span className="font-medium">{t("create.prelabel.model")}</span>
-            <Select
-              value={detail.model_binding?.model_id ?? undefined}
-              disabled
-              placeholder={t("create.prelabel.modelPlaceholder")}
-              options={models.map((model) => ({ value: model.id, label: model.name }))}
-              onChange={() => undefined}
-            />
-            <span className="text-xs text-neutral-content-subtler">{t("create.prelabel.modelHint")}</span>
-          </label>
-
-          <a href="/models" className="text-sm text-primary-content hover:underline" data-external>
-            {t("settings.prelabel.gotoRegistry")}
-          </a>
-
-          <p className="rounded-small bg-primary-background text-primary-content p-tight text-sm" role="note">
-            {models.length === 0 ? t("settings.prelabel.noModel") : t("create.prelabel.m1Notice")}
-          </p>
-        </div>
-        <div className="mzs-policy-trigger flex flex-col">
-          <span className="text-sm font-medium">{t("create.prelabel.trigger")}</span>
-          <RadioGroup
-            name="mzs-settings-trigger"
-            value={trigger}
-            onValueChange={(value) => {
-              setTrigger(value as PrelabelTrigger);
-              onDirty(true);
-            }}
-          >
-            {TRIGGERS.map((item) => (
-              <Radio
-                key={item}
-                value={item}
-                label={t(`create.prelabel.trigger.${item}` as I18nKey)}
-                description={t(`create.prelabel.trigger.${item}.hint` as I18nKey)}
-              />
-            ))}
-          </RadioGroup>
-        </div>
-      </div>
-      <div className="mzs-policy-thresholds">
-        <label className="flex flex-col gap-tight text-sm">
-          <span>{t("create.prelabel.display")}</span>
-          <NumberInput
-            value={displayThreshold}
-            min={0}
-            max={1}
-            step={0.05}
-            precision={2}
-            onValueChange={(value) => {
-              setDisplayThreshold(value ?? 0);
-              onDirty(true);
-            }}
-            data-testid="mzs-settings-display-threshold"
-          />
-        </label>
-        <label className="flex flex-col gap-tight text-sm">
-          <span>{t("create.prelabel.autoAccept")}</span>
-          <NumberInput
-            value={acceptThreshold}
-            min={0}
-            max={1}
-            step={0.05}
-            precision={2}
-            onValueChange={(value) => {
-              setAcceptThreshold(value ?? 0);
-              onDirty(true);
-            }}
-          />
-        </label>
-        <div className="flex items-center min-h-10">
-          <Toggle
-            checked={autoAccept}
-            disabled={!has("prelabel.auto_accept")}
-            onChange={(event) => {
-              setAutoAccept(event.target.checked);
-              onDirty(true);
-            }}
-            label={t("create.prelabel.autoAccept")}
-          />
-        </div>
-      </div>
+      {policyQuery.isError && <ErrorState error={policyQuery.error} onRetry={() => policyQuery.refetch()} />}
+      {versionConflict && (
+        <Alert
+          type="warning"
+          message={t("error.VERSION_CONFLICT")}
+          action={
+            <AntButton
+              loading={policyQuery.isFetching}
+              onClick={async () => {
+                const latest = await policyQuery.refetch();
+                if (!latest.isSuccess) return;
+                setEdit(undefined);
+                setVersionConflict(false);
+                onDirty(false);
+              }}
+            >
+              {t("settings.prelabel.reloadPolicy")}
+            </AntButton>
+          }
+        />
+      )}
+      <PrelabelPolicySection
+        value={value}
+        onChange={(next) => {
+          if (disabled) return;
+          setEdit({ version: edit?.version ?? policy.version, value: next });
+          onDirty(true);
+        }}
+        models={canViewModels ? (modelsQuery.data?.results ?? []) : []}
+        loading={canViewModels && modelsQuery.isLoading}
+        disabled={disabled}
+        canBindModel={false}
+        canAutoAccept={canAutoAccept}
+      />
+      {canViewModels && (
+        <a href="/models" className="text-sm text-primary-content hover:underline" data-external>
+          {t("settings.prelabel.gotoRegistry")}
+        </a>
+      )}
     </div>
   );
 };
@@ -787,7 +731,7 @@ const useProjectSettingsController = ({ projectId, onClose, onProjectSaved }: Pr
   }, []);
 
   const saveAndProceed = async () => {
-    if (!pendingAction || resolvingRef.current || saving || updatePolicy.isPending) return;
+    if (!pendingAction || resolvingRef.current || saving || updatePolicy.isLoading) return;
     resolvingRef.current = true;
     setResolving(true);
     try {
@@ -808,7 +752,7 @@ const useProjectSettingsController = ({ projectId, onClose, onProjectSaved }: Pr
     setDirty,
     save,
     saving,
-    policySaving: updatePolicy.isPending,
+    policySaving: updatePolicy.isLoading,
     updatePolicy,
     registerSave,
     saveProject,
@@ -872,7 +816,13 @@ const ProjectSettingsContent = ({ controller }: { controller: ProjectSettingsCon
           <InterfaceTab detail={detail} onDirty={setDirty} saveProject={saveProject} registerSave={registerSave} />
         )}
         {tab === "prelabel" && (
-          <PrelabelTab updatePolicy={updatePolicy} detail={detail} onDirty={setDirty} registerSave={registerSave} />
+          <PrelabelTab
+            key={detail.project.id}
+            updatePolicy={updatePolicy}
+            detail={detail}
+            onDirty={setDirty}
+            registerSave={registerSave}
+          />
         )}
         {tab === "danger" && <DangerTab detail={detail} registerSave={registerSave} />}
       </div>

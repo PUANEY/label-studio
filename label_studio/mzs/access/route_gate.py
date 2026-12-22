@@ -7,10 +7,12 @@ from django.utils.deprecation import MiddlewareMixin
 # Each entry pins a ResolverMatch.route, handler, and supported methods. Keep
 # this registry explicit even for views with a legacy authorization mixin.
 # A trailing ! marks auth and self-service routes unavailable to embed tokens.
-_ROUTES = r'''
+_ROUTES = r"""
 # Core shell, static assets, and probes
 ^$ | core.views.main | GET
 ^tasks/?$ | core.views.main | GET
+^(?:projects(?:/create)?|projects/[^/]+/data/[^/]+|models|deliveries|system(?:/(?:users|roles|menus))?|user/account(?:/.*)?)/?$ | core.views.main | GET
+^models/ | organizations.views.simple_view | GET
 ^sw\.js$ | core.views.static_file_with_host_resolver.<locals>.serve_file | GET
 ^sw-fallback\.js$ | core.views.static_file_with_host_resolver.<locals>.serve_file | GET
 ^favicon\.ico$ | django.views.generic.base.RedirectView | GET
@@ -147,6 +149,8 @@ api/mzs/v1/projects/(?P<pk>[0-9]{1,19})/prelabel-policy/?$ | mzs.model_registry.
 ^projects/<int:pk>/data/ | data_manager.views.task_page | GET
 ^projects/<int:pk>/data/import | data_manager.views.task_page | GET
 ^projects/<int:pk>/data/export | data_manager.views.task_page | GET
+^api/label_links/$ | labels_manager.api.LabelLinkAPI | GET
+^api/label_links\.(?P<format>[a-z0-9]+)/?$ | labels_manager.api.LabelLinkAPI | GET
 ^api/projects/<int:pk>/export | data_export.api.ExportAPI | GET
 ^api/projects/<int:pk>/export/formats | data_export.api.ExportFormatsListAPI | GET
 ^api/projects/<int:pk>/export/files | data_export.api.ProjectExportFiles | GET
@@ -257,7 +261,7 @@ api/mzs/v1/projects/(?P<pk>[0-9]{1,19})/prelabel-policy/?$ | mzs.model_registry.
 ^api/storages/export/localfiles/<int:pk>/sync | io_storages.localfiles.api.LocalFilesExportStorageSyncAPI | POST
 ^api/storages/export/localfiles/validate | io_storages.localfiles.api.LocalFilesExportStorageValidateAPI | POST
 ^api/storages/export/localfiles/form | io_storages.localfiles.api.LocalFilesExportStorageFormLayoutAPI | GET
-'''
+"""
 
 
 def _build_registry():
