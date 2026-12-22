@@ -1,5 +1,4 @@
-import { Button, Layout, Menu, Skeleton, type MenuProps } from "antd5";
-import { MenuFoldOutlined, MenuUnfoldOutlined } from "ant-design-icons5";
+import { Button, Layout, Menu, MenuFoldOutlined, MenuUnfoldOutlined, Skeleton, type MenuProps } from "../ui/antd";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useAccess, useMzsMode } from "../api/hooks";
@@ -172,7 +171,7 @@ export const Sidebar = ({ collapsed, onToggleCollapsed, mobileOpen, onCloseMobil
       )}
       <Layout.Sider
         className={`${styles.sider} ${mobileOpen ? styles.mobileOpen : ""}`}
-        width={248}
+        width={224}
         collapsedWidth={64}
         collapsed={compact}
         trigger={null}

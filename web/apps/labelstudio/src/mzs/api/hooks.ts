@@ -6,6 +6,7 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
 import { getResolvedMode, mzsRequest, resolveMode, subscribeMode } from "./index";
+import { mzsKeys } from "./keys";
 import type {
   AccessInfo,
   Compatibility,
@@ -43,27 +44,7 @@ import type {
   MenuNode,
 } from "../types";
 
-export const mzsKeys = {
-  all: ["mzs"] as const,
-  access: ["mzs", "access"] as const,
-  preferences: ["mzs", "preferences"] as const,
-  overview: ["mzs", "overview"] as const,
-  projects: (params: ProjectListParams) => ["mzs", "projects", params] as const,
-  project: (id: number) => ["mzs", "project", id] as const,
-  policy: (id: number) => ["mzs", "project", id, "prelabel-policy"] as const,
-  binding: (id: number) => ["mzs", "project", id, "model-binding"] as const,
-  deliveryFormats: (id: number) => ["mzs", "project", id, "delivery-formats"] as const,
-  models: (params: ModelListParams) => ["mzs", "models", params] as const,
-  model: (id: number) => ["mzs", "model", id] as const,
-  modelCheck: (id: number, checkId: string) => ["mzs", "model", id, "check", checkId] as const,
-  deliveries: (params: DeliveryListParams) => ["mzs", "deliveries", params] as const,
-  delivery: (id: string) => ["mzs", "delivery", id] as const,
-  jobs: (params: JobListParams) => ["mzs", "jobs", params] as const,
-  job: (id: string) => ["mzs", "job", id] as const,
-  users: (params: SystemUserListParams) => ["mzs", "system", "users", params] as const,
-  roles: (params: SystemRoleListParams) => ["mzs", "system", "roles", params] as const,
-  menus: (params: SystemMenuListParams) => ["mzs", "system", "menus", params] as const,
-};
+export { mzsKeys } from "./keys";
 
 const request = <T>(method: string, path: string, options: Parameters<typeof mzsRequest>[2] = {}) =>
   mzsRequest<T>(method, path, options).then((response) => response.data);

@@ -1,11 +1,10 @@
-import { Badge, Button, Layout, Popover } from "antd5";
-import { BellOutlined, MenuOutlined } from "ant-design-icons5";
+import { Badge, BellOutlined, Button, Layout, MenuOutlined, Popover } from "../ui/antd";
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import { useLocation } from "react-router-dom";
 import { Breadcrumbs } from "../../components/Breadcrumbs/Breadcrumbs";
 import * as RoutesProviderModule from "../../providers/RoutesProvider";
 import { usePermissions } from "../api/hooks";
-import { TaskCenterPanel, useActiveJobCount } from "../components/TaskCenter/TaskCenterPanel";
+import { TaskCenterContent, useActiveJobCount } from "../components/TaskCenter";
 import { useI18n } from "../i18n";
 import { AccountMenu } from "./AccountMenu";
 import styles from "./shell.module.css";
@@ -75,7 +74,7 @@ export const TopBar = ({ onOpenMobileNav }: { onOpenMobileNav: () => void }) => 
                   }
                 }}
               >
-                <TaskCenterPanel />
+                <TaskCenterContent />
               </div>
             }
             destroyOnHidden

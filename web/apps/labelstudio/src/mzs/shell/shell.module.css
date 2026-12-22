@@ -1,5 +1,5 @@
 .shell {
-  --mzs-topbar-height: 64px;
+  --mzs-topbar-height: 56px;
   --header-height: var(--mzs-topbar-height);
   min-height: 100vh;
   background: var(--mzs-page-bg);
@@ -164,6 +164,8 @@
 .account {
   width: 216px;
   max-width: calc(100vw - 48px);
+  font-size: 14px;
+  line-height: 22px;
 }
 .account .accountRow {
   display: flex;

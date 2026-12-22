@@ -1,8 +1,9 @@
-import { ConfigProvider, theme, type ThemeConfig } from "antd5";
+import { App, ConfigProvider, theme, type ThemeConfig } from "antd5";
 import IconContext from "ant-design-icons5/es/components/Context";
 import enUS from "antd5/locale/en_US";
 import zhCN from "antd5/locale/zh_CN";
-import { useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import styles from "./layout.module.css";
 
 export type MzsAntMode = "light" | "dark";
 export type MzsAntLocale = "zh-CN" | "en-US";
@@ -44,7 +45,8 @@ export const getMzsAntTheme = (mode: MzsAntMode): ThemeConfig => ({
   },
   components: {
     Card: { bodyPadding: 20, bodyPaddingSM: 20 },
-    Layout: { headerHeight: 64, headerPadding: "0 24px" },
+    Layout: { headerHeight: 56, headerPadding: "0 24px" },
+    Popover: { fontSize: 14, lineHeight: 22 / 14 },
     Menu: { itemHeight: 44, itemMarginBlock: 4, itemMarginInline: 8, itemBorderRadius: 8, iconSize: 18 },
     Table: {
       cellPaddingBlock: 12,
@@ -60,12 +62,30 @@ export const getMzsAntTheme = (mode: MzsAntMode): ThemeConfig => ({
 type MzsAntProviderProps = {
   themeMode?: MzsAntMode;
   locale?: MzsAntLocale;
+  nonce?: string;
   children: ReactNode;
 };
 
-export const MzsAntProvider = ({ themeMode, locale = "zh-CN", children }: MzsAntProviderProps) => {
+const OverlayRootContext = createContext<(() => HTMLElement) | undefined>(undefined);
+export const useMzsOverlayContainer = () => useContext(OverlayRootContext);
+
+export const useMzsAntApp = () => {
+  const { message, notification } = App.useApp();
+  return { message, notification };
+};
+
+export const MzsAntProvider = ({ themeMode, locale = "zh-CN", nonce, children }: MzsAntProviderProps) => {
   const initialTheme = useSyncExternalStore(subscribeSystem, authTheme, light);
   const config = useMemo(() => getMzsAntTheme(themeMode ?? initialTheme), [themeMode, initialTheme]);
+  const root = useRef<HTMLDivElement>(null);
+  const getContainer = useCallback(() => root.current ?? document.body, []);
+  const getPopupContainer = useCallback(
+    (trigger?: HTMLElement) =>
+      trigger?.closest<HTMLElement>(".mzs-ant-modal-content, .mzs-ant-drawer-body") ?? getContainer(),
+    [getContainer],
+  );
+  const alerts = useMemo(() => ({ getContainer }), [getContainer]);
+  const csp = useMemo(() => (nonce ? { nonce } : undefined), [nonce]);
 
   return (
     <ConfigProvider
@@ -73,8 +93,17 @@ export const MzsAntProvider = ({ themeMode, locale = "zh-CN", children }: MzsAnt
       iconPrefixCls="mzs-anticon"
       theme={config}
       locale={locale === "zh-CN" ? zhCN : enUS}
+      csp={csp}
+      getPopupContainer={getPopupContainer}
     >
-      <IconContext.Provider value={{ prefixCls: "mzs-anticon" }}>{children}</IconContext.Provider>
+      <IconContext.Provider value={{ prefixCls: "mzs-anticon", csp }}>
+        <OverlayRootContext.Provider value={getContainer}>
+          <App component={false} message={alerts} notification={alerts}>
+            <div ref={root} className={styles.overlayRoot} data-mzs-overlay-root="" />
+            {children}
+          </App>
+        </OverlayRootContext.Provider>
+      </IconContext.Provider>
     </ConfigProvider>
   );
 };

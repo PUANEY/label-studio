@@ -1,9 +1,27 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { Button, Form, Input } from "antd5";
+import { Button, Form, Input, Select } from "./antd";
+import { MzsAntProvider } from "./theme";
 import { DangerConfirm, DataTable, EmptyState, FilterBar, FormModal, PageDrawer, PageHeader, StatusTag } from "./index";
 
 beforeEach(() => {
   globalThis.ShadowRoot ??= window.ShadowRoot;
+  globalThis.HTMLBodyElement ??= window.HTMLBodyElement;
+  globalThis.HTMLHtmlElement ??= window.HTMLHtmlElement;
+});
+
+it("mounts controlled dialogs in the shell overlay root and their Select inside the dialog", async () => {
+  render(
+    <MzsAntProvider locale="en-US">
+      <FormModal open title="Edit model" onCancel={() => {}} onSubmit={() => {}}>
+        <Select aria-label="Provider" options={[{ value: "local", label: "Local" }]} />
+      </FormModal>
+    </MzsAntProvider>,
+  );
+  const dialog = await screen.findByRole("dialog");
+  const overlay = document.querySelector("[data-mzs-overlay-root]");
+  expect(overlay?.contains(dialog)).toBe(true);
+  fireEvent.mouseDown(screen.getByRole("combobox", { name: "Provider" }));
+  await waitFor(() => expect(dialog.querySelector(".mzs-ant-select-dropdown")).toBeInTheDocument());
 });
 
 it("renders a page heading, filter controls, an empty action and a readable status", () => {

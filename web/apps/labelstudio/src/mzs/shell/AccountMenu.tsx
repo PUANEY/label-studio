@@ -1,5 +1,8 @@
-import { Avatar as AntAvatar, Button, Divider, Popover } from "antd5";
 import {
+  Avatar as AntAvatar,
+  Button,
+  Divider,
+  Popover,
   CheckOutlined,
   DesktopOutlined,
   GlobalOutlined,
@@ -7,7 +10,7 @@ import {
   LogoutOutlined,
   RightOutlined,
   UserOutlined,
-} from "ant-design-icons5";
+} from "../ui/antd";
 import { KeyboardIcon, MoonIcon, SunIcon } from "@phosphor-icons/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";

@@ -1,9 +1,26 @@
+.overlayRoot {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  pointer-events: none;
+}
+
+.overlayRoot > * {
+  pointer-events: auto;
+}
+
 .pageStack {
   display: flex;
   flex-direction: column;
   gap: 24px;
   padding: 24px;
   min-inline-size: 0;
+}
+
+@media (max-width: 639px) {
+  .pageStack {
+    padding: 16px;
+  }
 }
 
 .header,

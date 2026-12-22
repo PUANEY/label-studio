@@ -2,6 +2,23 @@ import { type ReactNode, useId } from "react";
 import { ExclamationCircleOutlined } from "ant-design-icons5";
 import { Drawer, type DrawerProps, Form, type FormProps, Modal, type ModalProps, Typography } from "antd5";
 import styles from "./layout.module.css";
+import { useMzsOverlayContainer } from "./theme";
+
+export type ShellOverlayProps = Omit<ModalProps, "getContainer" | "width"> & {
+  width?: ModalProps["width"];
+};
+
+export function ShellOverlay({ width = 920, styles: modalStyles, ...props }: ShellOverlayProps) {
+  const root = useMzsOverlayContainer();
+  return (
+    <Modal
+      {...props}
+      width={width}
+      getContainer={root}
+      styles={{ ...modalStyles, body: { ...modalStyles?.body, maxHeight: "calc(100dvh - 240px)", overflowY: "auto" } }}
+    />
+  );
+}
 
 export type FormModalProps<Values> = Pick<ModalProps, "cancelText" | "okText" | "width"> & {
   open: boolean;
@@ -25,6 +42,7 @@ export function FormModal<Values>({
   children,
   ...modalProps
 }: FormModalProps<Values>) {
+  const root = useMzsOverlayContainer();
   const formId = useId();
   const id = formProps?.id ?? `mzs-form-${formId.replace(/[^\w-]/g, "")}`;
   const blocked = disabled || loading;
@@ -32,6 +50,7 @@ export function FormModal<Values>({
   return (
     <Modal
       {...modalProps}
+      getContainer={root}
       open={open}
       title={title}
       onCancel={loading ? undefined : onCancel}
@@ -81,10 +100,12 @@ export function DangerConfirm({
   onConfirm,
   onCancel,
 }: DangerConfirmProps) {
+  const root = useMzsOverlayContainer();
   const blocked = disabled || loading;
 
   return (
     <Modal
+      getContainer={root}
       open={open}
       title={
         <span className={styles.dialogTitle}>
@@ -112,12 +133,13 @@ export function DangerConfirm({
   );
 }
 
-export type PageDrawerProps = Omit<DrawerProps, "open" | "onClose" | "title"> & {
+export type PageDrawerProps = Omit<DrawerProps, "open" | "onClose" | "title" | "getContainer"> & {
   open: boolean;
   onClose: NonNullable<DrawerProps["onClose"]>;
   title: NonNullable<DrawerProps["title"]>;
 };
 
 export function PageDrawer({ placement = "right", maskClosable = false, ...props }: PageDrawerProps) {
-  return <Drawer placement={placement} maskClosable={maskClosable} {...props} />;
+  const root = useMzsOverlayContainer();
+  return <Drawer placement={placement} maskClosable={maskClosable} {...props} getContainer={root} />;
 }

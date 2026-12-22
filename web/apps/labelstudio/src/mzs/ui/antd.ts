@@ -1,0 +1,38 @@
+// Approved Ant Design 5 entry point for the MZS shell and modules.
+export {
+  Alert,
+  Avatar,
+  Badge,
+  Button,
+  Card,
+  Checkbox,
+  DatePicker,
+  Divider,
+  Dropdown,
+  Form,
+  Input,
+  Layout,
+  Menu,
+  Popover,
+  Select,
+  Skeleton,
+  Space,
+  Spin,
+  Tabs,
+  Tooltip,
+} from "antd5";
+export type { FormInstance, MenuProps, SelectProps, TableColumnsType } from "antd5";
+export {
+  BellOutlined,
+  CheckOutlined,
+  DesktopOutlined,
+  GlobalOutlined,
+  LeftOutlined,
+  LogoutOutlined,
+  MenuFoldOutlined,
+  MenuOutlined,
+  MenuUnfoldOutlined,
+  PlusOutlined,
+  RightOutlined,
+  UserOutlined,
+} from "ant-design-icons5";

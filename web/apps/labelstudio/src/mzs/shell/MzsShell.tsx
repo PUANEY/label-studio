@@ -6,7 +6,8 @@
  * - 页面通过 `useContextComponent()` 提供的右上角上下文操作（项目「新建」、DM 工具等）渲染在顶栏。
  */
 
-import { Layout } from "antd5";
+import { MzsSlotsProvider, type MzsSlots } from "../slots";
+import { Layout } from "../ui/antd";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { MenubarContext } from "../../components/Menubar/Menubar";
 import { usePreferences } from "../api/hooks";
@@ -35,7 +36,9 @@ const PreferencesSync = () => {
   return null;
 };
 
-export const MzsShell = ({ children }: { children: ReactNode }) => {
+const defaultSlots: Readonly<MzsSlots> = {};
+
+export const MzsShell = ({ children, slots = defaultSlots }: { children: ReactNode; slots?: Readonly<MzsSlots> }) => {
   const { t, locale } = useI18n();
   const resolved = useSyncExternalStore(
     subscribeTheme,
@@ -68,8 +71,10 @@ export const MzsShell = ({ children }: { children: ReactNode }) => {
     [pageContext],
   );
 
+  const nonce = document.querySelector<HTMLScriptElement>("#app-settings")?.nonce;
+
   return (
-    <MzsAntProvider themeMode={resolved} locale={locale}>
+    <MzsAntProvider themeMode={resolved} locale={locale} nonce={nonce}>
       <Layout hasSider className={styles.shell} data-testid="mzs-shell">
         <a
           href="#mzs-main"
@@ -92,7 +97,7 @@ export const MzsShell = ({ children }: { children: ReactNode }) => {
           <TopBar onOpenMobileNav={() => setMobileOpen(pathname)} />
           <MenubarContext.Provider value={providerValue}>
             <Layout.Content id="mzs-main" tabIndex={-1} className={styles.content}>
-              {children}
+              <MzsSlotsProvider slots={slots}>{children}</MzsSlotsProvider>
             </Layout.Content>
           </MenubarContext.Provider>
         </Layout>
