@@ -73,10 +73,13 @@ class Roles(AccessView):
             role = self.lookup(self.roles(), pk)
             self.version(role.version)
             data = validated(serializer, request.data, partial=serializer is RoleInput)
-            if role.system and data.get('key', role.key) != role.key:
-                raise AccessError('SYSTEM_ROLE_PROTECTED', 'Built-in role keys cannot change.')
-            if role.system and role.key == 'admin' and (data.get('enabled') is False or 'permission_codes' in data):
-                raise AccessError('SYSTEM_ROLE_PROTECTED', 'Administrator access cannot be disabled or changed.')
+            if role.system:
+                if data.get('key', role.key) != role.key:
+                    raise AccessError('SYSTEM_ROLE_PROTECTED', 'Built-in role keys cannot change.')
+                if data.get('enabled') is False:
+                    raise AccessError('SYSTEM_ROLE_PROTECTED', 'Built-in roles cannot be disabled.')
+                if role.key == 'admin' and 'permission_codes' in data:
+                    raise AccessError('SYSTEM_ROLE_PROTECTED', 'Administrator permissions cannot be changed.')
             if 'key' in data:
                 self.validate_key(data['key'], pk)
             before = self.serialize(role)
