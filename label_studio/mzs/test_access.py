@@ -826,7 +826,7 @@ class AccessTests(TestCase):
         self.assertEqual(system_row.permission, 'custom.system')
         self.assertEqual(system_row.order, 5)
         models_row.refresh_from_db()
-        self.assertEqual(models_row.title_zh, '模型')
+        self.assertEqual(models_row.title_zh, '客户模型')
         self.assertEqual(models_row.permission, 'models.manage')
 
         builtin_data = Menu.objects.get(organization_id=org.pk, key='data__mzs_builtin')
@@ -1036,6 +1036,8 @@ class AccessTests(TestCase):
                 {
                     'organization_id': org.pk,
                     'row_id': custom_data.pk,
+                    'expected_version': custom_data.version,
+                    'expected_after': {'system': True, 'title_zh': '数据接入'},
                     'fields': {'title_zh': '客户数据', 'system': False, 'permission': 'custom.data'},
                 }
             ]
@@ -1162,6 +1164,967 @@ class AccessTests(TestCase):
             )
         }
         self.assertEqual(current, snapshots)
+
+    def _make_custom_data_row(self, org, **overrides):
+        from mzs.access.models import Menu
+
+        values = dict(
+            organization_id=org.pk,
+            key='data',
+            type='directory',
+            parent=None,
+            title_zh='客户数据',
+            title_en='Customer Data',
+            route_key=None,
+            permission='custom.data',
+            order=7,
+            enabled=False,
+            system=False,
+            version=4,
+        )
+        values.update(overrides)
+        return Menu.objects.create(**values)
+
+    def _call_repair_plan(self, plan):
+        import tempfile
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as handle:
+            json.dump(plan, handle)
+            path = handle.name
+        try:
+            out = StringIO()
+            call_command('mzs_menu_legacy_repair', 'repair', '--plan-file', path, stdout=out)
+            return json.loads(out.getvalue())
+        finally:
+            os.unlink(path)
+
+    def test_0018_missing_cutoff_incomplete_later_write_and_shape_are_review_only(self):
+        from django.db.migrations.recorder import MigrationRecorder
+        from mzs.access.models import AccessAudit, Menu
+
+        legacy = self._legacy_0017_module()
+
+        # Missing reliable cutoff: audit and write paths agree on pending only.
+        org1 = self._create_org('NoCutoff')
+        row1 = self._make_custom_data_row(org1)
+        self._pre0017_audit(org1, row1, timezone.now() - timedelta(seconds=10))
+        legacy.upgrade_builtin_menus(
+            global_apps, SimpleNamespace(connection=connection), organization_ids=[org1.pk]
+        )
+        MigrationRecorder(connection).migration_qs.filter(
+            app='mzs', name='0017_menu_directories'
+        ).delete()
+        before1 = {
+            row.pk: self._menu_snapshot(row)
+            for row in Menu.objects.filter(organization_id=org1.pk)
+        }
+        audit_out = StringIO()
+        call_command(
+            'mzs_menu_legacy_repair',
+            'audit',
+            '--organization-id',
+            str(org1.pk),
+            stdout=audit_out,
+        )
+        audit_result = json.loads(audit_out.getvalue())
+        self.assertFalse(audit_result['organizations'][0]['would_auto_restore'])
+        self.assertTrue(audit_result['organizations'][0]['pending_reviews'])
+        self.assertIn('cutoff', audit_result['organizations'][0]['pending_reviews'][0]['reason'])
+        self._run_menu_migration('0018_model_menu_permission', 'repair_existing_builtin_menus')
+        after1 = {
+            row.pk: self._menu_snapshot(row)
+            for row in Menu.objects.filter(organization_id=org1.pk)
+        }
+        self.assertEqual(after1, before1)
+        self.assertFalse(
+            AccessAudit.objects.filter(
+                organization_id=org1.pk, action='menu.migration_0018_repair'
+            ).exists()
+        )
+        self.assertTrue(
+            AccessAudit.objects.filter(
+                organization_id=org1.pk,
+                action='menu.migration_review',
+                object_id=row1.pk,
+            ).exists()
+        )
+
+        # Incomplete pre-0017 evidence is never completed by guessing.
+        org2 = self._create_org('IncompleteEvidence')
+        row2 = self._make_custom_data_row(org2)
+        partial = self._menu_snapshot(row2)
+        partial.pop('permission')
+        audit2 = AccessAudit.objects.create(
+            organization_id=org2.pk,
+            actor=None,
+            action='menu.update',
+            object_id=row2.pk,
+            before=None,
+            after=partial,
+            access_version=row2.version,
+        )
+        AccessAudit.objects.filter(pk=audit2.pk).update(
+            created_at=timezone.now() - timedelta(seconds=10)
+        )
+        cutoff2 = timezone.now() + timedelta(seconds=2)
+        legacy.upgrade_builtin_menus(
+            global_apps, SimpleNamespace(connection=connection), organization_ids=[org2.pk]
+        )
+        row2.refresh_from_db()
+        before2 = self._menu_snapshot(row2)
+        self._run_menu_migration(
+            '0018_model_menu_permission',
+            'repair_existing_builtin_menus',
+            legacy_applied_at=cutoff2,
+        )
+        row2.refresh_from_db()
+        self.assertEqual(self._menu_snapshot(row2), before2)
+        self.assertTrue(row2.system)
+        self.assertEqual(row2.title_zh, '数据接入')
+        self.assertTrue(
+            AccessAudit.objects.filter(
+                organization_id=org2.pk,
+                action='menu.migration_review',
+                object_id=row2.pk,
+            ).exists()
+        )
+
+        # A later write after the 0017 cutoff blocks restoration.
+        org3 = self._create_org('LaterWrite')
+        row3 = self._make_custom_data_row(org3)
+        cutoff3 = timezone.now() + timedelta(seconds=2)
+        self._pre0017_audit(org3, row3, cutoff3 - timedelta(seconds=10))
+        legacy.upgrade_builtin_menus(
+            global_apps, SimpleNamespace(connection=connection), organization_ids=[org3.pk]
+        )
+        row3.refresh_from_db()
+        post = AccessAudit.objects.create(
+            organization_id=org3.pk,
+            actor=self.admin,
+            action='menu.update',
+            object_id=row3.pk,
+            before=self._menu_snapshot(row3),
+            after=self._menu_snapshot(row3),
+            access_version=row3.version,
+        )
+        AccessAudit.objects.filter(pk=post.pk).update(
+            created_at=cutoff3 + timedelta(seconds=2)
+        )
+        before3 = self._menu_snapshot(row3)
+        self._run_menu_migration(
+            '0018_model_menu_permission',
+            'repair_existing_builtin_menus',
+            legacy_applied_at=cutoff3,
+        )
+        row3.refresh_from_db()
+        self.assertEqual(self._menu_snapshot(row3), before3)
+        self.assertTrue(row3.system)
+        self.assertTrue(
+            AccessAudit.objects.filter(
+                organization_id=org3.pk,
+                action='menu.migration_review',
+                object_id=row3.pk,
+            ).exists()
+        )
+
+        # A current row that is not the reproducible old-0017 field diff is
+        # pending confirmation rather than overwritten.
+        org4 = self._create_org('NonReproducible')
+        row4 = self._make_custom_data_row(org4)
+        cutoff4 = timezone.now() + timedelta(seconds=2)
+        self._pre0017_audit(org4, row4, cutoff4 - timedelta(seconds=10))
+        legacy.upgrade_builtin_menus(
+            global_apps, SimpleNamespace(connection=connection), organization_ids=[org4.pk]
+        )
+        row4.refresh_from_db()
+        row4.title_zh = '后来手改'
+        row4.save(update_fields=['title_zh'])
+        before4 = self._menu_snapshot(row4)
+        self._run_menu_migration(
+            '0018_model_menu_permission',
+            'repair_existing_builtin_menus',
+            legacy_applied_at=cutoff4,
+        )
+        row4.refresh_from_db()
+        self.assertEqual(self._menu_snapshot(row4), before4)
+        self.assertEqual(row4.title_zh, '后来手改')
+        self.assertTrue(row4.system)
+        self.assertTrue(
+            AccessAudit.objects.filter(
+                organization_id=org4.pk,
+                action='menu.migration_review',
+                object_id=row4.pk,
+            ).exists()
+        )
+
+    def test_0018_restores_custom_row_type_and_parent_atomically(self):
+        from mzs.access.models import AccessAudit, Menu
+
+        legacy = self._legacy_0017_module()
+
+        # A customer-owned page under a customer directory is restored with its
+        # original row ID, type and parent; normalization ignores it afterwards.
+        org = self._create_org('CustomPageRestore')
+        customer_dir = Menu.objects.create(
+            organization_id=org.pk,
+            key='customer_dir',
+            type='directory',
+            parent=None,
+            title_zh='客户目录',
+            title_en='Customer Dir',
+            route_key=None,
+            permission='custom.dir',
+            order=5,
+            enabled=True,
+            system=False,
+            version=1,
+        )
+        custom_page = Menu.objects.create(
+            organization_id=org.pk,
+            key='projects',
+            type='page',
+            parent=customer_dir,
+            title_zh='客户项目',
+            title_en='Customer Projects',
+            route_key='customer_projects',
+            permission='custom.projects',
+            order=8,
+            enabled=False,
+            system=False,
+            version=3,
+        )
+        cutoff = timezone.now() + timedelta(seconds=2)
+        self._pre0017_audit(org, custom_page, cutoff - timedelta(seconds=10))
+        legacy.upgrade_builtin_menus(
+            global_apps, SimpleNamespace(connection=connection), organization_ids=[org.pk]
+        )
+        custom_page.refresh_from_db()
+        self.assertTrue(custom_page.system)
+        self.assertEqual(custom_page.title_zh, '客户项目')
+        self.assertEqual(custom_page.route_key, 'customer_projects')
+        self._run_menu_migration(
+            '0018_model_menu_permission',
+            'repair_existing_builtin_menus',
+            legacy_applied_at=cutoff,
+        )
+        custom_page.refresh_from_db()
+        self.assertFalse(custom_page.system)
+        self.assertEqual(custom_page.type, 'page')
+        self.assertEqual(custom_page.parent_id, customer_dir.pk)
+        self.assertEqual(custom_page.title_zh, '客户项目')
+        self.assertEqual(custom_page.route_key, 'customer_projects')
+        self.assertEqual(custom_page.permission, 'custom.projects')
+        self.assertEqual(custom_page.order, 8)
+        self.assertFalse(custom_page.enabled)
+        builtin_projects = Menu.objects.get(
+            organization_id=org.pk, key='projects__mzs_builtin', system=True
+        )
+        self.assertIsNotNone(builtin_projects.parent_id)
+        self.assertEqual(
+            AccessAudit.objects.filter(
+                organization_id=org.pk,
+                action='menu.migration_0018_repair',
+                object_id=custom_page.pk,
+            ).count(),
+            1,
+        )
+
+        # Missing restored parent => whole row pending, no half restoration.
+        org2 = self._create_org('MissingRestoreParent')
+        row2 = self._make_custom_data_row(org2)
+        cutoff2 = timezone.now() + timedelta(seconds=2)
+        evidence2 = self._menu_snapshot(row2)
+        evidence2['parent_id'] = 999999
+        audit2 = AccessAudit.objects.create(
+            organization_id=org2.pk,
+            actor=None,
+            action='menu.update',
+            object_id=row2.pk,
+            before=None,
+            after=evidence2,
+            access_version=row2.version,
+        )
+        AccessAudit.objects.filter(pk=audit2.pk).update(
+            created_at=cutoff2 - timedelta(seconds=10)
+        )
+        legacy.upgrade_builtin_menus(
+            global_apps, SimpleNamespace(connection=connection), organization_ids=[org2.pk]
+        )
+        row2.refresh_from_db()
+        before2 = self._menu_snapshot(row2)
+        self._run_menu_migration(
+            '0018_model_menu_permission',
+            'repair_existing_builtin_menus',
+            legacy_applied_at=cutoff2,
+        )
+        row2.refresh_from_db()
+        self.assertEqual(self._menu_snapshot(row2), before2)
+        self.assertTrue(row2.system)
+        self.assertEqual(row2.title_zh, '数据接入')
+        review2 = AccessAudit.objects.filter(
+            organization_id=org2.pk,
+            action='menu.migration_review',
+            object_id=row2.pk,
+        ).latest('pk')
+        self.assertIn('parent', review2.after['reason'])
+
+        # Restored parent cycle => both rows pending, neither partially restored.
+        org3 = self._create_org('RestoreCycle')
+        page_a = Menu.objects.create(
+            organization_id=org3.pk,
+            key='projects',
+            type='page',
+            parent=None,
+            title_zh='客户项目',
+            title_en='Customer Projects',
+            route_key='customer_projects',
+            permission='custom.projects',
+            order=8,
+            enabled=False,
+            system=False,
+            version=2,
+        )
+        page_b = Menu.objects.create(
+            organization_id=org3.pk,
+            key='models',
+            type='page',
+            parent=None,
+            title_zh='客户模型',
+            title_en='Customer Models',
+            route_key='customer_models',
+            permission='custom.models',
+            order=9,
+            enabled=False,
+            system=False,
+            version=2,
+        )
+        page_a.parent = page_b
+        page_a.save(update_fields=['parent'])
+        page_b.parent = page_a
+        page_b.save(update_fields=['parent'])
+        cutoff3 = timezone.now() + timedelta(seconds=2)
+        self._pre0017_audit(org3, page_a, cutoff3 - timedelta(seconds=10))
+        self._pre0017_audit(org3, page_b, cutoff3 - timedelta(seconds=10))
+        legacy.upgrade_builtin_menus(
+            global_apps, SimpleNamespace(connection=connection), organization_ids=[org3.pk]
+        )
+        page_a.refresh_from_db()
+        page_b.refresh_from_db()
+        before_a = self._menu_snapshot(page_a)
+        before_b = self._menu_snapshot(page_b)
+        self._run_menu_migration(
+            '0018_model_menu_permission',
+            'repair_existing_builtin_menus',
+            legacy_applied_at=cutoff3,
+        )
+        page_a.refresh_from_db()
+        page_b.refresh_from_db()
+        self.assertEqual(self._menu_snapshot(page_a), before_a)
+        self.assertEqual(self._menu_snapshot(page_b), before_b)
+        self.assertTrue(page_a.system and page_b.system)
+        reviews3 = AccessAudit.objects.filter(
+            organization_id=org3.pk,
+            action='menu.migration_review',
+            object_id__in=[page_a.pk, page_b.pk],
+        )
+        self.assertEqual(reviews3.count(), 2)
+        self.assertTrue(all('cycle' in item.after['reason'] for item in reviews3))
+
+    def test_0018_identity_conflict_reports_all_ids_and_skips_org_writes(self):
+        from mzs.access.models import AccessAudit, Menu
+
+        legacy = self._legacy_0017_module()
+        org = self._create_org('OrgConflictAtomic')
+        custom_data = self._make_custom_data_row(org)
+        cutoff = timezone.now() + timedelta(seconds=2)
+        self._pre0017_audit(org, custom_data, cutoff - timedelta(seconds=10))
+        legacy.upgrade_builtin_menus(
+            global_apps, SimpleNamespace(connection=connection), organization_ids=[org.pk]
+        )
+        custom_data.refresh_from_db()
+        standard_models = Menu.objects.get(organization_id=org.pk, key='models')
+        extra_models = Menu.objects.create(
+            organization_id=org.pk,
+            key='custom_models',
+            type='page',
+            parent=None,
+            title_zh='冲突模型',
+            title_en='Conflict Models',
+            route_key='models',
+            permission='models.view',
+            order=99,
+            enabled=True,
+            system=True,
+            version=1,
+        )
+        before = {
+            row.pk: self._menu_snapshot(row)
+            for row in Menu.objects.filter(organization_id=org.pk)
+        }
+        self._run_menu_migration(
+            '0018_model_menu_permission',
+            'repair_existing_builtin_menus',
+            legacy_applied_at=cutoff,
+        )
+        after = {
+            row.pk: self._menu_snapshot(row)
+            for row in Menu.objects.filter(organization_id=org.pk)
+        }
+        self.assertEqual(after, before)
+        self.assertTrue(custom_data.system)
+        self.assertEqual(custom_data.title_zh, '数据接入')
+        reviews = AccessAudit.objects.filter(
+            organization_id=org.pk,
+            action='menu.migration_review',
+            object_id__in=[standard_models.pk, extra_models.pk],
+        )
+        self.assertEqual(reviews.count(), 2)
+        reasons = ' '.join(item.after['reason'] for item in reviews)
+        self.assertIn(str(standard_models.pk), reasons)
+        self.assertIn(str(extra_models.pk), reasons)
+        self.assertFalse(
+            AccessAudit.objects.filter(
+                organization_id=org.pk, action='menu.migration_0018_repair'
+            ).exists()
+        )
+
+    def test_0018_permission_source_is_chronological_and_manual_replay_does_not_revert(self):
+        from mzs.access.models import AccessAudit, Menu
+
+        # Default seed followed by explicit edits away and back to manage is
+        # explicit history, not still-default provenance.
+        org = self._create_org('ExplicitBackToManage')
+        rows = self._seed_legacy_builtin_rows(org)
+        models_row = rows['models']
+        AccessAudit.objects.create(
+            organization_id=org.pk,
+            actor=None,
+            action='menu.seed_default',
+            object_id=models_row.pk,
+            before=None,
+            after=self._menu_snapshot(models_row),
+            access_version=models_row.version,
+        )
+        AccessAudit.objects.create(
+            organization_id=org.pk,
+            actor=self.admin,
+            action='menu.update',
+            object_id=models_row.pk,
+            before={'permission': 'models.manage'},
+            after={'permission': 'models.bind'},
+            access_version=models_row.version,
+        )
+        AccessAudit.objects.create(
+            organization_id=org.pk,
+            actor=self.admin,
+            action='menu.update',
+            object_id=models_row.pk,
+            before={'permission': 'models.bind'},
+            after={'permission': 'models.manage'},
+            access_version=models_row.version,
+        )
+        cutoff = timezone.now() + timedelta(seconds=2)
+        self._run_menu_migration(
+            '0018_model_menu_permission',
+            'repair_existing_builtin_menus',
+            legacy_applied_at=cutoff,
+        )
+        models_row.refresh_from_db()
+        self.assertEqual(models_row.permission, 'models.manage')
+        self.assertTrue(
+            AccessAudit.objects.filter(
+                organization_id=org.pk,
+                action='menu.migration_review',
+                object_id=models_row.pk,
+            ).exists()
+        )
+
+        # A manual confirmation to view wins over the historical default seed;
+        # replaying 0019 later must not revert it or write another journal.
+        org2 = self._create_org('ManualReplay')
+        rows2 = self._seed_legacy_builtin_rows(org2)
+        models2 = rows2['models']
+        seed_audit = AccessAudit.objects.create(
+            organization_id=org2.pk,
+            actor=None,
+            action='menu.seed_default',
+            object_id=models2.pk,
+            before=None,
+            after=self._menu_snapshot(models2),
+            access_version=models2.version,
+        )
+        AccessAudit.objects.filter(pk=seed_audit.pk).update(
+            created_at=timezone.now() - timedelta(seconds=10)
+        )
+        cutoff2 = timezone.now() + timedelta(seconds=2)
+        plan = {
+            'repairs': [
+                {
+                    'organization_id': org2.pk,
+                    'row_id': models2.pk,
+                    'expected_version': models2.version,
+                    'expected_after': {'permission': 'models.manage'},
+                    'fields': {'permission': 'models.view'},
+                }
+            ]
+        }
+        self._call_repair_plan(plan)
+        models2.refresh_from_db()
+        self.assertEqual(models2.permission, 'models.view')
+        version_after_plan = models2.version
+        manual_journal = AccessAudit.objects.filter(
+            organization_id=org2.pk,
+            object_id=models2.pk,
+            action='menu.migration_manual_repair',
+        ).latest('pk')
+        AccessAudit.objects.filter(pk=manual_journal.pk).update(
+            created_at=cutoff2 + timedelta(seconds=2)
+        )
+        snapshot_before_replay = {
+            row.pk: self._menu_snapshot(row)
+            for row in Menu.objects.filter(organization_id=org2.pk)
+        }
+        journal_count = AccessAudit.objects.filter(
+            organization_id=org2.pk, action='menu.migration_0019_repair'
+        ).count()
+        self._run_menu_migration(
+            '0019_menu_legacy_repair',
+            'repair_legacy_0017_damage',
+            legacy_applied_at=cutoff2,
+        )
+        snapshot_after_replay = {
+            row.pk: self._menu_snapshot(row)
+            for row in Menu.objects.filter(organization_id=org2.pk)
+        }
+        self.assertEqual(snapshot_after_replay, snapshot_before_replay)
+        models2.refresh_from_db()
+        self.assertEqual(models2.permission, 'models.view')
+        self.assertEqual(models2.version, version_after_plan)
+        self.assertEqual(
+            AccessAudit.objects.filter(
+                organization_id=org2.pk, action='menu.migration_0019_repair'
+            ).count(),
+            journal_count,
+        )
+
+        # A no-op manual plan explicitly confirming models.manage also beats a
+        # historical default seed on a later 0019 replay.
+        org3 = self._create_org('ConfirmKeepManage')
+        rows3 = self._seed_legacy_builtin_rows(org3)
+        models3 = rows3['models']
+        seed3 = AccessAudit.objects.create(
+            organization_id=org3.pk,
+            actor=None,
+            action='menu.seed_default',
+            object_id=models3.pk,
+            before=None,
+            after=self._menu_snapshot(models3),
+            access_version=models3.version,
+        )
+        AccessAudit.objects.filter(pk=seed3.pk).update(
+            created_at=timezone.now() - timedelta(seconds=10)
+        )
+        cutoff3 = timezone.now() + timedelta(seconds=2)
+        confirm_result = self._call_repair_plan(
+            {
+                'repairs': [
+                    {
+                        'organization_id': org3.pk,
+                        'row_id': models3.pk,
+                        'expected_version': models3.version,
+                        'expected_after': {'permission': 'models.manage'},
+                        'fields': {'permission': 'models.manage'},
+                    }
+                ]
+            }
+        )
+        self.assertEqual(confirm_result['changed'][0]['action'], 'confirmed_noop')
+        self._run_menu_migration(
+            '0019_menu_legacy_repair',
+            'repair_legacy_0017_damage',
+            legacy_applied_at=cutoff3,
+        )
+        models3.refresh_from_db()
+        self.assertEqual(models3.permission, 'models.manage')
+
+    def test_menu_repair_plan_validates_version_after_and_stale_rollback(self):
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+        from mzs.access.models import AccessAudit, Menu
+
+        org = self._create_org('PlanValidation')
+        row = Menu.objects.create(
+            organization_id=org.pk,
+            key='custom',
+            type='page',
+            parent=None,
+            title_zh='原',
+            title_en='Orig',
+            route_key='custom',
+            permission='custom.view',
+            order=5,
+            enabled=True,
+            system=False,
+            version=3,
+        )
+        base = {
+            'organization_id': org.pk,
+            'row_id': row.pk,
+            'fields': {'title_zh': '新'},
+        }
+        with self.assertRaises(CommandError):
+            self._call_repair_plan({'repairs': [base]})
+        with self.assertRaises(CommandError):
+            self._call_repair_plan(
+                {'repairs': [{**base, 'expected_version': row.version + 1}]}
+            )
+        with self.assertRaises(CommandError):
+            self._call_repair_plan(
+                {
+                    'repairs': [
+                        {
+                            **base,
+                            'expected_version': row.version,
+                            'expected_after': {'title_zh': '不对'},
+                        }
+                    ]
+                }
+            )
+        row.refresh_from_db()
+        self.assertEqual(row.title_zh, '原')
+        self.assertEqual(row.version, 3)
+        result = self._call_repair_plan(
+            {
+                'repairs': [
+                    {
+                        **base,
+                        'expected_version': row.version,
+                        'expected_after': {'title_zh': '原'},
+                    }
+                ]
+            }
+        )
+        self.assertEqual(len(result['changed']), 1)
+        row.refresh_from_db()
+        self.assertEqual(row.title_zh, '新')
+        self.assertEqual(row.version, 4)
+        journal = AccessAudit.objects.get(
+            organization_id=org.pk,
+            object_id=row.pk,
+            action='menu.migration_manual_repair',
+        )
+        # A later write makes rollback reject rather than overwrite it.
+        row.title_zh = '后续手改'
+        row.version += 1
+        row.save(update_fields=['title_zh', 'version'])
+        with self.assertRaises(CommandError):
+            call_command(
+                'mzs_menu_legacy_repair',
+                'rollback',
+                '--journal-id',
+                str(journal.pk),
+                stdout=StringIO(),
+            )
+        row.refresh_from_db()
+        self.assertEqual(row.title_zh, '后续手改')
+        self.assertEqual(row.version, 5)
+
+        # Two journals on one row roll back in reverse order and only deltas.
+        org2 = self._create_org('ReverseRollback')
+        row2 = Menu.objects.create(
+            organization_id=org2.pk,
+            key='custom2',
+            type='page',
+            parent=None,
+            title_zh='A',
+            title_en='A',
+            route_key='custom2',
+            permission='p1',
+            order=1,
+            enabled=True,
+            system=False,
+            version=1,
+        )
+        j1_before = self._menu_snapshot(row2)
+        j1_after = {**j1_before, 'permission': 'p2', 'version': 2}
+        j1 = AccessAudit.objects.create(
+            organization_id=org2.pk,
+            actor=None,
+            action='menu.migration_manual_repair',
+            object_id=row2.pk,
+            before=j1_before,
+            after=j1_after,
+            access_version=0,
+        )
+        j2_before = dict(j1_after)
+        j2_after = {**j2_before, 'title_zh': 'B', 'version': 3}
+        j2 = AccessAudit.objects.create(
+            organization_id=org2.pk,
+            actor=None,
+            action='menu.migration_manual_repair',
+            object_id=row2.pk,
+            before=j2_before,
+            after=j2_after,
+            access_version=0,
+        )
+        for field, value in j2_after.items():
+            setattr(row2, field, value)
+        row2.save()
+        call_command(
+            'mzs_menu_legacy_repair',
+            'rollback',
+            '--journal-id',
+            str(j1.pk),
+            '--journal-id',
+            str(j2.pk),
+            stdout=StringIO(),
+        )
+        row2.refresh_from_db()
+        self.assertEqual(row2.title_zh, 'A')
+        self.assertEqual(row2.permission, 'p1')
+        self.assertEqual(row2.version, 1)
+
+    def test_menu_repair_plan_conflict_and_cycle_fail_without_partial_changes(self):
+        from django.core.management.base import CommandError
+        from mzs.access.models import AccessAudit, Menu
+
+        org = self._create_org('PlanConflictAtomic')
+        row1 = Menu.objects.create(
+            organization_id=org.pk,
+            key='models',
+            type='page',
+            parent=None,
+            title_zh='模型',
+            title_en='Models',
+            route_key='models',
+            permission='models.view',
+            order=31,
+            enabled=True,
+            system=True,
+            version=1,
+        )
+        row2 = Menu.objects.create(
+            organization_id=org.pk,
+            key='custom_models',
+            type='page',
+            parent=None,
+            title_zh='冲突',
+            title_en='Conflict',
+            route_key='models',
+            permission='models.view',
+            order=32,
+            enabled=True,
+            system=True,
+            version=1,
+        )
+        row3 = Menu.objects.create(
+            organization_id=org.pk,
+            key='custom_note',
+            type='page',
+            parent=None,
+            title_zh='原',
+            title_en='Orig',
+            route_key='custom_note',
+            permission=None,
+            order=50,
+            enabled=True,
+            system=False,
+            version=2,
+        )
+        before = {
+            row.pk: self._menu_snapshot(row)
+            for row in Menu.objects.filter(organization_id=org.pk)
+        }
+        with self.assertRaises(CommandError):
+            self._call_repair_plan(
+                {
+                    'repairs': [
+                        {
+                            'organization_id': org.pk,
+                            'row_id': row3.pk,
+                            'expected_version': row3.version,
+                            'expected_after': {'title_zh': '原'},
+                            'fields': {'title_zh': '不应提交'},
+                        }
+                    ]
+                }
+            )
+        after = {
+            row.pk: self._menu_snapshot(row)
+            for row in Menu.objects.filter(organization_id=org.pk)
+        }
+        self.assertEqual(after, before)
+        self.assertFalse(
+            AccessAudit.objects.filter(
+                organization_id=org.pk, action='menu.migration_manual_repair'
+            ).exists()
+        )
+
+        org2 = self._create_org('PlanCycleAtomic')
+        parent = Menu.objects.create(
+            organization_id=org2.pk,
+            key='parent',
+            type='directory',
+            parent=None,
+            title_zh='父',
+            title_en='Parent',
+            route_key=None,
+            permission=None,
+            order=1,
+            enabled=True,
+            system=False,
+            version=1,
+        )
+        child = Menu.objects.create(
+            organization_id=org2.pk,
+            key='child',
+            type='page',
+            parent=parent,
+            title_zh='子',
+            title_en='Child',
+            route_key='child',
+            permission=None,
+            order=2,
+            enabled=True,
+            system=False,
+            version=1,
+        )
+        before2 = {
+            row.pk: self._menu_snapshot(row)
+            for row in Menu.objects.filter(organization_id=org2.pk)
+        }
+        with self.assertRaises(CommandError):
+            self._call_repair_plan(
+                {
+                    'repairs': [
+                        {
+                            'organization_id': org2.pk,
+                            'row_id': parent.pk,
+                            'expected_version': parent.version,
+                            'expected_after': {'parent_id': None},
+                            'fields': {'parent_id': child.pk},
+                        }
+                    ]
+                }
+            )
+        after2 = {
+            row.pk: self._menu_snapshot(row)
+            for row in Menu.objects.filter(organization_id=org2.pk)
+        }
+        self.assertEqual(after2, before2)
+
+    def test_menu_rollback_created_row_consumed_and_rejects_cycle(self):
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+        from mzs.access.models import AccessAudit, Menu
+
+        org = self._create_org('CreatedRowRollback')
+        m0017 = importlib.import_module('mzs.migrations.0017_menu_directories')
+        m0017.upgrade_builtin_menus(
+            global_apps,
+            SimpleNamespace(connection=connection),
+            journal_action='menu.migration_0018_repair',
+            organization_ids=[org.pk],
+        )
+        data_row = Menu.objects.get(organization_id=org.pk, key='data')
+        data_journal = AccessAudit.objects.filter(
+            organization_id=org.pk,
+            object_id=data_row.pk,
+            action='menu.migration_0018_repair',
+        ).first()
+        with self.assertRaises(CommandError):
+            call_command(
+                'mzs_menu_legacy_repair',
+                'rollback',
+                '--journal-id',
+                str(data_journal.pk),
+                stdout=StringIO(),
+            )
+        self.assertTrue(Menu.objects.filter(pk=data_row.pk).exists())
+
+        home_row = Menu.objects.get(organization_id=org.pk, key='home')
+        home_journal = AccessAudit.objects.filter(
+            organization_id=org.pk,
+            object_id=home_row.pk,
+            action='menu.migration_0018_repair',
+        ).first()
+        call_command(
+            'mzs_menu_legacy_repair',
+            'rollback',
+            '--journal-id',
+            str(home_journal.pk),
+            stdout=StringIO(),
+        )
+        self.assertFalse(Menu.objects.filter(pk=home_row.pk).exists())
+        consumed = AccessAudit.objects.filter(
+            organization_id=org.pk,
+            action='menu.migration_rollback',
+            object_id=home_row.pk,
+        ).latest('pk')
+        self.assertEqual(consumed.after['consumed_journal_id'], home_journal.pk)
+        with self.assertRaises(CommandError):
+            call_command(
+                'mzs_menu_legacy_repair',
+                'rollback',
+                '--journal-id',
+                str(home_journal.pk),
+                stdout=StringIO(),
+            )
+
+        # Rollback validates the final candidate graph before committing.
+        org2 = self._create_org('RollbackCycle')
+        parent = Menu.objects.create(
+            organization_id=org2.pk,
+            key='parent',
+            type='directory',
+            parent=None,
+            title_zh='父',
+            title_en='Parent',
+            route_key=None,
+            permission=None,
+            order=1,
+            enabled=True,
+            system=False,
+            version=2,
+        )
+        child = Menu.objects.create(
+            organization_id=org2.pk,
+            key='child',
+            type='page',
+            parent=parent,
+            title_zh='子',
+            title_en='Child',
+            route_key='child',
+            permission=None,
+            order=2,
+            enabled=True,
+            system=False,
+            version=1,
+        )
+        before_journal = {**self._menu_snapshot(parent), 'parent_id': child.pk, 'version': 1}
+        after_journal = {**self._menu_snapshot(parent), 'parent_id': None, 'version': 2}
+        journal = AccessAudit.objects.create(
+            organization_id=org2.pk,
+            actor=None,
+            action='menu.migration_manual_repair',
+            object_id=parent.pk,
+            before=before_journal,
+            after=after_journal,
+            access_version=0,
+        )
+        with self.assertRaises(CommandError):
+            call_command(
+                'mzs_menu_legacy_repair',
+                'rollback',
+                '--journal-id',
+                str(journal.pk),
+                stdout=StringIO(),
+            )
+        parent.refresh_from_db()
+        self.assertIsNone(parent.parent_id)
+        self.assertEqual(parent.version, 2)
 
     def test_task_admin_sees_model_menu_and_can_read_but_not_create_models(self):
         from mzs.access.models import MemberAccess, Role

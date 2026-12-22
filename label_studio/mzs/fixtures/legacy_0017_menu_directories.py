@@ -30,55 +30,77 @@ BUILTIN_MENUS = (
          title_zh='菜单管理', title_en='Menus', order=93, parent_key='system'),
 )
 
-def upgrade_builtin_menus(apps, schema_editor):
+
+def upgrade_builtin_menus(apps, schema_editor, *, organization_ids=None):
     using = schema_editor.connection.alias
     Organization = apps.get_model('organizations', 'Organization')
     Menu = apps.get_model('mzs', 'Menu')
-    organization_ids = list(Organization.objects.using(using).values_list('pk', flat=True))
-
+    if organization_ids is None:
+        organization_ids = list(
+            Organization.objects.using(using).values_list('pk', flat=True)
+        )
     for organization_id in organization_ids:
         nodes = {}
         for spec in BUILTIN_MENUS:
-            node = Menu.objects.using(using).filter(
-                organization_id=organization_id, key=spec['key']
-            ).first()
-            if node is None:
-                node = Menu.objects.using(using).create(
-                    organization_id=organization_id,
-                    key=spec['key'],
-                    type=spec['menu_type'],
-                    title_zh=spec['title_zh'],
-                    title_en=spec['title_en'],
-                    route_key=spec['route_key'],
-                    permission=spec['permission'],
-                    order=spec['order'],
-                    enabled=True,
-                    system=True,
-                    version=1,
-                )
-            else:
-                node.type = spec['menu_type']
-                node.title_zh = spec['title_zh']
-                node.title_en = spec['title_en']
-                node.route_key = spec['route_key']
-                node.permission = node.permission if node.permission is not None else spec['permission']
-                node.order = spec['order']
-                node.enabled = True
-                node.system = True
-                node.version += 1
-                node.save()
-            nodes[spec['key']] = node
+            key = spec['key']
+            menu_type = spec['menu_type']
+            title_zh = spec['title_zh']
+            title_en = spec['title_en']
+            permission = spec['permission']
+            parent_key = spec['parent_key']
+            route_key = spec['route_key']
+            order = spec['order']
+            parent = nodes.get(parent_key) if parent_key else None
+            parent_id = parent.pk if parent is not None else None
+            node, created = Menu.objects.using(using).get_or_create(
+                organization_id=organization_id,
+                key=key,
+                defaults={
+                    'type': menu_type,
+                    'parent': parent,
+                    'title_zh': title_zh,
+                    'title_en': title_en,
+                    'route_key': route_key,
+                    'permission': permission,
+                    'order': order,
+                    'enabled': True,
+                    'system': True,
+                },
+            )
+            if not created:
+                if menu_type == 'directory':
+                    updates = {
+                        'type': 'directory',
+                        'parent_id': parent_id,
+                        'title_zh': title_zh,
+                        'title_en': title_en,
+                        'route_key': None,
+                        'permission': None,
+                        'order': order,
+                        'enabled': True,
+                    }
+                else:
+                    # Preserve existing page titles and access-control fields; only
+                    # repair the built-in structure and ordering in place.
+                    updates = {
+                        'type': 'page',
+                        'parent_id': parent_id,
+                        'order': order,
+                        'route_key': node.route_key or route_key,
+                        'permission': node.permission if node.permission is not None else permission,
+                    }
+                updates['system'] = True
+                changed = []
+                for field, value in updates.items():
+                    if getattr(node, field) != value:
+                        setattr(node, field, value)
+                        changed.append(field)
+                if changed:
+                    node.version += 1
+                    node.save(update_fields=[*changed, 'version'])
+            nodes[key] = node
 
-        for spec in BUILTIN_MENUS:
-            node = nodes[spec['key']]
-            parent = nodes.get(spec['parent_key']) if spec['parent_key'] else None
-            if node.parent_id != (parent.pk if parent else None):
-                node.parent = parent
-                node.version += 1
-                node.save(update_fields=['parent', 'version'])
 
 class Migration(migrations.Migration):
     dependencies = [('mzs', '0016_demo_seed_row')]
-    operations = [
-        migrations.RunPython(upgrade_builtin_menus, migrations.RunPython.noop),
-    ]
+    operations = [migrations.RunPython(upgrade_builtin_menus, migrations.RunPython.noop)]

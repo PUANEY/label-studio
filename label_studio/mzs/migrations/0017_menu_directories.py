@@ -91,7 +91,7 @@ def _available_key(Menu, organization_id, using, desired):
     return key
 
 
-def _resolve_builtin_identities(organization_id, rows, confirmed_for_org):
+def _resolve_builtin_identities(organization_id, rows, confirmed_for_org, *, excluded_row_ids=None):
     """Resolve every built-in identity before any write.
 
     Exact key matches are only accepted when their type/route evidence does not
@@ -99,13 +99,18 @@ def _resolve_builtin_identities(organization_id, rows, confirmed_for_org):
     unclaimed row.  Duplicate routes, swapped key/route rows, and unmatched
     system rows are all reported with organization and row IDs.
     """
+    excluded_row_ids = set(excluded_row_ids or [])
     specs_by_key = {spec['key']: spec for spec in BUILTIN_MENUS}
     page_specs_by_route = {
         spec['route_key']: spec for spec in BUILTIN_MENUS if spec['menu_type'] == 'page'
     }
     rows_by_pk = {row.pk: row for row in rows}
-    rows_by_key = {row.key: row for row in rows if row.system}
-    system_rows = [row for row in rows if row.system]
+    rows_by_key = {
+        row.key: row for row in rows if row.system and row.pk not in excluded_row_ids
+    }
+    system_rows = [
+        row for row in rows if row.system and row.pk not in excluded_row_ids
+    ]
     conflicts = []
     conflict_seen = set()
     claimed = {}
@@ -170,6 +175,25 @@ def _resolve_builtin_identities(organization_id, rows, confirmed_for_org):
             continue
         claimed[row.pk] = spec['key']
         mapping[spec['key']] = row
+
+    # Duplicate page routes are an organization-level conflict even when one of
+    # the rows already claimed the standard key.  Report every related row ID.
+    for spec in BUILTIN_MENUS:
+        if spec['menu_type'] != 'page':
+            continue
+        route_rows = []
+        seen_route_ids = set()
+        for row in candidate_rows:
+            if row.route_key == spec['route_key'] and row.pk not in seen_route_ids:
+                seen_route_ids.add(row.pk)
+                route_rows.append(row)
+        if len(route_rows) > 1:
+            ids = sorted(row.pk for row in route_rows)
+            for row in route_rows:
+                add_conflict(
+                    row,
+                    f"duplicate route {spec['route_key']!r} for builtin {spec['key']!r}; related row IDs={ids}",
+                )
 
     # Route evidence.  Do not let a route silently steal a row whose key belongs
     # to another builtin; that is the swapped key/route corruption case.
@@ -270,41 +294,107 @@ def _resolve_builtin_identities(organization_id, rows, confirmed_for_org):
     return mapping
 
 
-def _audit_permission_changed(AccessAudit, organization_id, menu_id, using):
+DEFAULT_SEED_ACTIONS = ('menu.seed_default', 'menu.migration_default_seed')
+AUTO_MIGRATION_ACTIONS = (
+    'menu.migration_0018_repair',
+    'menu.migration_0019_repair',
+)
+EXPLICIT_PERMISSION_ACTIONS = (
+    'menu.create',
+    'menu.update',
+    'menu.migration_manual_repair',
+    'menu.migration_rollback',
+)
+
+
+def _model_permission_source(AccessAudit, organization_id, menu_id, using):
+    """Return (source, permission) for the latest authoritative permission event.
+
+    Historical default seeds are only trusted while no later explicit edit,
+    manual confirmation, or rollback has superseded them.
+    """
     audits = AccessAudit.objects.using(using).filter(
         organization_id=organization_id,
         object_id=menu_id,
         action__startswith='menu.',
-    )
+    ).order_by('created_at', 'pk')
+    latest = ('unknown', None)
     for audit in audits:
-        if audit.action.startswith('menu.migration_'):
-            continue
         before = audit.before if isinstance(audit.before, dict) else {}
         after = audit.after if isinstance(audit.after, dict) else {}
+        action = audit.action
+        if action in DEFAULT_SEED_ACTIONS:
+            if (
+                after.get('key') == 'models'
+                and after.get('route_key') == 'models'
+                and after.get('type') == 'page'
+                and after.get('permission') == LEGACY_MODEL_PERMISSION
+                and after.get('system') is True
+            ):
+                latest = ('default_seed', after.get('permission'))
+            continue
+        if action in ('menu.migration_manual_repair', 'menu.migration_rollback'):
+            if 'permission' in after:
+                latest = ('explicit', after.get('permission'))
+            continue
+        if action in AUTO_MIGRATION_ACTIONS:
+            if 'permission' in after:
+                latest = ('auto_migration', after.get('permission'))
+            continue
+        if action in ('menu.create', 'menu.migration_manual_repair', 'menu.migration_rollback'):
+            if 'permission' in after:
+                latest = ('explicit', after.get('permission'))
+            continue
+        if action == 'menu.update':
+            if (
+                'permission' in before
+                and 'permission' in after
+                and before.get('permission') != after.get('permission')
+            ):
+                latest = ('explicit', after.get('permission'))
+            continue
+        if action == 'menu.migration_review':
+            continue
         if 'permission' in before or 'permission' in after:
             if before.get('permission') != after.get('permission'):
-                return True
-    return False
+                latest = ('explicit', after.get('permission'))
+    return latest
+
+
+def _audit_permission_changed(AccessAudit, organization_id, menu_id, using):
+    source, _permission = _model_permission_source(
+        AccessAudit, organization_id, menu_id, using
+    )
+    return source == 'explicit'
 
 
 def _has_default_seed_audit(AccessAudit, organization_id, menu_id, using):
-    """True only when an audit record explicitly proves a default model seed."""
-    audits = AccessAudit.objects.using(using).filter(
-        organization_id=organization_id,
-        object_id=menu_id,
-        action__in=('menu.seed_default', 'menu.migration_default_seed'),
-    ).order_by('pk')
-    for audit in audits:
-        after = audit.after if isinstance(audit.after, dict) else {}
-        if (
-            after.get('key') == 'models'
-            and after.get('route_key') == 'models'
-            and after.get('type') == 'page'
-            and after.get('permission') == LEGACY_MODEL_PERMISSION
-            and after.get('system') is True
-        ):
-            return True
-    return False
+    """True only while the latest authoritative event is the default model seed."""
+    source, permission = _model_permission_source(
+        AccessAudit, organization_id, menu_id, using
+    )
+    return source == 'default_seed' and permission == LEGACY_MODEL_PERMISSION
+
+
+def validate_menu_graph(organization_id, rows):
+    """Validate that every parent exists in the organization and graph is acyclic."""
+    rows_by_pk = {row.pk: row for row in rows}
+    for row in rows:
+        seen = set()
+        current = row
+        while current.parent_id is not None:
+            if current.pk in seen:
+                raise ValueError(
+                    f'Menu parent cycle for organization_id={organization_id} at row_id={current.pk}'
+                )
+            seen.add(current.pk)
+            parent = rows_by_pk.get(current.parent_id)
+            if parent is None:
+                raise ValueError(
+                    f'Menu parent {current.parent_id} missing in organization_id={organization_id} '
+                    f'for row_id={current.pk}'
+                )
+            current = parent
 
 
 def _record_migration_review(AccessAudit, organization_id, row, using, reason):
@@ -345,6 +435,191 @@ def _write_journal(AccessAudit, organization_id, row, before, after, using, acti
     )
 
 
+def _apply_builtin_upgrade_for_org(
+    apps,
+    schema_editor,
+    organization_id,
+    mapping,
+    *,
+    confirmed_for_org=None,
+    model_permission_repair='none',
+    journal_action=None,
+    preserve_order_row_ids=None,
+    confirmed_model_permission_row_ids=None,
+    restoration_targets=None,
+):
+    """Apply a pre-resolved built-in mapping for one organization.
+
+    ``restoration_targets`` contains trusted pre-0017 row snapshots.  They are
+    merged with hierarchy/permission normalization into one net update and one
+    journal entry per row; when the net diff is empty no write/version bump is
+    performed.
+    """
+    using = schema_editor.connection.alias
+    Menu = apps.get_model('mzs', 'Menu')
+    AccessAudit = apps.get_model('mzs', 'AccessAudit')
+    confirmed_for_org = confirmed_for_org or {}
+    preserve_order_row_ids = set(preserve_order_row_ids or [])
+    confirmed_model_permission_row_ids = set(confirmed_model_permission_row_ids or [])
+    restoration_targets = restoration_targets or {}
+    nodes = dict(mapping)
+    handled_target_ids = set()
+
+    def apply_target(node, target):
+        updates = []
+        for field in RESTORABLE_FIELDS:
+            if field in target and getattr(node, field) != target[field]:
+                setattr(node, field, target[field])
+                updates.append(field)
+        return updates
+
+    for spec in BUILTIN_MENUS:
+        key = spec['key']
+        node = nodes.get(key)
+        parent = nodes.get(spec['parent_key']) if spec['parent_key'] else None
+        if spec['parent_key'] is not None and parent is None:
+            raise RuntimeError(
+                f'Built-in menu parent {spec["parent_key"]!r} missing for organization {organization_id}'
+            )
+
+        if node is None:
+            node = Menu.objects.using(using).create(
+                organization_id=organization_id,
+                key=_available_key(Menu, organization_id, using, key),
+                type=spec['menu_type'],
+                parent=parent,
+                title_zh=spec['title_zh'],
+                title_en=spec['title_en'],
+                route_key=spec['route_key'],
+                permission=spec['permission'],
+                order=spec['order'],
+                enabled=True,
+                system=True,
+                version=1,
+            )
+            nodes[key] = node
+            if journal_action:
+                AccessAudit.objects.using(using).create(
+                    organization_id=organization_id,
+                    actor=None,
+                    action=journal_action,
+                    object_id=node.pk,
+                    before=None,
+                    after=snapshot_menu(node),
+                    access_version=0,
+                )
+            continue
+
+        before = snapshot_menu(node)
+        updates = []
+        target = restoration_targets.get(node.pk)
+        if target is not None:
+            handled_target_ids.add(node.pk)
+            updates.extend(apply_target(node, target))
+        if key in confirmed_for_org:
+            # Confirmed duplicate/double-renamed rows keep their row ID but
+            # are normalised onto the built-in identity.
+            if node.type != spec['menu_type']:
+                node.type = spec['menu_type']
+                updates.append('type')
+            if node.key != key:
+                desired = _available_key(Menu, organization_id, using, key)
+                if desired == key and Menu.objects.using(using).filter(
+                    organization_id=organization_id, key=key
+                ).exclude(pk=node.pk).exists():
+                    desired = f'{key}__mzs_builtin'
+                node.key = desired
+                updates.append('key')
+            if node.route_key != spec['route_key']:
+                node.route_key = spec['route_key']
+                updates.append('route_key')
+            if not node.system:
+                node.system = True
+                updates.append('system')
+        if node.type != spec['menu_type']:
+            node.type = spec['menu_type']
+            updates.append('type')
+        expected_parent_id = parent.pk if parent is not None else None
+        if node.parent_id != expected_parent_id:
+            node.parent_id = expected_parent_id
+            updates.append('parent')
+        if node.pk not in preserve_order_row_ids and node.order != spec['order']:
+            node.order = spec['order']
+            updates.append('order')
+        if (
+            model_permission_repair == 'audit'
+            and key == 'models'
+            and node.permission == LEGACY_MODEL_PERMISSION
+        ):
+            source, permission = _model_permission_source(
+                AccessAudit, organization_id, node.pk, using
+            )
+            proven_default = (
+                node.pk in confirmed_model_permission_row_ids
+                or (source == 'default_seed' and permission == LEGACY_MODEL_PERMISSION)
+            )
+            if proven_default:
+                node.permission = MODEL_PERMISSION
+                updates.append('permission')
+            else:
+                reason = (
+                    'model permission has explicit edit/confirmation/rollback history; manual confirmation required'
+                    if source == 'explicit'
+                    else 'model permission source unconfirmed; manual confirmation required'
+                )
+                _record_migration_review(
+                    AccessAudit,
+                    organization_id,
+                    node,
+                    using,
+                    reason,
+                )
+        if updates:
+            unique_updates = list(dict.fromkeys(updates))
+            save_fields = ['parent' if field == 'parent_id' else field for field in unique_updates]
+            node.version += 1
+            node.save(update_fields=[*save_fields, 'version'])
+            if journal_action:
+                _write_journal(
+                    AccessAudit,
+                    organization_id,
+                    node,
+                    before,
+                    snapshot_menu(node),
+                    using,
+                    journal_action,
+                )
+
+    for row_id, target in restoration_targets.items():
+        if row_id in handled_target_ids:
+            continue
+        node = Menu.objects.using(using).filter(
+            pk=row_id, organization_id=organization_id
+        ).first()
+        if node is None:
+            continue
+        before = snapshot_menu(node)
+        updates = apply_target(node, target)
+        if updates:
+            unique_updates = list(dict.fromkeys(updates))
+            save_fields = ['parent' if field == 'parent_id' else field for field in unique_updates]
+            node.version += 1
+            node.save(update_fields=[*save_fields, 'version'])
+            if journal_action:
+                _write_journal(
+                    AccessAudit,
+                    organization_id,
+                    node,
+                    before,
+                    snapshot_menu(node),
+                    using,
+                    journal_action,
+                )
+
+    rows = list(Menu.objects.using(using).filter(organization_id=organization_id))
+    validate_menu_graph(organization_id, rows)
+
+
 def upgrade_builtin_menus(
     apps,
     schema_editor,
@@ -355,6 +630,7 @@ def upgrade_builtin_menus(
     preserve_order_row_ids=None,
     confirmed_model_permission_row_ids=None,
     organization_ids=None,
+    excluded_row_ids_by_organization=None,
 ):
     """Add/repair the built-in hierarchy without adopting or rewriting customer data.
 
@@ -372,6 +648,7 @@ def upgrade_builtin_menus(
     confirmed_mappings = confirmed_mappings or {}
     preserve_order_row_ids = set(preserve_order_row_ids or [])
     confirmed_model_permission_row_ids = set(confirmed_model_permission_row_ids or [])
+    excluded_row_ids_by_organization = excluded_row_ids_by_organization or {}
     if organization_ids is None:
         organization_ids = list(
             Organization.objects.using(using).values_list('pk', flat=True).order_by('pk')
@@ -387,7 +664,10 @@ def upgrade_builtin_menus(
         rows = list(Menu.objects.using(using).filter(organization_id=organization_id))
         try:
             plans[organization_id] = _resolve_builtin_identities(
-                organization_id, rows, confirmed_mappings.get(organization_id) or {}
+                organization_id,
+                rows,
+                confirmed_mappings.get(organization_id) or {},
+                excluded_row_ids=excluded_row_ids_by_organization.get(organization_id) or (),
             )
         except MenuIdentityConflict as exc:
             rows_by_pk = {row.pk: row for row in rows}
@@ -413,120 +693,17 @@ def upgrade_builtin_menus(
     for organization_id in organization_ids:
         if organization_id not in plans:
             continue
-        rows = list(Menu.objects.using(using).filter(organization_id=organization_id))
-        mapping = plans[organization_id]
-        confirmed_for_org = confirmed_mappings.get(organization_id) or {}
-        nodes = dict(mapping)
-
-        for spec in BUILTIN_MENUS:
-            key = spec['key']
-            node = nodes.get(key)
-            parent = nodes.get(spec['parent_key']) if spec['parent_key'] else None
-            if spec['parent_key'] is not None and parent is None:
-                raise RuntimeError(
-                    f'Built-in menu parent {spec["parent_key"]!r} missing for organization {organization_id}'
-                )
-
-            if node is None:
-                node = Menu.objects.using(using).create(
-                    organization_id=organization_id,
-                    key=_available_key(Menu, organization_id, using, key),
-                    type=spec['menu_type'],
-                    parent=parent,
-                    title_zh=spec['title_zh'],
-                    title_en=spec['title_en'],
-                    route_key=spec['route_key'],
-                    permission=spec['permission'],
-                    order=spec['order'],
-                    enabled=True,
-                    system=True,
-                    version=1,
-                )
-                nodes[key] = node
-                if journal_action:
-                    AccessAudit.objects.using(using).create(
-                        organization_id=organization_id,
-                        actor=None,
-                        action=journal_action,
-                        object_id=node.pk,
-                        before=None,
-                        after=snapshot_menu(node),
-                        access_version=0,
-                    )
-                continue
-
-            before = snapshot_menu(node)
-            updates = []
-            if key in confirmed_for_org:
-                # Confirmed duplicate/double-renamed rows keep their row ID but
-                # are normalised onto the built-in identity.
-                if node.type != spec['menu_type']:
-                    node.type = spec['menu_type']
-                    updates.append('type')
-                if node.key != key:
-                    desired = _available_key(Menu, organization_id, using, key)
-                    if desired == key and Menu.objects.using(using).filter(
-                        organization_id=organization_id, key=key
-                    ).exclude(pk=node.pk).exists():
-                        desired = f'{key}__mzs_builtin'
-                    node.key = desired
-                    updates.append('key')
-                if node.route_key != spec['route_key']:
-                    node.route_key = spec['route_key']
-                    updates.append('route_key')
-                if not node.system:
-                    node.system = True
-                    updates.append('system')
-            if node.type != spec['menu_type']:
-                node.type = spec['menu_type']
-                updates.append('type')
-            expected_parent_id = parent.pk if parent is not None else None
-            if node.parent_id != expected_parent_id:
-                node.parent_id = expected_parent_id
-                updates.append('parent')
-            if node.pk not in preserve_order_row_ids and node.order != spec['order']:
-                node.order = spec['order']
-                updates.append('order')
-            if (
-                model_permission_repair == 'audit'
-                and key == 'models'
-                and node.permission == LEGACY_MODEL_PERMISSION
-            ):
-                proven_default = (
-                    node.pk in confirmed_model_permission_row_ids
-                    or _has_default_seed_audit(AccessAudit, organization_id, node.pk, using)
-                )
-                if proven_default:
-                    node.permission = MODEL_PERMISSION
-                    updates.append('permission')
-                else:
-                    reason = (
-                        'model permission has audit history; manual confirmation required'
-                        if _audit_permission_changed(AccessAudit, organization_id, node.pk, using)
-                        else 'model permission source unconfirmed; manual confirmation required'
-                    )
-                    _record_migration_review(
-                        AccessAudit,
-                        organization_id,
-                        node,
-                        using,
-                        reason,
-                    )
-            if updates:
-                # De-duplicate update fields while preserving order.
-                unique_updates = list(dict.fromkeys(updates))
-                node.version += 1
-                node.save(update_fields=[*unique_updates, 'version'])
-                if journal_action:
-                    _write_journal(
-                        AccessAudit,
-                        organization_id,
-                        node,
-                        before,
-                        snapshot_menu(node),
-                        using,
-                        journal_action,
-                    )
+        _apply_builtin_upgrade_for_org(
+            apps,
+            schema_editor,
+            organization_id,
+            plans[organization_id],
+            confirmed_for_org=confirmed_mappings.get(organization_id) or {},
+            model_permission_repair=model_permission_repair,
+            journal_action=journal_action,
+            preserve_order_row_ids=preserve_order_row_ids,
+            confirmed_model_permission_row_ids=confirmed_model_permission_row_ids,
+        )
     return {'skipped_organizations': skipped}
 
 
