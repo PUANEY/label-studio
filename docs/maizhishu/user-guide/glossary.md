@@ -63,7 +63,7 @@
 | 清单 | Manifest | 随交付包提供的 JSON 清单，记录文件、大小与 SHA-256 校验值 |
 | 导出格式 | Format | JSON、CSV、YOLO、YOLO_WITH_IMAGES、ASR_MANIFEST 等 |
 | 快照 | Snapshot | 交付开始时冻结的数据视图，保证导出期间数据变化不影响结果 |
-| 任务进度中心 / 全局任务中心 | Task center | 顶栏铃铛打开的后台任务面板 |
+| 任务进度中心 / 全局任务中心 | Task center | 顶栏铃铛打开的后台任务面板；需要「查看任务进度」权限，数据标注员默认没有 |
 | 后台任务 | Job | 预标注（`PL-…`）、交付（`DL-…`）、维护 / 清理（`MT-…`）三类异步任务 |
 | 队列 | Queue | 后台任务的等待与执行通道，基于 Redis / RQ |
 
