@@ -75,7 +75,9 @@ export const useMzsMode = () => {
   return { mode, isMock: mode === "mock", isResolved: mode !== null, resolve: resolveMode };
 };
 
-export const useAccess = (options: Pick<UseQueryOptions<AccessInfo>, "enabled"> = {}) =>
+export const useAccess = (
+  options: Pick<UseQueryOptions<AccessInfo>, "enabled" | "refetchInterval" | "refetchOnWindowFocus"> = {},
+) =>
   useQuery({
     queryKey: mzsKeys.access,
     queryFn: () => request<AccessInfo>("GET", "/me/access"),
@@ -97,11 +99,12 @@ export interface Permissions {
 /** 权限判断只用于界面展示与预判；真正的授权在服务端。 */
 export const usePermissions = (): Permissions => {
   const { data, isLoading, isError } = useAccess();
-  const permissions = useMemo(() => new Set(data?.permissions ?? []), [data]);
+  const access = isError ? undefined : data;
+  const permissions = useMemo(() => new Set(access?.permissions ?? []), [access]);
 
   return useMemo(
     () => ({
-      access: data,
+      access,
       isLoading,
       isError,
       permissions,
@@ -109,7 +112,7 @@ export const usePermissions = (): Permissions => {
       hasAny: (codes: string[]) => codes.some((code) => permissions.has(code)),
       hasAll: (codes: string[]) => codes.every((code) => permissions.has(code)),
     }),
-    [data, isLoading, isError, permissions],
+    [access, isLoading, isError, permissions],
   );
 };
 
@@ -590,23 +593,22 @@ export const useProjectModelBinding = (id: number | undefined, options: { enable
 export const useUpdateModelBinding = () => {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({
-      id,
-      modelId,
-      labelMap,
-      expectedEndpointRevision,
-    }: {
-      id: number;
-      modelId: number | null;
-      labelMap?: Record<string, string>;
-      expectedEndpointRevision?: number;
-    }) =>
-      request<ModelBinding | null>("PUT", `/projects/${id}/model-binding`, {
-        body: {
-          model_id: modelId,
-          ...(labelMap === undefined ? {} : { label_map: labelMap }),
-          ...(expectedEndpointRevision === undefined ? {} : { expected_endpoint_revision: expectedEndpointRevision }),
-        },
+    mutationFn: (
+      variables: { id: number; projectVersion: number } & (
+        | { modelId: null }
+        | { modelId: number; labelMap: Record<string, string>; expectedEndpointRevision: number }
+      ),
+    ) =>
+      request<ModelBinding | null>("PUT", `/projects/${variables.id}/model-binding`, {
+        ifMatch: variables.projectVersion,
+        body:
+          variables.modelId === null
+            ? { model_id: null }
+            : {
+                model_id: variables.modelId,
+                label_map: variables.labelMap,
+                expected_endpoint_revision: variables.expectedEndpointRevision,
+              },
       }),
     onSuccess: (_binding, variables) => {
       queryClient.invalidateQueries({ queryKey: mzsKeys.binding(variables.id) });

@@ -1,13 +1,10 @@
-/**
- * 系统管理页共用件：页头、筛选栏、表格底部分页、行内文字按钮。
- * 表格统一用 DataTable；分页与每页条数用 DS 控件，样式对照截图 10–13。
- */
-
 import { useUpdatePageTitle } from "@humansignal/core";
-import type { ReactNode } from "react";
-import { Button, Card, Select, Typography } from "@humansignal/ui";
+import { Button as LegacyButton, Select as LegacySelect } from "@humansignal/ui";
 import { CaretLeftIcon, CaretRightIcon } from "@phosphor-icons/react";
+import { Button, Card, Flex, Typography } from "antd5";
+import type { ReactNode } from "react";
 import { useI18n } from "../../i18n";
+import { FilterBar, PageHeader } from "../../ui";
 
 export const SystemPageLayout = ({
   title,
@@ -24,22 +21,20 @@ export const SystemPageLayout = ({
 }) => {
   useUpdatePageTitle(title);
   return (
-    <div className="mzs-page-layout mzs-page-frame flex flex-col gap-wide p-wide" data-testid="mzs-system-page">
-      <div className="flex flex-wrap items-center justify-between gap-tight">
-        <Typography variant="headline" size="small" className="text-xl font-semibold">
-          {title}
-        </Typography>
-        {actions}
-      </div>
-      <Card size="compact" className="mzs-content-card flex flex-col gap-wide">
-        {filters && <div className="mzs-page-filters flex flex-wrap items-center gap-tight">{filters}</div>}
-        {children}
-        {footer}
+    <Flex vertical gap={24} className="mzs-page-layout mzs-page-frame p-wide" data-testid="mzs-system-page">
+      <PageHeader title={title} actions={actions} />
+      <Card>
+        <Flex vertical gap={16}>
+          {filters && <FilterBar label={title}>{filters}</FilterBar>}
+          {children}
+          {footer}
+        </Flex>
       </Card>
-    </div>
+    </Flex>
   );
 };
 
+// The existing project and delivery pages share these pagination controls.
 export const TableFooter = ({
   total,
   page,
@@ -55,11 +50,10 @@ export const TableFooter = ({
 }) => {
   const { t } = useI18n();
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
-
   return (
     <div className="flex flex-wrap items-center justify-end gap-tight pt-tight" data-testid="mzs-table-footer">
       <span className="text-sm text-neutral-content-subtle">{t("common.total", { n: total })}</span>
-      <Button
+      <LegacyButton
         size="small"
         look="outlined"
         variant="neutral"
@@ -72,7 +66,7 @@ export const TableFooter = ({
       <span className="min-w-[32px] text-center text-sm tabular-nums" aria-current="page">
         {page}
       </span>
-      <Button
+      <LegacyButton
         size="small"
         look="outlined"
         variant="neutral"
@@ -82,7 +76,7 @@ export const TableFooter = ({
         leading={<CaretRightIcon />}
         data-testid="mzs-page-next"
       />
-      <Select
+      <LegacySelect
         size="small"
         value={pageSize}
         options={[...new Set([10, 20, 30, 50, 100, pageSize])]
@@ -96,7 +90,6 @@ export const TableFooter = ({
   );
 };
 
-/** 行内文字操作（编辑 / 删除 / 分配权限）。 */
 export const RowAction = ({
   children,
   onClick,
@@ -110,21 +103,9 @@ export const RowAction = ({
   danger?: boolean;
   testId?: string;
 }) => (
-  <Button
-    size="small"
-    look="ghost"
-    variant={danger ? "negative" : "primary"}
-    className="px-tightest h-6"
-    onClick={onClick}
-    disabled={disabled}
-    data-testid={testId}
-  >
+  <Button size="small" type="link" onClick={onClick} disabled={disabled} danger={danger} data-testid={testId}>
     {children}
   </Button>
 );
 
-export const CodeChip = ({ children }: { children: ReactNode }) => (
-  <code className="rounded-small bg-neutral-surface-inset px-tightest py-tightest text-xs text-neutral-content-subtle">
-    {children}
-  </code>
-);
+export const CodeChip = ({ children }: { children: ReactNode }) => <Typography.Text code>{children}</Typography.Text>;

@@ -1,24 +1,19 @@
-/**
- * 系统管理 / 角色管理（对照截图 11、12）。
- * 内置角色不可删除、不可停用；权限通过抽屉提交有效权限码。
- */
-
-import { useMemo, useState } from "react";
+import { useUpdatePageTitle } from "@humansignal/core";
+import { useState } from "react";
 import {
-  Badge,
+  Alert,
   Button,
-  ConfirmDialog,
-  DataTable,
+  Card,
+  Flex,
+  Form,
   Input,
-  ModalWindow,
-  SearchInput,
+  Pagination,
   Select,
-  TextArea,
-  Toggle,
-  useToast,
-  ToastType,
-  type ExtendedDataTableColumnDef,
-} from "@humansignal/ui";
+  Switch,
+  Typography,
+  notification,
+  type TableColumnsType,
+} from "antd5";
 import {
   useCreateSystemRole,
   useDeleteSystemRole,
@@ -29,32 +24,17 @@ import {
 import { ErrorState, LoadingState, NoPermissionState, useErrorMessage } from "../../components/StateViews";
 import { formatDateTime, useI18n } from "../../i18n";
 import type { SystemRole } from "../../types";
+import { DangerConfirm, DataTable, EmptyState, FilterBar, FormModal, PageHeader, StatusTag } from "../../ui";
+import layout from "../../ui/layout.module.css";
 import { RolePermissionsDrawer } from "./RolePermissionsDrawer";
-import { CodeChip, RowAction, SystemPageLayout, TableFooter } from "./shared";
 
-interface RoleFormState {
-  id: number | null;
-  key: string;
-  name: string;
-  description: string;
-  enabled: boolean;
-  version: number;
-  system: boolean;
-}
-
-const emptyForm = (): RoleFormState => ({
-  id: null,
-  key: "",
-  name: "",
-  description: "",
-  enabled: true,
-  version: 1,
-  system: false,
-});
+type RoleFields = Pick<SystemRole, "key" | "name" | "description" | "enabled">;
 
 export const SystemRolesPage = () => {
   const { t } = useI18n();
-  const toast = useToast();
+  const title = t("system.roles.title");
+  useUpdatePageTitle(title);
+  const [notice, noticeHolder] = notification.useNotification();
   const errorMessage = useErrorMessage();
   const { has, isLoading: accessLoading } = usePermissions();
   const canManage = has("system.roles.manage");
@@ -63,338 +43,281 @@ export const SystemRolesPage = () => {
   const [enabledFilter, setEnabledFilter] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [form, setForm] = useState<RoleFormState | null>(null);
+  const [editor, setEditor] = useState<{ role: SystemRole | null } | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<SystemRole | null>(null);
   const [assigning, setAssigning] = useState<SystemRole | null>(null);
 
-  const params = useMemo(
-    () => ({
+  const rolesQuery = useSystemRoles(
+    {
       q: query.trim() || undefined,
       enabled: enabledFilter === "" ? undefined : enabledFilter === "true",
       page,
       page_size: pageSize,
-    }),
-    [query, enabledFilter, page, pageSize],
+    },
+    { enabled: canManage },
   );
-
-  const rolesQuery = useSystemRoles(params, { enabled: canManage });
   const createRole = useCreateSystemRole();
   const updateRole = useUpdateSystemRole();
   const deleteRole = useDeleteSystemRole();
 
-  const openCreate = () => {
+  const openEditor = (role: SystemRole | null) => {
     setFormError(null);
-    setForm(emptyForm());
+    setEditor({ role });
   };
 
-  const openEdit = (role: SystemRole) => {
-    setFormError(null);
-    setForm({
-      id: role.id,
-      key: role.key,
-      name: role.name,
-      description: role.description,
-      enabled: role.enabled,
-      version: role.version,
-      system: role.system,
-    });
-  };
-
-  const submitForm = async () => {
-    if (!form) return;
+  const submitForm = async (values: RoleFields) => {
+    if (!editor) return;
+    const { role } = editor;
+    const name = values.name.trim();
+    const description = values.description.trim();
     setFormError(null);
     try {
-      if (form.id === null) {
-        await createRole.mutateAsync({
-          key: form.key.trim(),
-          name: form.name.trim(),
-          description: form.description.trim(),
-          enabled: form.enabled,
-        });
-        toast?.show({ message: t("system.roles.created", { name: form.name.trim() }), type: ToastType.info });
-      } else {
+      if (role) {
         await updateRole.mutateAsync({
-          id: form.id,
-          version: form.version,
-          patch: { name: form.name.trim(), description: form.description.trim(), enabled: form.enabled },
+          id: role.id,
+          version: role.version,
+          patch: { name, description, ...(!role.system && { enabled: values.enabled }) },
         });
-        toast?.show({ message: t("system.roles.updated", { name: form.name.trim() }), type: ToastType.info });
+      } else {
+        await createRole.mutateAsync({ key: values.key.trim(), name, description, enabled: values.enabled });
       }
-      setForm(null);
+      notice.success({ message: t(role ? "system.roles.updated" : "system.roles.created", { name }) });
+      setEditor(null);
     } catch (error) {
       setFormError(errorMessage(error));
     }
   };
 
-  const toggleEnabled = async (role: SystemRole, next: boolean) => {
+  const toggleEnabled = async (role: SystemRole, enabled: boolean) => {
+    if (role.system) return;
     try {
-      await updateRole.mutateAsync({ id: role.id, version: role.version, patch: { enabled: next } });
-      toast?.show({ message: t("system.roles.updated", { name: role.name }), type: ToastType.info });
+      await updateRole.mutateAsync({ id: role.id, version: role.version, patch: { enabled } });
+      notice.success({ message: t("system.roles.updated", { name: role.name }) });
     } catch (error) {
-      toast?.show({ message: errorMessage(error), type: ToastType.error });
+      notice.error({ message: errorMessage(error), duration: 0 });
     }
   };
 
   const confirmDelete = async () => {
-    if (!deleting) return;
+    if (!deleting || deleting.system) return;
+    setDeleteError(null);
     try {
       await deleteRole.mutateAsync({ id: deleting.id, version: deleting.version });
-      toast?.show({ message: t("system.roles.deleted", { name: deleting.name }), type: ToastType.info });
+      notice.success({ message: t("system.roles.deleted", { name: deleting.name }) });
       setDeleting(null);
     } catch (error) {
-      toast?.show({ message: errorMessage(error), type: ToastType.error });
+      setDeleteError(errorMessage(error));
     }
   };
-
-  const columns = useMemo<ExtendedDataTableColumnDef<SystemRole>[]>(
-    () => [
-      {
-        id: "name",
-        header: t("system.roles.column.name"),
-        size: 145,
-        cell: ({ row }) => (
-          <div className="flex items-center gap-tight">
-            <span className="font-medium truncate">{row.original.name}</span>
-            {row.original.system && <Badge variant="primary">{t("system.roles.builtin")}</Badge>}
-          </div>
-        ),
-      },
-      {
-        id: "key",
-        header: t("system.roles.column.key"),
-        size: 140,
-        cell: ({ row }) => <CodeChip>{row.original.key}</CodeChip>,
-      },
-      {
-        id: "description",
-        header: t("system.roles.column.description"),
-        size: 188,
-        cell: ({ row }) => (
-          <span className="text-neutral-content-subtle truncate" title={row.original.description}>
-            {row.original.description}
-          </span>
-        ),
-      },
-      {
-        id: "members",
-        header: t("system.roles.column.members"),
-        size: 72,
-        cell: ({ row }) => <span className="tabular-nums">{row.original.member_count}</span>,
-      },
-      {
-        id: "enabled",
-        header: t("common.status"),
-        size: 66,
-        cell: ({ row }) => (
-          <Toggle
-            checked={row.original.enabled}
-            disabled={row.original.system}
-            onChange={(event) => toggleEnabled(row.original, event.target.checked)}
-            aria-label={`${row.original.name} ${t("system.roles.field.enabled")}`}
-            data-testid={`mzs-role-toggle-${row.original.key}`}
-          />
-        ),
-      },
-      {
-        id: "created_at",
-        header: t("system.roles.column.createdAt"),
-        size: 145,
-        cell: ({ row }) => (
-          <span className="text-neutral-content-subtle">
-            {row.original.created_at ? formatDateTime(row.original.created_at) : "—"}
-          </span>
-        ),
-      },
-      {
-        id: "actions",
-        header: t("common.actions"),
-        size: 190,
-        cell: ({ row }) => (
-          <div className="flex items-center gap-tightest">
-            <RowAction onClick={() => setAssigning(row.original)} testId={`mzs-role-assign-${row.original.key}`}>
-              {t("system.roles.assign")}
-            </RowAction>
-            <RowAction onClick={() => openEdit(row.original)} testId={`mzs-role-edit-${row.original.key}`}>
-              {t("common.edit")}
-            </RowAction>
-            <RowAction
-              danger
-              disabled={row.original.system}
-              onClick={() => setDeleting(row.original)}
-              testId={`mzs-role-delete-${row.original.key}`}
-            >
-              {t("common.delete")}
-            </RowAction>
-          </div>
-        ),
-      },
-    ],
-    [t],
-  );
 
   if (accessLoading) return <LoadingState rows={6} />;
   if (!canManage) return <NoPermissionState />;
 
+  const columns: TableColumnsType<SystemRole> = [
+    {
+      key: "name",
+      title: t("system.roles.column.name"),
+      render: (_, role) => (
+        <Flex align="center" gap="small" wrap>
+          <Typography.Text strong>{role.name}</Typography.Text>
+          {role.system && <StatusTag tone="processing">{t("system.roles.builtin")}</StatusTag>}
+        </Flex>
+      ),
+    },
+    {
+      key: "key",
+      title: t("system.roles.column.key"),
+      render: (_, role) => <Typography.Text code>{role.key}</Typography.Text>,
+    },
+    {
+      key: "description",
+      title: t("system.roles.column.description"),
+      dataIndex: "description",
+      ellipsis: true,
+    },
+    { key: "members", title: t("system.roles.column.members"), dataIndex: "member_count" },
+    {
+      key: "enabled",
+      title: t("common.status"),
+      render: (_, role) => (
+        <Switch
+          size="small"
+          checked={role.enabled}
+          disabled={role.system}
+          loading={updateRole.isPending && updateRole.variables?.id === role.id}
+          onChange={(enabled) => toggleEnabled(role, enabled)}
+          aria-label={`${role.name} ${t("system.roles.field.enabled")}`}
+          data-testid={`mzs-role-toggle-${role.key}`}
+        />
+      ),
+    },
+    {
+      key: "created_at",
+      title: t("system.roles.column.createdAt"),
+      render: (_, role) => (role.created_at ? formatDateTime(role.created_at) : "—"),
+    },
+    {
+      key: "actions",
+      title: t("common.actions"),
+      render: (_, role) => (
+        <Flex wrap>
+          <Button
+            type="link"
+            size="small"
+            disabled={role.key === "admin"}
+            onClick={() => setAssigning(role)}
+            data-testid={`mzs-role-assign-${role.key}`}
+          >
+            {t("system.roles.assign")}
+          </Button>
+          <Button type="link" size="small" onClick={() => openEditor(role)} data-testid={`mzs-role-edit-${role.key}`}>
+            {t("common.edit")}
+          </Button>
+          <Button
+            type="link"
+            size="small"
+            danger
+            disabled={role.system}
+            onClick={() => {
+              setDeleteError(null);
+              setDeleting(role);
+            }}
+            data-testid={`mzs-role-delete-${role.key}`}
+          >
+            {t("common.delete")}
+          </Button>
+        </Flex>
+      ),
+    },
+  ];
+
   const data = rolesQuery.data;
+  const editing = editor?.role;
+  const required = [{ required: true, whitespace: true, message: t("common.required") }];
 
   return (
-    <SystemPageLayout
-      title={t("system.roles.title")}
-      actions={
-        <Button onClick={openCreate} data-testid="mzs-role-create">
-          {t("system.roles.create")}
-        </Button>
-      }
-      filters={
-        <>
-          <SearchInput
-            size="small"
-            value={query}
-            placeholder={t("system.roles.search")}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setPage(1);
-            }}
-            data-testid="mzs-role-search"
-          />
-          <Select
-            size="small"
-            value={enabledFilter}
-            options={[
-              { value: "", label: t("common.allStatus") },
-              { value: "true", label: t("common.enabled") },
-              { value: "false", label: t("common.disabled") },
-            ]}
-            onChange={(value: string) => {
-              setEnabledFilter(value);
-              setPage(1);
-            }}
-            dataTestid="mzs-role-status-filter"
-            aria-label={t("common.status")}
-          />
-        </>
-      }
-      footer={
-        data ? (
-          <TableFooter
-            total={data.count}
-            page={page}
-            pageSize={pageSize}
-            onPageChange={setPage}
-            onPageSizeChange={(next) => {
-              setPageSize(next);
-              setPage(1);
-            }}
-          />
-        ) : undefined
-      }
-    >
-      {rolesQuery.isLoading ? (
-        <LoadingState rows={5} />
-      ) : rolesQuery.isError ? (
-        <ErrorState error={rolesQuery.error} onRetry={() => rolesQuery.refetch()} />
-      ) : (
-        <DataTable
-          data={data?.results ?? []}
-          columns={columns}
-          enableSorting={false}
-          layoutScroll="page"
-          getRowId={(row) => String(row.id)}
-          emptyState={{ title: t("state.empty.title"), description: t("state.empty.description") }}
-          dataTestId="mzs-roles-table"
-        />
+    <div className={layout.pageStack} data-testid="mzs-system-page">
+      {noticeHolder}
+      <PageHeader
+        title={title}
+        actions={
+          <Button type="primary" onClick={() => openEditor(null)} data-testid="mzs-role-create">
+            {t("system.roles.create")}
+          </Button>
+        }
+      />
+      <Card>
+        <Flex vertical gap="middle">
+          <FilterBar label={title}>
+            <Input.Search
+              allowClear
+              value={query}
+              placeholder={t("system.roles.search")}
+              aria-label={t("system.roles.search")}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setPage(1);
+              }}
+              data-testid="mzs-role-search"
+            />
+            <Select
+              value={enabledFilter}
+              options={[
+                { value: "", label: t("common.allStatus") },
+                { value: "true", label: t("common.enabled") },
+                { value: "false", label: t("common.disabled") },
+              ]}
+              onChange={(value) => {
+                setEnabledFilter(value);
+                setPage(1);
+              }}
+              data-testid="mzs-role-status-filter"
+              aria-label={t("common.status")}
+            />
+          </FilterBar>
+          {rolesQuery.isLoading ? (
+            <LoadingState rows={5} />
+          ) : rolesQuery.isError ? (
+            <ErrorState error={rolesQuery.error} onRetry={() => rolesQuery.refetch()} />
+          ) : (
+            <DataTable
+              dataSource={data?.results ?? []}
+              columns={columns}
+              scroll={{ x: 900 }}
+              rowKey="id"
+              locale={{ emptyText: <EmptyState description={t("state.empty.title")} /> }}
+              data-testid="mzs-roles-table"
+            />
+          )}
+          {data && (
+            <Pagination
+              align="end"
+              current={page}
+              pageSize={pageSize}
+              total={data.count}
+              showTotal={(n) => t("common.total", { n })}
+              showSizeChanger
+              pageSizeOptions={[10, 20, 30, 50, 100]}
+              onChange={(nextPage, nextSize) => {
+                setPage(nextSize === pageSize ? nextPage : 1);
+                setPageSize(nextSize);
+              }}
+              data-testid="mzs-table-footer"
+            />
+          )}
+        </Flex>
+      </Card>
+
+      {editor && (
+        <FormModal<RoleFields>
+          open
+          title={t(editing ? "system.roles.editTitle" : "system.roles.createTitle")}
+          onCancel={() => setEditor(null)}
+          onSubmit={submitForm}
+          loading={createRole.isPending || updateRole.isPending}
+          okText={t("common.save")}
+          cancelText={t("common.cancel")}
+          formProps={{ initialValues: editing ?? { key: "", name: "", description: "", enabled: true } }}
+        >
+          <div data-testid="mzs-role-modal">
+            <Form.Item
+              name="key"
+              label={t("system.roles.field.key")}
+              rules={required}
+              extra={t("system.roles.keyHint")}
+            >
+              <Input disabled={Boolean(editing)} data-testid="mzs-role-key" />
+            </Form.Item>
+            <Form.Item name="name" label={t("system.roles.field.name")} rules={required}>
+              <Input data-testid="mzs-role-name" />
+            </Form.Item>
+            <Form.Item name="description" label={t("system.roles.field.description")}>
+              <Input.TextArea rows={3} data-testid="mzs-role-description" />
+            </Form.Item>
+            <Form.Item name="enabled" label={t("system.roles.field.enabled")} valuePropName="checked">
+              <Switch disabled={editing?.system} />
+            </Form.Item>
+            {formError && <Alert type="error" showIcon message={formError} data-testid="mzs-role-form-error" />}
+          </div>
+        </FormModal>
       )}
 
-      <ModalWindow
-        open={form !== null}
-        onOpenChange={(open) => {
-          if (!open) setForm(null);
-        }}
-        title={form?.id === null ? t("system.roles.createTitle") : t("system.roles.editTitle")}
-        size="small"
-        dataTestId="mzs-role-modal"
-        footer={
-          <div className="flex justify-end gap-tight">
-            <Button look="outlined" variant="neutral" onClick={() => setForm(null)}>
-              {t("common.cancel")}
-            </Button>
-            <Button
-              onClick={submitForm}
-              waiting={createRole.isPending || updateRole.isPending}
-              data-testid="mzs-role-save"
-            >
-              {t("common.save")}
-            </Button>
-          </div>
-        }
-      >
-        {form && (
-          <div className="flex flex-col gap-wide">
-            <label className="flex flex-col gap-tightest text-sm">
-              <span>
-                {t("system.roles.field.key")} <span className="text-negative-content">*</span>
-              </span>
-              <Input
-                value={form.key}
-                disabled={form.id !== null}
-                onChange={(event) => setForm({ ...form, key: event.target.value })}
-                data-testid="mzs-role-key"
-              />
-              <span className="text-xs text-neutral-content-subtler">{t("system.roles.keyHint")}</span>
-            </label>
-
-            <label className="flex flex-col gap-tightest text-sm">
-              <span>
-                {t("system.roles.field.name")} <span className="text-negative-content">*</span>
-              </span>
-              <Input
-                value={form.name}
-                onChange={(event) => setForm({ ...form, name: event.target.value })}
-                data-testid="mzs-role-name"
-              />
-            </label>
-
-            <label className="flex flex-col gap-tightest text-sm">
-              <span>{t("system.roles.field.description")}</span>
-              <TextArea
-                value={form.description}
-                rows={3}
-                onChange={(event) => setForm({ ...form, description: event.target.value })}
-                data-testid="mzs-role-description"
-              />
-            </label>
-
-            <Toggle
-              checked={form.enabled}
-              disabled={form.system}
-              onChange={(event) => setForm({ ...form, enabled: event.target.checked })}
-              label={t("system.roles.field.enabled")}
-            />
-
-            {formError && (
-              <p className="text-sm text-negative-content" role="alert" data-testid="mzs-role-form-error">
-                {formError}
-              </p>
-            )}
-          </div>
-        )}
-      </ModalWindow>
-
-      <ConfirmDialog
+      <DangerConfirm
         open={deleting !== null}
-        onOpenChange={(open) => {
-          if (!open) setDeleting(null);
-        }}
         title={t("system.roles.deleteTitle")}
-        okText={t("common.delete")}
+        confirmText={t("common.delete")}
         cancelText={t("common.cancel")}
-        buttonLook="negative"
-        onOk={confirmDelete}
-        dataTestId="mzs-role-delete-dialog"
+        loading={deleteRole.isPending}
+        onConfirm={confirmDelete}
+        onCancel={() => setDeleting(null)}
       >
-        {deleting ? t("system.roles.deleteConfirm", { name: deleting.name }) : ""}
-      </ConfirmDialog>
+        <Flex vertical gap="small" data-testid="mzs-role-delete-dialog">
+          {deleting && t("system.roles.deleteConfirm", { name: deleting.name })}
+          {deleteError && <Alert type="error" showIcon message={deleteError} />}
+        </Flex>
+      </DangerConfirm>
 
       <RolePermissionsDrawer
         role={assigning}
@@ -403,6 +326,6 @@ export const SystemRolesPage = () => {
           if (!open) setAssigning(null);
         }}
       />
-    </SystemPageLayout>
+    </div>
   );
 };

@@ -87,6 +87,7 @@ export const zhCN = {
   /* 全局壳 */
   "shell.brand": "迈智数",
   "shell.skipToContent": "跳到主要内容",
+  "shell.accessRevoked": "你的部分权限已被收回。菜单和操作已按最新权限更新。",
   "shell.main": "主要内容",
   "shell.collapseMenu": "收起菜单",
   "shell.expandMenu": "展开菜单",
@@ -483,7 +484,7 @@ export const zhCN = {
   "models.bindProject": "选择项目",
   "models.bindProjectPlaceholder": "请选择要绑定的项目",
   "models.bindLabelMap": "标签映射",
-  "models.bindLabelMapHint": "键为项目标签值，值为模型输出标签名；留空则使用兼容检查建议值。",
+  "models.bindLabelMapHint": "键为模型输出类别，值为项目标签。留空时，兼容检查会填入建议映射。",
   "models.bindCheck": "兼容检查",
   "models.bindCompatible": "兼容：{count} 项能力匹配",
   "models.bindIncompatible": "不兼容：{reason}",
@@ -681,6 +682,7 @@ export const enUS: Record<I18nKey, string> = {
 
   "shell.brand": "迈智数",
   "shell.skipToContent": "Skip to main content",
+  "shell.accessRevoked": "Some permissions were removed. Navigation and available actions have been updated.",
   "shell.main": "Main content",
   "shell.collapseMenu": "Collapse menu",
   "shell.expandMenu": "Expand menu",
@@ -1092,7 +1094,7 @@ export const enUS: Record<I18nKey, string> = {
   "models.bindProjectPlaceholder": "Pick a project to bind",
   "models.bindLabelMap": "Label map",
   "models.bindLabelMapHint":
-    "Keys are project label values, values are model output labels. Leave empty to use the suggested map.",
+    "Keys are model output classes and values are project labels. Leave blank for the compatibility check to fill in the suggested map.",
   "models.bindCheck": "Compatibility check",
   "models.bindCompatible": "Compatible: {count} capabilities match",
   "models.bindIncompatible": "Not compatible: {reason}",

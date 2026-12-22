@@ -72,7 +72,8 @@ const flattenPages = (nodes: MenuTreeNode[]): MenuTreeNode[] =>
 export const Sidebar = ({ collapsed, onToggleCollapsed, mobileOpen, onCloseMobile }: SidebarProps) => {
   const { t } = useI18n();
   const { pathname } = useLocation();
-  const { data: access, isLoading, isError, refetch } = useAccess();
+  const { data, isLoading, isError, refetch } = useAccess({ refetchInterval: 30_000, refetchOnWindowFocus: "always" });
+  const access = isError ? undefined : data;
   const { isMock } = useMzsMode();
   const [openKeys, setOpenKeys] = useState(readOpenKeys);
   const [homeOpenKeys, setHomeOpenKeys] = useState<string[]>([]);

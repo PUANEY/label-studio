@@ -6,10 +6,10 @@
  * - 页面通过 `useContextComponent()` 提供的右上角上下文操作（项目「新建」、DM 工具等）渲染在顶栏。
  */
 
-import { Layout } from "antd5";
+import { Alert, Layout } from "antd5";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { MenubarContext } from "../../components/Menubar/Menubar";
-import { usePreferences } from "../api/hooks";
+import { useAccess, usePreferences } from "../api/hooks";
 import { useI18n } from "../i18n";
 import { useLocation } from "react-router-dom";
 import { getThemePreference, resolveTheme, setThemePreference, subscribeTheme } from "../theme";
@@ -33,6 +33,36 @@ const PreferencesSync = () => {
   }, [data, setLocale]);
 
   return null;
+};
+
+const AccessChangeNotice = () => {
+  const { data, isSuccess } = useAccess();
+  const { t } = useI18n();
+  const previous = useRef<typeof data>();
+  const [revoked, setRevoked] = useState(false);
+
+  useEffect(() => {
+    if (!isSuccess || !data) return;
+    const old = previous.current;
+    previous.current = data;
+    if (!old) return;
+    if (old.organization_id !== data.organization_id || old.user_id !== data.user_id) {
+      setRevoked(false);
+    } else if (old.permissions.some((permission) => !data.permissions.includes(permission))) {
+      setRevoked(true);
+    }
+  }, [data, isSuccess]);
+
+  return revoked ? (
+    <Alert
+      type="warning"
+      showIcon
+      closable
+      onClose={() => setRevoked(false)}
+      message={t("shell.accessRevoked")}
+      data-testid="mzs-access-revoked"
+    />
+  ) : null;
 };
 
 export const MzsShell = ({ children }: { children: ReactNode }) => {
@@ -92,6 +122,7 @@ export const MzsShell = ({ children }: { children: ReactNode }) => {
           <TopBar onOpenMobileNav={() => setMobileOpen(pathname)} />
           <MenubarContext.Provider value={providerValue}>
             <Layout.Content id="mzs-main" tabIndex={-1} className={styles.content}>
+              <AccessChangeNotice />
               {children}
             </Layout.Content>
           </MenubarContext.Provider>
