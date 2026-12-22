@@ -31,10 +31,8 @@ export const InteractiveOverlayHost = observer(({ objectTag }: InteractiveOverla
   // In the DataManager flow `store.project` is often null — the SAM tag
   // used to reach into `window.DM.project.id` for the same reason; do the
   // same here so capability discovery can proceed.
-  const projectId: number | null = store?.project?.id ?? window.DM?.project?.id ?? null;
   const taskId: number | null = store?.task?.id ?? null;
-
-  useInteractiveCapabilities(projectId, taskId);
+  const { projectId } = useInteractiveCapabilities(store?.project?.id ?? window.DM?.project?.id, taskId, store);
 
   // Scope resolution to controls targeting this specific object tag — the
   // bottombar uses the same helper unrestricted so both views stay in sync

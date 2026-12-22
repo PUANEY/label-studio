@@ -19,7 +19,12 @@ import type { InteractiveBackend, InteractiveBinding } from "./types";
  * mobx-`observer` context the returned `bindings` and `backends` will
  * re-render when the store populates.
  */
-export function useInteractiveCapabilities(projectId: number | null | undefined, taskId: number | null | undefined) {
+export function useInteractiveCapabilities(
+  requestedProjectId: number | null | undefined,
+  taskId: number | null | undefined,
+  editorStore?: { hasInterface?: (name: string) => boolean },
+) {
+  const projectId = editorStore?.hasInterface?.("ml-interactive:disabled") ? null : (requestedProjectId ?? null);
   useEffect(() => {
     if (projectId == null || taskId == null) return;
     interactiveCapabilityStore.load(projectId, taskId);
@@ -27,6 +32,7 @@ export function useInteractiveCapabilities(projectId: number | null | undefined,
 
   return useMemo(
     () => ({
+      projectId,
       status: projectId != null ? interactiveCapabilityStore.getStatus(projectId) : "idle",
       backends: projectId != null ? interactiveCapabilityStore.getBackends(projectId) : ([] as InteractiveBackend[]),
       bindings: projectId != null ? interactiveCapabilityStore.getBindings(projectId) : ([] as InteractiveBinding[]),

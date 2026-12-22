@@ -56,7 +56,16 @@ export const ExportPage = () => {
 
   const [downloadingMessage, setDownloadingMessage] = useState(false);
   const [availableFormats, setAvailableFormats] = useState<ExportFormat[]>([]);
-  const [projectTaskNumber, setProjectTaskNumber] = useState<number | null>(null);
+  const [projectCounts, setProjectCounts] = useState<{
+    task_count?: number;
+    annotation_count?: number;
+  } | null>(null);
+  const emptyExportReason =
+    projectCounts?.task_count === 0
+      ? t("native_export.no_tasks")
+      : projectCounts?.annotation_count === 0
+        ? t("native_export.no_results")
+        : null;
   const [exportIssue, setExportIssue] = useState<"timeout" | null>(null);
 
   const form = useAppForm({
@@ -64,6 +73,7 @@ export const ExportPage = () => {
     defaultValues: { exportType: "JSON" },
     // The export is a download: the file comes back as the response, so the request is made here.
     onSubmit: async ({ exportType }) => {
+      if (emptyExportReason) return null;
       setExportIssue(null);
       const messageTimer = window.setTimeout(() => setDownloadingMessage(true), 1000);
 
@@ -121,13 +131,13 @@ export const ExportPage = () => {
       // Fetch project metadata to show a proactive warning for large exports.
       // This is best-effort and should not trigger global error UI if it fails.
       api
-        .callApi<{ task_number?: number }>("project", {
-          params: { pk: pageParams.id },
+        .callApi<NonNullable<typeof projectCounts>>("dataManagerProject", {
+          params: { project: pageParams.id },
           errorFilter: () => true,
         })
         .then((project) => {
           if (cancelled) return;
-          setProjectTaskNumber(project?.task_number ?? null);
+          setProjectCounts(project ?? null);
         });
 
       return () => {
@@ -163,6 +173,8 @@ export const ExportPage = () => {
             form={EXPORT_FORM_ID}
             className="w-[135px]"
             waiting={downloading}
+            disabled={!!emptyExportReason || availableFormats.length === 0}
+            aria-describedby={emptyExportReason ? "export-empty-reason" : undefined}
             aria-label={t("native_export.title")}
           >
             {t("native_export.submit")}
@@ -208,7 +220,8 @@ export const ExportPage = () => {
           </a>
           {t("native_export.request_end")}
         </Typography>
-        <ExportLargeProjectWarning taskCount={projectTaskNumber} />
+        <ExportLargeProjectWarning taskCount={projectCounts?.task_count ?? null} />
+        {emptyExportReason && <p id="export-empty-reason">{emptyExportReason}</p>}
         {exportIssue === "timeout" && <ExportTimeoutGuidance projectId={pageParams.id} exportType={exportType} />}
         {downloadingMessage && (
           <Typography variant="body" size="small" className="text-center text-neutral-content-subtle">

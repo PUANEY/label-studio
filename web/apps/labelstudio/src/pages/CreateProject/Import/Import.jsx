@@ -154,6 +154,7 @@ export const ImportPage = ({
   const [error, setError] = useState();
   const [newlyUploadedFiles, setNewlyUploadedFiles] = useState(new Set());
   const prevUploadedRef = useRef(new Set());
+  const pendingUploads = useRef(0);
   const api = useAPI();
 
   const processFiles = (state, action) => {
@@ -220,7 +221,6 @@ export const ImportPage = ({
       err = { message, extra };
     }
     setError(err);
-    onWaiting?.(false);
   };
   const onFinish = useCallback(
     async (res) => {
@@ -228,7 +228,6 @@ export const ImportPage = ({
 
       dispatch({ ids: file_upload_ids });
       if (could_be_tasks_list && !csvHandling) setCsvHandling("choose");
-      onWaiting?.(false);
       addColumns(data_columns);
 
       await loadFilesList(file_upload_ids);
@@ -275,24 +274,30 @@ export const ImportPage = ({
 
   const importFilesImmediately = useCallback(
     async (files, body) => {
-      importFiles({
-        files,
-        body,
-        project,
-        onError,
-        onFinish,
-        onUploadStart: (files) => dispatch({ sending: files }),
-        onUploadFinish: (files) => dispatch({ sent: files }),
-        dontCommitToProject,
-      });
+      pendingUploads.current += 1;
+      onWaiting?.(true);
+      try {
+        await importFiles({
+          files,
+          body,
+          project,
+          onError,
+          onFinish,
+          onUploadStart: (files) => dispatch({ sending: files }),
+          dontCommitToProject,
+        });
+      } finally {
+        dispatch({ sent: files });
+        pendingUploads.current -= 1;
+        if (pendingUploads.current === 0) onWaiting?.(false);
+      }
     },
-    [project, onFinish, t],
+    [project, onFinish, onWaiting, t],
   );
 
   const sendFiles = useCallback(
     (files) => {
       setError(null);
-      onWaiting?.(true);
       files = [...files]; // they can be array-like object
       const fd = new FormData();
 
@@ -326,7 +331,6 @@ export const ImportPage = ({
         return;
       }
       urlRef.current.value = "";
-      onWaiting?.(true);
       const body = new URLSearchParams({ url });
 
       importFilesImmediately([{ name: url }], body);

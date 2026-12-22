@@ -14,7 +14,7 @@ import {
 import { Button, Typography, Tooltip } from "@humansignal/ui";
 import { getDocsUrl } from "../../../../../../editor/src/utils/docs";
 import { ABILITY, useAuth } from "@humansignal/core/providers/AuthProvider";
-import { t } from "../../../../i18n";
+import { useI18n } from "../../../../i18n";
 
 declare global {
   interface Window {
@@ -164,6 +164,7 @@ const StorageProviderIcons = () => (
 
 // Documentation link component
 const DocumentationLink = () => {
+  const { t } = useI18n();
   if (window.APP_SETTINGS?.whitelabel_is_active) {
     return null;
   }
@@ -215,6 +216,7 @@ export const EmptyState: FC<EmptyStateProps> = ({
   onLabelAllTasks,
   onClearFilters,
 }) => {
+  const { t } = useI18n();
   const isImportEnabled = Boolean(canImport);
   const { permissions } = useAuth();
 
@@ -265,7 +267,7 @@ export const EmptyState: FC<EmptyStateProps> = ({
               onClick={onLabelAllTasks}
               data-testid="dm-label-all-tasks-button"
             >
-              Label All Tasks
+              {t("dm.toolbar.label_all_tasks")}
             </Button>
           ),
         });
@@ -282,7 +284,7 @@ export const EmptyState: FC<EmptyStateProps> = ({
       // Fallback for annotators with unknown distribution setting
       return renderEmptyStateLayout({
         icon: <IconInbox width={40} height={40} />,
-        title: "No tasks available",
+        title: t("dm.tasks.empty_no_tasks_assigned"),
         description: t("dm.tasks.empty_no_tasks_hint"),
       });
     }
@@ -319,7 +321,7 @@ export const EmptyState: FC<EmptyStateProps> = ({
             onClick={onOpenImportModal}
             data-testid="dm-import-button"
           >
-            Import
+            {t("dm.toolbar.import")}
           </Button>
         )}
       </>

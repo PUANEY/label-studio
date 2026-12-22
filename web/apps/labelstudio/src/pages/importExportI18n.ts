@@ -67,6 +67,14 @@ registerStrings({
   },
   "native_export.title": { "zh-CN": "导出数据", "en-US": "Export data" },
   "native_export.submit": { "zh-CN": "导出", "en-US": "Export" },
+  "native_export.no_tasks": {
+    "zh-CN": "项目没有任务，请先导入数据。",
+    "en-US": "No tasks in this project. Import data first.",
+  },
+  "native_export.no_results": {
+    "zh-CN": "项目没有已提交的标注，暂无结果可导出。",
+    "en-US": "No submitted annotations to export.",
+  },
   "native_export.help": {
     "zh-CN": "导出大型项目时遇到超时或其他问题？",
     "en-US": "Having a timeout or trouble exporting large projects?",

@@ -25,6 +25,13 @@
   gap: var(--spacing-tight);
 }
 
+.mzs-dm-bar__actions .mzs-ant-btn-icon,
+.mzs-workbench-nav .mzs-ant-btn-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+
 .mzs-dm-bar__stats {
   margin-inline: auto 0;
   max-width: 100%;

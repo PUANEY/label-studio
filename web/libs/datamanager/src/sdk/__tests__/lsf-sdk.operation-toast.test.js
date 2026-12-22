@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { LSFWrapper } from "../lsf-sdk";
+import { setLocale } from "../../i18n";
 
 /**
  * The success toasts of work the user submits are flagged `isWork`, so the host can add to them (UTC-1719:
@@ -30,7 +31,25 @@ describe("LSFWrapper operation toasts", () => {
   });
 
   afterEach(() => {
+    setLocale("en-US");
     mock.restore();
+  });
+
+  it("localizes submitted, updated, skipped and draft success messages", async () => {
+    setLocale("zh-CN");
+    await wrapper.onSubmitAnnotation();
+    await wrapper.onUpdateAnnotation({}, { pk: 9 }, {});
+    await wrapper.onSkipTask(null, {});
+    wrapper.draftToast(200);
+
+    for (const [message, isWork] of [
+      ["标注保存成功", true],
+      ["标注更新成功", true],
+      ["任务跳过成功", true],
+      ["草稿保存成功", false],
+    ]) {
+      expect(invoke).toHaveBeenCalledWith("toast", { message, type: "info", isWork });
+    }
   });
 
   it("flags the saved toast as work", async () => {

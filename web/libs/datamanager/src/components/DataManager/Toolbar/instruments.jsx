@@ -1,4 +1,6 @@
 import { isStarterCloudPlan } from "@humansignal/core";
+import { inject, observer } from "mobx-react";
+import { useId } from "react";
 import { useI18n } from "../../../i18n";
 import { cn } from "../../../utils/bem";
 import { ErrorBox } from "../../Common/ErrorBox";
@@ -81,10 +83,33 @@ const ColumnsInstrument = ({ size }) => {
   );
 };
 
-const ExportLabel = () => {
-  const { t } = useI18n();
-  return t("dm.toolbar.export");
-};
+const ExportInstrument = inject(({ store }) => ({ project: store.project }))(
+  observer(({ size, project }) => {
+    const { t } = useI18n();
+    const descriptionId = useId();
+    const reason =
+      (project?.task_count ?? project?.task_number) === 0
+        ? t("dm.toolbar.export_no_tasks")
+        : project?.annotation_count === 0
+          ? t("dm.toolbar.export_no_results")
+          : null;
+
+    if (!reason) return <ExportButton size={size}>{t("dm.toolbar.export")}</ExportButton>;
+
+    return (
+      <Tooltip title={reason}>
+        <span className="inline-flex">
+          <ExportButton size={size} disabled aria-describedby={descriptionId}>
+            {t("dm.toolbar.export")}
+          </ExportButton>
+          <span id={descriptionId} className="sr-only">
+            {reason}
+          </span>
+        </span>
+      </Tooltip>
+    );
+  }),
+);
 
 export const instruments = {
   "view-toggle": ({ size }) => {
@@ -133,9 +158,7 @@ export const instruments = {
   "export-button": ({ size }) => {
     return (
       <Interface name="export">
-        <ExportButton size={size}>
-          <ExportLabel />
-        </ExportButton>
+        <ExportInstrument size={size} />
       </Interface>
     );
   },

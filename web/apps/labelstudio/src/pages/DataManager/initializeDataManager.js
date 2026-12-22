@@ -1,6 +1,13 @@
 import { loadAndApplyProjectHotkeys } from "@humansignal/app-common/pages/AccountSettings/hooks/useHotkeys";
 import { APIConfig } from "./api-config";
 
+export const discoverInteractiveBackend = async (api, projectId, canUseInteractiveML) => {
+  if (!canUseInteractiveML) return;
+
+  const backends = await api.callApi("mlBackends", { params: { project: projectId } });
+  if (Array.isArray(backends)) return backends.find(({ is_interactive }) => is_interactive);
+};
+
 /**
  * Construct a DataManager after optionally loading project hotkeys.
  * @param {HTMLElement} root

@@ -66,6 +66,7 @@ export const API_CONFIG = {
 
     // Export
     export: "/projects/:pk/export",
+    dataManagerProject: "GET:/dm/project",
     previousExports: "/projects/:pk/export/files",
     exportFormats: "/projects/:pk/export/formats",
 

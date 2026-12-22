@@ -59,6 +59,7 @@ describe("OrderButton segmented control", () => {
 
     expect(getSortButton()).toBeEnabled();
     expect(getSortButton()).toHaveAttribute("aria-label", "Sort descending");
+    expect(getSortButton().querySelector("svg")).toHaveAttribute("width", "1em");
   });
 
   it("offers the ascending direction while sorted descending", () => {

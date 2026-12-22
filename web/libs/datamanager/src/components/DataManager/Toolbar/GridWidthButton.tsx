@@ -40,7 +40,15 @@ const GridSettings = observer(({ view, hasImage }: { view: GridView; hasImage: b
 
   return (
     <Form form={form} gap="base" className="w-max p-base">
-      <FormNumberInput form={form} name="gridWidth" label="Columns" layout="inline" size="small" min={1} max={10} />
+      <FormNumberInput
+        form={form}
+        name="gridWidth"
+        label={t("dm.toolbar.columns")}
+        layout="inline"
+        size="small"
+        min={1}
+        max={10}
+      />
       {hasImage && (
         <FormToggle form={form} name="fitImagesToWidth" label={t("dm.toolbar.fit_images_to_width")} align="end" />
       )}
@@ -64,7 +72,7 @@ export const GridWidthButton = injector(
           look="outlined"
           disabled={isLocked}
           aria-label={t("dm.toolbar.grid_settings")}
-          leading={<SlidersHorizontalIcon size={20} />}
+          leading={<SlidersHorizontalIcon aria-hidden="true" />}
           data-testid="dm-grid-width-button"
         />
       </Dropdown.Trigger>
