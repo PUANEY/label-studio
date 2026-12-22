@@ -76,6 +76,55 @@ class AccessTests(TestCase):
             self.assertEqual(response.status_code, 409)
             self.assertEqual(response.json()['error']['code'], 'LAST_ADMIN_REQUIRED')
 
+    def test_builtin_roles_cannot_be_disabled_or_deleted(self):
+        self.grant()
+        roles = self.get('system/roles').json()['results']
+        self.assertEqual({role['key'] for role in roles if role['system']}, {'admin', 'manager', 'annotator'})
+        for role in roles:
+            with self.subTest(role=role['key']):
+                path = f'/api/mzs/v1/system/roles/{role["id"]}'
+                version = f'"{role["version"]}"'
+                disabled = self.client.patch(path, {'enabled': False}, format='json', HTTP_IF_MATCH=version)
+                self.assertEqual(disabled.status_code, 409)
+                self.assertEqual(disabled.json()['error']['code'], 'SYSTEM_ROLE_PROTECTED')
+                deleted = self.client.delete(path, HTTP_IF_MATCH=version, HTTP_IDEMPOTENCY_KEY=f'delete-{role["key"]}')
+                self.assertEqual(deleted.status_code, 409)
+                self.assertEqual(deleted.json()['error']['code'], 'SYSTEM_ROLE_PROTECTED')
+                self.assertEqual(self.get(f'system/roles/{role["id"]}').json(), role)
+
+    def test_only_admin_permissions_are_protected_and_custom_roles_can_be_disabled(self):
+        self.grant()
+        for role in self.get('system/roles').json()['results']:
+            with self.subTest(role=role['key']):
+                response = self.client.put(
+                    f'/api/mzs/v1/system/roles/{role["id"]}/permissions',
+                    {'permission_codes': ['projects.view']},
+                    format='json',
+                    HTTP_IF_MATCH=f'"{role["version"]}"',
+                )
+                if role['key'] == 'admin':
+                    self.assertEqual(response.status_code, 409)
+                    self.assertEqual(response.json()['error']['code'], 'SYSTEM_ROLE_PROTECTED')
+                else:
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.json()['permission_codes'], ['projects.view'])
+        custom = self.client.post(
+            '/api/mzs/v1/system/roles',
+            {'key': 'reviewer', 'name': 'Reviewer'},
+            format='json',
+            HTTP_IDEMPOTENCY_KEY='create-reviewer',
+        )
+        self.assertEqual(custom.status_code, 201)
+        role = custom.json()
+        response = self.client.patch(
+            f'/api/mzs/v1/system/roles/{role["id"]}',
+            {'enabled': False},
+            format='json',
+            HTTP_IF_MATCH=f'"{role["version"]}"',
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIs(response.json()['enabled'], False)
+
     def test_menu_protection_versions_and_audit(self):
         from mzs.access.models import AccessAudit
 
