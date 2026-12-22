@@ -25,6 +25,7 @@ from mzs.delivery.snapshot import SnapshotExport, freeze_ids
 from mzs.delivery.storage import artifact_path, stage_immutable, staging
 from mzs.demo_artifacts import remember_files
 from mzs.demo_gap_corpus import GAP_CORPORA, GapCorpus
+from mzs.demo_gap_manifest import load_task_maps, record_task_map
 from mzs.demo_models import DemoGapLedger
 from mzs.jobs.models import DEMO_SOURCE, DispatchState, IdempotencyRecord, ItemState, JobAudit, Kind, State
 from mzs.jobs.service import audit, submit, transition
@@ -117,6 +118,8 @@ class DemoGapBuilder:
         self._ledger = ledger
         self._ledger_is_new = ledger_is_new
         self._role_created_this_run = False
+        self._task_maps = {}
+        self._task_maps_loaded = False
 
     def _ensure_ledger(self):
         if self._ledger is None:
@@ -124,6 +127,12 @@ class DemoGapBuilder:
         elif self._ledger_is_new is None:
             self._ledger_is_new = False
         return self._ledger
+
+    def _load_task_maps(self):
+        if not self._task_maps_loaded:
+            self._task_maps = load_task_maps(self.org.pk)
+            self._task_maps_loaded = True
+        return self._task_maps
 
     def _remember_files(self, source):
         def on_prepublish(files):
@@ -271,24 +280,59 @@ class DemoGapBuilder:
             index + 1: f'{corpus.key.upper()}-{index + 1:03d}'
             for index in range(len(corpus.samples))
         }
-        task_rows = list(Task.objects.filter(project=project).values_list('inner_id', 'data', 'meta'))
+        task_maps = self._load_task_maps()
+        task_map = task_maps.get(corpus.key)
+        if not isinstance(task_map, dict) or task_map.get('project_id') != project.pk:
+            raise CommandError(
+                f'Gap-fill ownership state is incomplete for project {project.pk}: '
+                    'task primary-key mapping is missing or changed.'
+            )
+        try:
+            mapped_task_ids = {
+                int(inner_id): int(task_pk)
+                for inner_id, task_pk in (task_map.get('task_ids') or {}).items()
+            }
+        except (TypeError, ValueError) as exc:
+            raise CommandError(
+                f'Gap-fill ownership state is incomplete for project {project.pk}: '
+                'task primary-key mapping is malformed.'
+            ) from exc
+        if set(mapped_task_ids) != set(expected_tasks) or len(set(mapped_task_ids.values())) != len(
+            expected_tasks
+        ):
+            raise CommandError(
+                f'Gap-fill ownership state is incomplete for project {project.pk}: '
+                'task primary-key mapping does not match the approved corpus.'
+            )
+        task_rows = list(
+            Task.objects.filter(project=project).values_list('pk', 'inner_id', 'data', 'meta')
+        )
         if len(task_rows) != len(expected_tasks):
             raise CommandError(
                 f'Gap-fill ownership state is incomplete for project {project.pk}: '
                 f'expected {len(corpus.samples)} tasks, found {len(task_rows)}.'
             )
-        seen_inner_ids = set()
-        for inner_id, data, meta in task_rows:
-            if inner_id not in expected_tasks or inner_id in seen_inner_ids:
+        actual_by_pk = {}
+        for task_pk, inner_id, data, meta in task_rows:
+            if task_pk in actual_by_pk:
                 raise CommandError(
                     f'Gap-fill ownership state is incomplete for project {project.pk}: '
-                    'task identity set does not match the approved corpus.'
+                    'duplicate task primary key.'
                 )
-            seen_inner_ids.add(inner_id)
+            actual_by_pk[task_pk] = (inner_id, data, meta)
+        if set(actual_by_pk) != set(mapped_task_ids.values()):
+            raise CommandError(
+                f'Gap-fill ownership state is incomplete for project {project.pk}: '
+                'task primary-key set does not match the first-run mapping.'
+            )
+        for inner_id, case_code in expected_tasks.items():
+            task_pk = mapped_task_ids[inner_id]
+            actual_inner_id, data, meta = actual_by_pk[task_pk]
             sample = corpus.samples[inner_id - 1]
             if (
-                not isinstance(meta, dict)
-                or meta.get('demo_gap_case') != expected_tasks[inner_id]
+                actual_inner_id != inner_id
+                or not isinstance(meta, dict)
+                or meta.get('demo_gap_case') != case_code
                 or not isinstance(data, dict)
                 or data.get('text') != sample.text
             ):
@@ -346,25 +390,33 @@ class DemoGapBuilder:
                             f'Gap-fill ownership state is incomplete for project {project.pk}: '
                             f'artifact {item.storage_key} content does not match its digest.'
                         )
-            if delivery.snapshot_key:
-                snapshot_dir = artifact_path(delivery.snapshot_key)
-                missing_snapshot = [
-                    name
-                    for name in ('snapshot.json', 'tasks.json')
-                    if not (snapshot_dir / name).is_file()
-                ]
-                if missing_snapshot:
-                    expired = (
-                        delivery.snapshot_expires_at is not None
-                        and delivery.snapshot_expires_at <= now
-                    )
-                    if expired or delivery.deleted_at is not None:
-                        self.expired_artifacts.append(delivery.snapshot_key)
-                        continue
+            snapshot_expired = (
+                delivery.snapshot_expires_at is not None
+                and delivery.snapshot_expires_at <= now
+            )
+            withdrawn = delivery.deleted_at is not None
+            if not delivery.snapshot_key:
+                if not snapshot_expired and not withdrawn:
                     raise CommandError(
                         f'Gap-fill ownership state is incomplete for project {project.pk}: '
-                        'snapshot files are missing before expiry.'
+                        'snapshot key is missing before expiry.'
                     )
+                self.expired_artifacts.append(f'{delivery.pk}:snapshot')
+                continue
+            snapshot_dir = artifact_path(delivery.snapshot_key)
+            missing_snapshot = [
+                name
+                for name in ('snapshot.json', 'tasks.json')
+                if not (snapshot_dir / name).is_file()
+            ]
+            if missing_snapshot:
+                if snapshot_expired or withdrawn:
+                    self.expired_artifacts.append(delivery.snapshot_key)
+                    continue
+                raise CommandError(
+                    f'Gap-fill ownership state is incomplete for project {project.pk}: '
+                    'snapshot files are missing before expiry.'
+                )
 
     def _owned_delivery_job(self, project, spec):
         from mzs.jobs.models import Job
@@ -666,6 +718,12 @@ class DemoGapBuilder:
             self.create_task(project, corpus, index, sample, born)
             for index, sample in enumerate(corpus.samples)
         ]
+        task_ids = {str(task.inner_id): task.pk for task in tasks}
+        record_task_map(self.org.pk, project.pk, corpus.key, task_ids)
+        self._task_maps[corpus.key] = {
+            'project_id': project.pk,
+            'task_ids': task_ids,
+        }
         predictions = self.predict(corpus, project, tasks, binding)
         events = self.annotate(corpus, project, tasks, predictions, born)
         self.finish_profile(project, born, events)
