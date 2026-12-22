@@ -1515,6 +1515,11 @@ class AccessTests(TestCase):
             {},
         )
         self.assertEqual(mapping['projects'].pk, projects.pk)
+        m0018 = importlib.import_module('mzs.migrations.0018_model_menu_permission')
+        self.assertEqual(
+            m0018._builtin_spec_for_evidence(self._menu_snapshot(projects))['key'],
+            'projects',
+        )
 
         before_order = self._menu_snapshot(projects)
         projects.order = 78
@@ -1554,6 +1559,81 @@ class AccessTests(TestCase):
             organization_id=org.pk,
             action='menu.migration_review',
             object_id=projects.pk,
+        ).first()
+        self.assertIsNotNone(review)
+        self.assertIn('subsequent', review.after['reason'])
+        self.assertFalse(
+            AccessAudit.objects.filter(
+                organization_id=org.pk,
+                action='menu.migration_0018_repair',
+            ).exists()
+        )
+
+    def test_0018_renamed_directory_later_sort_write_is_review_only_and_zero_write(self):
+        from mzs.access.models import AccessAudit, Menu
+
+        org = self._create_org('RenamedDirectoryLaterSort')
+        rows = self._seed_legacy_builtin_rows(org)
+        data = rows['data']
+        data.key = 'renamed_data'
+        data.version += 1
+        data.save(update_fields=['key', 'version'])
+        cutoff = timezone.now() + timedelta(seconds=2)
+        self._pre0017_audit(org, data, cutoff - timedelta(seconds=10))
+
+        # The default bilingual title identifies this as the built-in data
+        # directory, even though its key was renamed before the old 0017 cutoff.
+        m0017 = importlib.import_module('mzs.migrations.0017_menu_directories')
+        mapping = m0017._resolve_builtin_identities(
+            org.pk,
+            list(Menu.objects.filter(organization_id=org.pk)),
+            {},
+        )
+        self.assertEqual(mapping['data'].pk, data.pk)
+        m0018 = importlib.import_module('mzs.migrations.0018_model_menu_permission')
+        self.assertEqual(
+            m0018._builtin_spec_for_evidence(self._menu_snapshot(data))['key'],
+            'data',
+        )
+
+        before_order = self._menu_snapshot(data)
+        data.order = 78
+        data.version += 1
+        data.save(update_fields=['order', 'version'])
+        later = AccessAudit.objects.create(
+            organization_id=org.pk,
+            actor=self.admin,
+            action='menu.update',
+            object_id=data.pk,
+            before=before_order,
+            after=self._menu_snapshot(data),
+            access_version=data.version,
+        )
+        AccessAudit.objects.filter(pk=later.pk).update(
+            created_at=cutoff + timedelta(seconds=2)
+        )
+        before = {
+            row.pk: self._menu_snapshot(row)
+            for row in Menu.objects.filter(organization_id=org.pk)
+        }
+        self._run_menu_migration(
+            '0018_model_menu_permission',
+            'repair_existing_builtin_menus',
+            legacy_applied_at=cutoff,
+        )
+        after = {
+            row.pk: self._menu_snapshot(row)
+            for row in Menu.objects.filter(organization_id=org.pk)
+        }
+        self.assertEqual(after, before)
+        data.refresh_from_db()
+        self.assertEqual(data.key, 'renamed_data')
+        self.assertEqual(data.order, 78)
+        self.assertTrue(data.system)
+        review = AccessAudit.objects.filter(
+            organization_id=org.pk,
+            action='menu.migration_review',
+            object_id=data.pk,
         ).first()
         self.assertIsNotNone(review)
         self.assertIn('subsequent', review.after['reason'])

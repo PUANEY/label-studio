@@ -61,17 +61,42 @@ def ensure_demo_gap_ledger_table(apps, schema_editor, *, model=None):
         schema_editor.create_model(model)
         return
 
+    Organization = apps.get_model('organizations', 'Organization')
     with db.cursor() as cursor:
         description = db.introspection.get_table_description(cursor, table)
-    columns = {column.name for column in description}
-    missing = sorted(REQUIRED_COLUMNS - columns)
+        constraints = db.introspection.get_constraints(cursor, table)
+    columns = {column.name: column for column in description}
+    missing = sorted(REQUIRED_COLUMNS - set(columns))
     if missing:
         raise ValueError(
             f'Existing {table} table is incompatible with 0018_demo_gap_ledger; '
             f'missing columns {missing}. Refusing to drop or recreate it.'
         )
-    with db.cursor() as cursor:
-        constraints = db.introspection.get_constraints(cursor, table)
+    primary_keys = [
+        constraint for constraint in constraints.values()
+        if constraint.get('primary_key')
+    ]
+    if (
+        len(primary_keys) != 1
+        or list(primary_keys[0].get('columns') or []) != ['id']
+    ):
+        raise ValueError(
+            f'Existing {table} table is incompatible with 0018_demo_gap_ledger; '
+            'an exact single-column primary key on id is missing. '
+            'Refusing to alter it blindly.'
+        )
+    id_column = columns['id']
+    organization_column = columns['organization_id']
+    if id_column.null_ok:
+        raise ValueError(
+            f'Existing {table} table is incompatible with 0018_demo_gap_ledger; '
+            'id primary key is nullable. Refusing to alter it blindly.'
+        )
+    if organization_column.null_ok:
+        raise ValueError(
+            f'Existing {table} table is incompatible with 0018_demo_gap_ledger; '
+            'organization_id is nullable. Refusing to alter it blindly.'
+        )
     has_unique_org = any(
         constraint.get('unique')
         and constraint.get('columns')
@@ -83,8 +108,40 @@ def ensure_demo_gap_ledger_table(apps, schema_editor, *, model=None):
             f'Existing {table} table is incompatible with 0018_demo_gap_ledger; '
             'organization_id unique constraint is missing. Refusing to alter it blindly.'
         )
-
-    Organization = apps.get_model('organizations', 'Organization')
+    organization_table = Organization._meta.db_table
+    organization_pk_column = Organization._meta.pk.column
+    has_org_fk = any(
+        list(constraint.get('columns') or []) == ['organization_id']
+        and constraint.get('foreign_key') == (organization_table, organization_pk_column)
+        for constraint in constraints.values()
+    )
+    if not has_org_fk:
+        raise ValueError(
+            f'Existing {table} table is incompatible with 0018_demo_gap_ledger; '
+            f'foreign key on organization_id to {organization_table}.{organization_pk_column} '
+            'is missing. Refusing to alter it blindly.'
+        )
+    if db.vendor == 'postgresql':
+        with db.cursor() as cursor:
+            cursor.execute(
+                'SELECT pg_get_serial_sequence(%s, %s)',
+                [table, 'id'],
+            )
+            sequence_row = cursor.fetchone()
+        if not sequence_row or not sequence_row[0]:
+            raise ValueError(
+                f'Existing {table} table is incompatible with 0018_demo_gap_ledger; '
+                'id primary key has no auto-generated sequence/identity. '
+                'Refusing to alter it blindly.'
+            )
+    elif db.vendor == 'sqlite':
+        id_type = str(getattr(id_column, 'type_code', '') or '').upper()
+        if id_type not in {'INTEGER', 'INT'}:
+            raise ValueError(
+                f'Existing {table} table is incompatible with 0018_demo_gap_ledger; '
+                f'id primary key type {id_type!r} cannot auto-generate integer keys. '
+                'Refusing to alter it blindly.'
+            )
     with db.cursor() as cursor:
         cursor.execute(
             'SELECT id, organization_id, role_id, model_endpoint_id, projects, '

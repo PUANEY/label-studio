@@ -52,8 +52,19 @@ shutil.copy2(
     "    operations = []\n"
 )
 
+# Isolate every supported settings alias from the parent process.  In
+# particular get_env() prefers LABEL_STUDIO_DATABASE_NAME / HEARTEX_DATABASE_NAME
+# over DATABASE_NAME, and BASE_DATA_DIR has the same prefix aliases.
+for env_name in list(os.environ):
+    if env_name.startswith('LABEL_STUDIO_') or env_name.startswith('HEARTEX_'):
+        os.environ.pop(env_name, None)
+for env_name in ('DATABASE_NAME', 'BASE_DATA_DIR', 'DJANGO_DB'):
+    os.environ.pop(env_name, None)
+data_dir = tmp / 'data'
+data_dir.mkdir()
 os.environ['DJANGO_DB'] = 'sqlite'
 os.environ['DATABASE_NAME'] = str(tmp / 'db.sqlite3')
+os.environ['BASE_DATA_DIR'] = str(data_dir)
 os.environ['DJANGO_SETTINGS_MODULE'] = 'core.settings.label_studio'
 os.environ['TEST_ENVIRONMENT'] = '1'
 os.environ['SENTRY_DSN'] = ''
@@ -71,6 +82,16 @@ from django.db import connections
 from django.db.migrations.executor import MigrationExecutor
 
 connection = connections['default']
+expected_db = (tmp / 'db.sqlite3').resolve()
+assert connection.vendor == 'sqlite', connection.vendor
+assert connection.settings_dict['ENGINE'] == 'django.db.backends.sqlite3', connection.settings_dict
+assert Path(connection.settings_dict['NAME']).resolve() == expected_db, connection.settings_dict
+assert Path(settings.BASE_DATA_DIR).resolve() == data_dir.resolve(), settings.BASE_DATA_DIR
+connection.ensure_connection()
+with connection.cursor() as cursor:
+    cursor.execute('PRAGMA database_list')
+    main_files = [row[2] for row in cursor.fetchall() if row[1] == 'main']
+assert main_files and Path(main_files[0]).resolve() == expected_db, main_files
 
 
 def apply(target):
@@ -169,6 +190,52 @@ elif scenario == 'old0020':
     assert row == ('{"gap-red": 42}', '{"reviewer": 7}', '[1]')
     assert '0018_demo_gap_ledger' in applied_mzs()
     assert '0020_merge_gap_ledger' in applied_mzs()
+elif scenario == 'old0020_nopk':
+    # A deformed legacy table created with CREATE TABLE AS SELECT only gets
+    # back its organization unique index.  It has no primary key, no foreign
+    # key and nullable columns, so 0018 must reject it without changing it.
+    apply('0017_menu_directories')
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "INSERT INTO organization (title, created_at, updated_at) "
+            "VALUES ('legacy-org', '2026-12-22 00:00:00', '2026-12-22 00:00:00')"
+        )
+        org_id = cursor.lastrowid
+        cursor.execute(
+            "CREATE TABLE mzs_demo_gap_ledger AS "
+            "SELECT 1 AS id, %d AS organization_id, NULL AS role_id, "
+            "NULL AS model_endpoint_id, '{\"gap-red\": 42}' AS projects, "
+            "'{\"reviewer\": 7}' AS approved_members, '[1]' AS assigned_members, "
+            "'2026-12-22 00:00:00' AS created_at, '2026-12-22 00:00:00' AS updated_at"
+            % org_id
+        )
+        cursor.execute(
+            'CREATE UNIQUE INDEX mzs_demo_gap_ledger_organization_id_uniq '
+            'ON mzs_demo_gap_ledger (organization_id)'
+        )
+    schema_before = table_sql()
+    with connection.cursor() as cursor:
+        cursor.execute(
+            'SELECT id, organization_id, projects, approved_members, assigned_members '
+            'FROM mzs_demo_gap_ledger'
+        )
+        row_before = cursor.fetchone()
+    try:
+        apply('0020_merge_gap_ledger')
+    except ValueError as exc:
+        assert 'primary key' in str(exc).lower(), exc
+    else:
+        raise AssertionError('incompatible CTAS ledger table was accepted')
+    assert table_sql() == schema_before
+    with connection.cursor() as cursor:
+        cursor.execute(
+            'SELECT id, organization_id, projects, approved_members, assigned_members '
+            'FROM mzs_demo_gap_ledger'
+        )
+        row_after = cursor.fetchone()
+    assert row_after == row_before
+    assert '0018_demo_gap_ledger' not in applied_mzs()
+    assert '0020_merge_gap_ledger' not in applied_mzs()
 elif scenario == 'old18':
     apply('0018_demo_gap_ledger')
     schema_before = table_sql()
@@ -210,7 +277,7 @@ print(json.dumps({'scenario': scenario, 'status': 'ok'}))
 
 
 def main():
-    for scenario in ('empty', 'old17', 'old18', 'old0020'):
+    for scenario in ('empty', 'old17', 'old18', 'old0020', 'old0020_nopk'):
         tmp = Path(tempfile.mkdtemp(prefix=f'gap-migration-{scenario}-'))
         try:
             result = subprocess.run(

@@ -1581,20 +1581,157 @@ def test_0018_upgrade_and_empty_merge_preserve_ledger_row(tmp_path):
         wrapper.close()
 
 
+def test_0018_rejects_deformed_legacy_ledger_schema_variants(tmp_path):
+    import importlib.util
+
+    from django.apps import apps as global_apps
+    from django.db import connections
+    from django.db.backends.sqlite3.base import DatabaseWrapper
+    from django.db.migrations.state import ProjectState
+
+    migration_path = Path(__file__).with_name('migrations') / '0018_demo_gap_ledger.py'
+    spec = importlib.util.spec_from_file_location('gap_0018_schema_variants', migration_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    operation = module.Migration.operations[0].database_operations[0]
+
+    db_file = tmp_path / 'schema-variants.sqlite3'
+    settings_dict = dict(connections.databases['default'])
+    settings_dict.update(
+        {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': str(db_file),
+            'OPTIONS': {},
+        }
+    )
+    wrapper = DatabaseWrapper(settings_dict)
+    wrapper.ensure_connection()
+    state = ProjectState.from_apps(global_apps)
+
+    def table_sql():
+        with wrapper.cursor() as cursor:
+            cursor.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='mzs_demo_gap_ledger'"
+            )
+            return cursor.fetchone()[0]
+
+    def expect_reject(match):
+        before = table_sql()
+        with pytest.raises(ValueError, match=match):
+            with wrapper.schema_editor() as editor:
+                operation.database_forwards('mzs', editor, state, state)
+        assert table_sql() == before
+
+    try:
+        with wrapper.cursor() as cursor:
+            cursor.execute(
+                'CREATE TABLE organization '
+                '(id integer PRIMARY KEY AUTOINCREMENT, title varchar(1000) NOT NULL)'
+            )
+            cursor.execute("INSERT INTO organization (title) VALUES ('legacy-org')")
+        with wrapper.schema_editor() as editor:
+            operation.database_forwards('mzs', editor, state, state)
+        with wrapper.cursor() as cursor:
+            cursor.execute(
+                'INSERT INTO mzs_demo_gap_ledger '
+                '(organization_id, projects, approved_members, assigned_members, created_at, updated_at) '
+                "VALUES (1, '{}', '{}', '[]', '2026-12-22', '2026-12-22')"
+            )
+            generated_id = cursor.lastrowid
+        assert generated_id is not None
+
+        # CTAS copy with only the organization unique index: no primary key,
+        # no foreign key, and nullable columns.
+        with wrapper.cursor() as cursor:
+            cursor.execute(
+                'CREATE TABLE mzs_demo_gap_ledger_copy AS '
+                'SELECT * FROM mzs_demo_gap_ledger'
+            )
+            cursor.execute('DROP TABLE mzs_demo_gap_ledger')
+            cursor.execute('ALTER TABLE mzs_demo_gap_ledger_copy RENAME TO mzs_demo_gap_ledger')
+            cursor.execute(
+                'CREATE UNIQUE INDEX mzs_demo_gap_ledger_organization_id_uniq '
+                'ON mzs_demo_gap_ledger (organization_id)'
+            )
+        expect_reject('primary key')
+
+        # Valid primary key/unique/not-null but missing organization foreign key.
+        with wrapper.cursor() as cursor:
+            cursor.execute('DROP TABLE mzs_demo_gap_ledger')
+            cursor.execute(
+                'CREATE TABLE mzs_demo_gap_ledger ('
+                'id integer PRIMARY KEY AUTOINCREMENT NOT NULL, '
+                'organization_id integer NOT NULL, '
+                'role_id bigint, model_endpoint_id bigint, '
+                "projects text NOT NULL, approved_members text NOT NULL, "
+                "assigned_members text NOT NULL, created_at datetime NOT NULL, "
+                'updated_at datetime NOT NULL, '
+                'CONSTRAINT mzs_demo_gap_ledger_org_uniq UNIQUE (organization_id))'
+            )
+        expect_reject('foreign key')
+
+        # Nullable organization_id is not a compatible one-to-one ownership key.
+        with wrapper.cursor() as cursor:
+            cursor.execute('DROP TABLE mzs_demo_gap_ledger')
+            cursor.execute(
+                'CREATE TABLE mzs_demo_gap_ledger ('
+                'id integer PRIMARY KEY AUTOINCREMENT, '
+                'organization_id integer NULL REFERENCES organization(id), '
+                'role_id bigint, model_endpoint_id bigint, '
+                "projects text NOT NULL, approved_members text NOT NULL, "
+                "assigned_members text NOT NULL, created_at datetime NOT NULL, "
+                'updated_at datetime NOT NULL, '
+                'CONSTRAINT mzs_demo_gap_ledger_org_uniq UNIQUE (organization_id))'
+            )
+        expect_reject('nullable')
+
+        # A text primary key cannot auto-generate integer ledger ids.
+        with wrapper.cursor() as cursor:
+            cursor.execute('DROP TABLE mzs_demo_gap_ledger')
+            cursor.execute(
+                'CREATE TABLE mzs_demo_gap_ledger ('
+                'id text PRIMARY KEY NOT NULL, '
+                'organization_id integer NOT NULL REFERENCES organization(id), '
+                'role_id bigint, model_endpoint_id bigint, '
+                "projects text NOT NULL, approved_members text NOT NULL, "
+                "assigned_members text NOT NULL, created_at datetime NOT NULL, "
+                'updated_at datetime NOT NULL, '
+                'CONSTRAINT mzs_demo_gap_ledger_org_uniq UNIQUE (organization_id))'
+            )
+        expect_reject('auto-generate')
+    finally:
+        wrapper.close()
+
+
 def test_migration_history_empty_old17_and_old18_upgrade():
+    import os
     import subprocess
     import sys
 
     script = Path(__file__).with_name('verify_gap_migration_history.py')
+    polluted_env = dict(os.environ)
+    polluted_env.update(
+        {
+            'DJANGO_DB': 'postgresql',
+            'DATABASE_NAME': '/tmp/mzs-history-parent-should-not-be-used.sqlite3',
+            'LABEL_STUDIO_DATABASE_NAME': '/tmp/mzs-history-parent-ls.sqlite3',
+            'HEARTEX_DATABASE_NAME': '/tmp/mzs-history-parent-he.sqlite3',
+            'BASE_DATA_DIR': '/tmp/mzs-history-parent-data',
+            'LABEL_STUDIO_BASE_DATA_DIR': '/tmp/mzs-history-parent-ls-data',
+            'HEARTEX_BASE_DATA_DIR': '/tmp/mzs-history-parent-he-data',
+        }
+    )
     result = subprocess.run(
         [sys.executable, str(script)],
         capture_output=True,
         text=True,
         timeout=180,
         check=False,
+        env=polluted_env,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'OK empty' in result.stdout
     assert 'OK old17' in result.stdout
     assert 'OK old18' in result.stdout
     assert 'OK old0020' in result.stdout
+    assert 'OK old0020_nopk' in result.stdout
