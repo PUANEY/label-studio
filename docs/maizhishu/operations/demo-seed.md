@@ -55,3 +55,11 @@ PostgreSQL 还必须传 `--expect-database-host` 和 `--expect-database-port`。
 - **旧库诊断**：8082 既有演示数据没有 gap ledger 归属时，命令明确拒绝采用并提示需要单独批准的回填计划；R3 已有 ledger 但缺 R4 task map 时，提示 `legacy R3` 与 task-map 回填要求，不猜测任务归属。
 - **快照完整性**：未过期且未撤销的 gap 交付在数据库持久化 `snapshot.json`/`tasks.json` 内容摘要；填充复核会校验摘要，内容被篡改或摘要缺失时拒绝继续。
 - **迁移兼容**：`0018_demo_gap_ledger` 保持原名与原依赖；若数据库已通过旧集成 `0020_demo_gap_ledger` 建好同结构账本表但未应用 `0018_demo_gap_ledger`，迁移会校验表结构、唯一约束与账本行值后原地接续，不删表、不盲目 `--fake`。
+
+## 2026-12-22 R6 破坏性入口、提交阶段与身份绑定
+
+- **所有删除入口共用锁与新鲜连接**：`mzs_collect_deliveries`、`mzs_fill_demo_gaps --reconcile`、提交探针和 `--discard-manifest` 都取得同一根目录锁，在锁内重开连接，用同一连接校验 `.root-owner`、数据库 `demo_gap_fill.root_owner`、数据库 OID、recovery generation、`root_generation` 与 `committed` 状态，并持锁到删除结束；证据缺失或身份不符时拒绝删除。
+- **在线换库互斥**：数据库替换/原子换回必须与破坏性操作互斥；换库脚本先取得同一 `gap_fill_lock` 并停止采集/核销进程。SQLite 身份绑定实际连接句柄（缓存打开句柄的文件身份），`stat(path)` 不再代表旧连接；换库后旧连接仍指向旧 inode，会被识别并拒绝。
+- **提交阶段 journal**：填充在离开事务、准备 COMMIT 前写入 `phase=commit_prepared`。核销仅在身份可证、互斥有效且阶段能证明未进入提交路径时自动清理；`commit_prepared` 或结果未知时保留，人工确认无提交后使用 `--discard-manifest <run_id>` 受控处置。提交响应丢失且探针确认已提交时，在锁内先原子恢复同代 committed 磁盘 marker，再退役 manifest，不删除产物。
+- **数据库身份与旧 manifest**：PostgreSQL 身份包含 `system_identifier`、timeline、`database_oid`，`recovery_generation` 绑定 OID；同库名新 OID、恢复重放或身份不符一律拒绝。已提交根的数据库 owner marker 丢失时拒绝自动重建所有权；旧 manifest 缺 `root_generation` 时只保留，或仅在有独立提交证据时仅退役 manifest 且不自动删文件。旧 PG manifest 可用 `--archive-legacy-manifests` 仅归档（不删产物）；只读副本分支不执行 `SELECT FOR UPDATE`，按绝对截止时间重算并只做归档/保留。
+- **快照摘要**：填充在 staging 阶段固定 `snapshot.json`/`tasks.json` 摘要，发布后立即用同一固定摘要校验；过期/撤销语义不变。

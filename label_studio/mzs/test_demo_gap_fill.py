@@ -1,5 +1,6 @@
 import csv
 import hashlib
+import os
 import json
 import shutil
 import threading
@@ -21,10 +22,14 @@ from mzs.demo_gap_corpus import GAP_CORPORA
 from mzs.demo_gap_manifest import (
     GapFillManifest,
     database_instance_identity,
+    ensure_db_root_owner,
     instance_identity_matches,
+    mark_root_owner_committed,
+    read_root_owner,
     reconcile_manifests,
     record_run_marker,
     run_marker_exists,
+    write_root_owner,
 )
 from mzs.demo_gap_lock import GapLockTimeout, gap_fill_lock
 from mzs.demo_models import DemoGapLedger
@@ -668,6 +673,12 @@ def test_interrupted_manifest_is_reconcilable(instance):
     path.write_bytes(content)
     manifest.register({key: hashlib.sha256(content).hexdigest()})
     assert manifest.path.exists()
+    write_root_owner(
+        Path(settings.MZS_DELIVERY_ROOT),
+        identity=manifest_database_instance(),
+        generation=manifest.data['root_generation'],
+        state='prepared',
+    )
 
     result = reconcile_command(org)
     assert not path.exists()
@@ -748,6 +759,13 @@ def test_next_fill_reconciles_stale_manifest_before_writing(instance):
     content = b'{"stale": true}\n'
     path.write_bytes(content)
     manifest.register({key: hashlib.sha256(content).hexdigest()})
+    from django.conf import settings
+    write_root_owner(
+        Path(settings.MZS_DELIVERY_ROOT),
+        identity=manifest_database_instance(),
+        generation=manifest.data['root_generation'],
+        state='prepared',
+    )
     result = fill(org)
     assert manifest.data['run_id'] in result['reconciled_manifests']['cleaned']
     assert not path.exists()
@@ -885,9 +903,10 @@ def test_reconcile_keeps_manifest_for_different_instance_on_shared_root(instance
         'host': 'db-a.internal',
         'port': 5432,
         'system_id': 'cluster-a',
+        'database_oid': 1001,
         'complete': True,
         'in_recovery': False,
-        'recovery_generation': 'cluster-a:1',
+        'recovery_generation': 'cluster-a:1:1001',
         'timeline_id': 1,
     }
     identity_b = {
@@ -896,9 +915,10 @@ def test_reconcile_keeps_manifest_for_different_instance_on_shared_root(instance
         'host': 'db-b.internal',
         'port': 5432,
         'system_id': 'cluster-b',
+        'database_oid': 1002,
         'complete': True,
         'in_recovery': False,
-        'recovery_generation': 'cluster-b:1',
+        'recovery_generation': 'cluster-b:1:1002',
         'timeline_id': 1,
     }
     manifest = GapFillManifest.start(
@@ -927,6 +947,13 @@ def test_reconcile_keeps_manifest_for_different_instance_on_shared_root(instance
     assert path.exists()
     assert manifest.path.exists()
 
+    from django.conf import settings
+    write_root_owner(
+        Path(settings.MZS_DELIVERY_ROOT),
+        identity=identity_a,
+        generation=manifest.data['root_generation'],
+        state='prepared',
+    )
     result_a = reconcile_manifests(
         organization_id=org.pk,
         database_name='shared_db',
@@ -1160,6 +1187,12 @@ def test_lock_timeout_keeps_manifest_and_files(instance, settings):
     content = b'{"locked": true}\n'
     path.write_bytes(content)
     manifest.register({key: hashlib.sha256(content).hexdigest()})
+    write_root_owner(
+        Path(settings.MZS_DELIVERY_ROOT),
+        identity=manifest_database_instance(),
+        generation=manifest.data['root_generation'],
+        state='prepared',
+    )
     outcome = {}
 
     def run_reconcile():
@@ -1293,6 +1326,13 @@ def test_hard_exit_boundaries_use_run_marker(instance):
     content1 = b'{"hard_exit": "uncommitted"}\n'
     path1.write_bytes(content1)
     uncommitted.register({key1: hashlib.sha256(content1).hexdigest()})
+    from django.conf import settings
+    write_root_owner(
+        Path(settings.MZS_DELIVERY_ROOT),
+        identity=identity,
+        generation=uncommitted.data['root_generation'],
+        state='prepared',
+    )
     result1 = reconcile_command(org)
     assert uncommitted.data['run_id'] in result1['reconciled']['cleaned']
     assert not path1.exists()
@@ -1310,7 +1350,15 @@ def test_hard_exit_boundaries_use_run_marker(instance):
     content2 = b'{"hard_exit": "committed"}\n'
     path2.write_bytes(content2)
     committed.register({key2: hashlib.sha256(content2).hexdigest()})
-    record_run_marker(org.pk, committed.data['run_id'])
+    from django.conf import settings
+    write_root_owner(
+        Path(settings.MZS_DELIVERY_ROOT),
+        identity=identity,
+        generation=committed.data['root_generation'],
+        state='committed',
+    )
+    ensure_db_root_owner(org.pk, identity, committed.data['root_generation'])
+    record_run_marker(org.pk, committed.data['run_id'], root_generation=committed.data['root_generation'])
     result2 = reconcile_command(org)
     assert committed.data['run_id'] in result2['reconciled']['kept']
     assert not committed.path.exists()
@@ -1735,3 +1783,636 @@ def test_migration_history_empty_old17_and_old18_upgrade():
     assert 'OK old18' in result.stdout
     assert 'OK old0020' in result.stdout
     assert 'OK old0020_nopk' in result.stdout
+
+
+def test_sqlite_identity_tracks_connection_handle_through_atomic_swap_back(instance, tmp_path):
+    import os
+    import sqlite3
+    from mzs.demo_gap_manifest import refresh_connection_identity
+
+    root = tmp_path / 'swap-root'
+    root.mkdir(mode=0o700)
+    path = tmp_path / 'db.sqlite3'
+
+    class FakeConnection:
+        vendor = 'sqlite'
+        in_atomic_block = False
+
+        def __init__(self, name):
+            self.settings_dict = {'NAME': str(name)}
+            self.connection = None
+
+        def ensure_connection(self):
+            if self.connection is None:
+                self.connection = sqlite3.connect(str(self.settings_dict['NAME']))
+
+        def cursor(self):
+            self.ensure_connection()
+            return self.connection.cursor()
+
+        def close(self):
+            if self.connection is not None:
+                self.connection.close()
+                self.connection = None
+
+    def make_db(target):
+        connection = sqlite3.connect(str(target))
+        connection.execute('CREATE TABLE t (x INTEGER)')
+        connection.execute('INSERT INTO t VALUES (1)')
+        connection.commit()
+        connection.close()
+
+    make_db(path)
+    fake = FakeConnection(path)
+    identity_a = database_instance_identity(fake)
+    assert identity_a['file_id']
+
+    backup_a = tmp_path / 'db-a.sqlite3'
+    os.rename(path, backup_a)
+    make_db(path)  # B occupies the same path
+    identity_b = refresh_connection_identity(fake)[0]
+    assert identity_b['file_id'] != identity_a['file_id']
+
+    # Atomically swap A back while the old connection handle to B is still live.
+    os.rename(path, tmp_path / 'db-b.sqlite3')
+    os.rename(backup_a, path)
+    old_handle_identity = database_instance_identity(fake)
+    assert old_handle_identity['file_id'] == identity_b['file_id']
+    assert not instance_identity_matches(identity_a, old_handle_identity)
+
+    # A fresh connection sees A again, but the old handle is still bound to B.
+    fresh = FakeConnection(path)
+    assert database_instance_identity(fresh)['file_id'] == identity_a['file_id']
+
+
+def test_ordinary_collection_refuses_missing_db_owner_marker(instance, settings):
+    from django.core.management.base import CommandError
+    from mzs.demo_gap_manifest import ROOT_OWNER_ACTION
+    from mzs.access.models import AccessAudit
+
+    org, _, _ = instance
+    fill(org)
+    root = Path(settings.MZS_DELIVERY_ROOT)
+    AccessAudit.objects.filter(action=ROOT_OWNER_ACTION, object_id=0).delete()
+    stale = root / 'staging-old'
+    stale.mkdir()
+    (stale / 'left.txt').write_text('keep me')
+    old_time = time.time() - 200000
+    os.utime(stale, (old_time, old_time))
+    with pytest.raises(CommandError, match='database owner marker is missing'):
+        call_command('mzs_collect_deliveries')
+    assert stale.exists()
+    assert not AccessAudit.objects.filter(action=ROOT_OWNER_ACTION, object_id=0).exists()
+
+
+def test_ordinary_collection_refuses_uncommitted_root_marker(instance, settings):
+    from django.core.management.base import CommandError
+    from mzs.demo_gap_manifest import mark_root_owner_prepared
+
+    org, _, _ = instance
+    fill(org)
+    root = Path(settings.MZS_DELIVERY_ROOT)
+    mark_root_owner_prepared(root)
+    stale = root / 'staging-old'
+    stale.mkdir()
+    old_time = time.time() - 200000
+    os.utime(stale, (old_time, old_time))
+    with pytest.raises(CommandError, match='not committed'):
+        call_command('mzs_collect_deliveries')
+    assert stale.exists()
+
+
+def test_verified_delivery_root_rejects_fresh_connection_mismatch(instance, settings, monkeypatch):
+    from django.core.management.base import CommandError
+    import mzs.demo_gap_manifest as manifest_module
+    from mzs.demo_gap_manifest import verified_delivery_root
+
+    org, _, _ = instance
+    fill(org)
+    identity = manifest_database_instance()
+    other = dict(identity)
+    if identity['vendor'] == 'sqlite' and identity.get('memory'):
+        other['connection_token'] = 'different-connection'
+    elif identity['vendor'] == 'sqlite':
+        other['file_id'] = '999:999'
+    else:
+        other['database_oid'] = int(identity.get('database_oid') or 1) + 1
+        other['recovery_generation'] = f"{identity['system_id']}:{int(identity.get('timeline_id') or 1) + 1}:{other['database_oid']}"
+    monkeypatch.setattr(
+        manifest_module,
+        'refresh_connection_identity',
+        lambda connection: (other, None),
+    )
+    with pytest.raises(CommandError, match='refusing ordinary collection'):
+        with verified_delivery_root(None, Path(settings.MZS_DELIVERY_ROOT)):
+            pass
+
+
+def test_commit_receipt_loss_with_probe_unavailable_preserves_prepared_owner(instance, monkeypatch):
+    from django.conf import settings
+    from django.db import DatabaseError
+    import mzs.demo_gap_manifest as manifest_module
+    from mzs.demo_gap_manifest import load_db_root_owner, read_root_owner
+
+    org, _, _ = instance
+    original_commit = connection._commit
+    armed = {'value': True}
+
+    def commit_then_raise():
+        if armed['value']:
+            armed['value'] = False
+            original_commit()
+            raise DatabaseError('injected receipt loss after commit')
+        return original_commit()
+
+    monkeypatch.setattr(connection, '_commit', commit_then_raise)
+    original_refresh = manifest_module.refresh_connection_identity
+
+    def refresh_fail_after_commit(db_connection):
+        if not armed['value']:
+            return None, 'injected probe reconnect failure'
+        return original_refresh(db_connection)
+
+    monkeypatch.setattr(manifest_module, 'refresh_connection_identity', refresh_fail_after_commit)
+    with pytest.raises(DatabaseError, match='injected receipt loss'):
+        fill(org)
+
+    root = Path(settings.MZS_DELIVERY_ROOT)
+    marker = read_root_owner(root)
+    assert marker is not None
+    assert marker['transaction_state'] == 'prepared'
+    assert load_db_root_owner(org.pk) is not None
+
+    manifest_dir = root / '.mzs-gap-fill-runs'
+    manifests = list(manifest_dir.glob('*.json'))
+    assert len(manifests) == 1
+    data = json.loads(manifests[0].read_text(encoding='utf-8'))
+    assert data['status'] == 'commit_unknown'
+    assert data['phase'] == 'commit_unknown'
+    artifact_keys = list(data['artifact_keys'])
+    assert artifact_keys
+    assert all(artifact_path(key).exists() for key in artifact_keys)
+
+    reconciled = reconcile_command(org)
+    assert data['run_id'] in reconciled['reconciled']['kept']
+    assert not manifests[0].exists()
+    assert read_root_owner(root)['transaction_state'] == 'committed'
+    assert all(artifact_path(key).exists() for key in artifact_keys)
+
+
+def test_commit_prepared_hard_exit_requires_controlled_discard(instance, settings):
+    from mzs.demo_gap_manifest import read_root_owner
+
+    org, _, _ = instance
+    identity = manifest_database_instance()
+    manifest = GapFillManifest.start(
+        organization_id=org.pk,
+        database_name=manifest_database_name(),
+        database_vendor=connection.vendor,
+        database_instance=identity,
+    )
+    key = f'{uuid.uuid4().hex}/snapshot-{uuid.uuid4().hex}/snapshot.json'
+    path = artifact_path(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = b'{"hard_exit": "commit_prepared"}\n'
+    path.write_bytes(content)
+    manifest.register({key: hashlib.sha256(content).hexdigest()})
+    manifest.mark_commit_prepared()
+    root = Path(settings.MZS_DELIVERY_ROOT)
+    write_root_owner(root, identity=identity, generation=manifest.data['root_generation'], state='prepared')
+
+    result = reconcile_command(org)
+    assert manifest.data['run_id'] in result['reconciled']['kept']
+    assert result['reconciled']['warnings']
+    assert path.exists()
+    assert manifest.path.exists()
+    assert read_root_owner(root)['transaction_state'] == 'prepared'
+
+    output = StringIO()
+    options = {
+        'organization': org.pk,
+        'expect_database': str(connection.settings_dict['NAME']),
+        'expect_delivery_root': settings.MZS_DELIVERY_ROOT,
+        'discard_manifest': manifest.data['run_id'],
+        'stdout': output,
+    }
+    if connection.vendor == 'postgresql':
+        options['expect_database_host'] = connection.settings_dict['HOST']
+        options['expect_database_port'] = connection.settings_dict['PORT']
+    call_command('mzs_fill_demo_gaps', **options)
+    assert not path.exists()
+    assert not manifest.path.exists()
+    assert read_root_owner(root) is None
+
+
+def test_old_manifest_missing_root_generation_retires_only_manifest(instance):
+    org, _, _ = instance
+    identity = manifest_database_instance()
+    manifest = GapFillManifest.start(
+        organization_id=org.pk,
+        database_name=manifest_database_name(),
+        database_vendor=connection.vendor,
+        database_instance=identity,
+    )
+    key = f'{uuid.uuid4().hex}/snapshot-{uuid.uuid4().hex}/snapshot.json'
+    path = artifact_path(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = b'{"legacy": "committed"}\n'
+    path.write_bytes(content)
+    manifest.register({key: hashlib.sha256(content).hexdigest()})
+    manifest.data['schema_version'] = 3
+    manifest.data['root_generation'] = None
+    manifest._write()
+    record_run_marker(org.pk, manifest.data['run_id'])
+
+    result = reconcile_command(org)
+    assert manifest.data['run_id'] in result['reconciled']['kept']
+    assert result['reconciled']['warnings']
+    assert not manifest.path.exists()
+    assert path.read_bytes() == content
+
+
+def test_old_manifest_missing_root_generation_without_commit_evidence_is_retained(instance):
+    org, _, _ = instance
+    identity = manifest_database_instance()
+    manifest = GapFillManifest.start(
+        organization_id=org.pk,
+        database_name=manifest_database_name(),
+        database_vendor=connection.vendor,
+        database_instance=identity,
+    )
+    key = f'{uuid.uuid4().hex}/snapshot-{uuid.uuid4().hex}/snapshot.json'
+    path = artifact_path(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = b'{"legacy": "unknown"}\n'
+    path.write_bytes(content)
+    manifest.register({key: hashlib.sha256(content).hexdigest()})
+    manifest.data['schema_version'] = 3
+    manifest.data['root_generation'] = None
+    manifest._write()
+
+    result = reconcile_command(org)
+    assert manifest.data['run_id'] in result['reconciled']['kept']
+    assert result['reconciled']['warnings']
+    assert manifest.path.exists()
+    assert path.exists()
+
+
+def test_committed_root_db_owner_loss_does_not_rebuild_ownership(instance, settings):
+    from mzs.demo_gap_manifest import (
+        ROOT_OWNER_ACTION,
+        load_db_root_owner,
+        read_root_owner,
+        validate_root_ownership,
+    )
+    from mzs.access.models import AccessAudit
+
+    org, _, _ = instance
+    fill(org)
+    root = Path(settings.MZS_DELIVERY_ROOT)
+    root_marker = read_root_owner(root)
+    identity = root_marker['database_instance']
+    generation = root_marker['root_generation']
+    AccessAudit.objects.filter(action=ROOT_OWNER_ACTION, object_id=0).delete()
+    assert load_db_root_owner(org.pk) is None
+    assert not validate_root_ownership(org.pk, root, identity, for_write=True)['ok']
+
+    manifest = GapFillManifest.start(
+        organization_id=org.pk,
+        database_name=manifest_database_name(),
+        database_vendor=connection.vendor,
+        database_instance=identity,
+        root_generation=generation,
+    )
+    key = f'{uuid.uuid4().hex}/snapshot-{uuid.uuid4().hex}/snapshot.json'
+    path = artifact_path(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = b'{"committed": "db-owner-lost"}\n'
+    path.write_bytes(content)
+    manifest.register({key: hashlib.sha256(content).hexdigest()})
+    manifest.mark_committed()
+    record_run_marker(org.pk, manifest.data['run_id'], root_generation=generation)
+
+    result = reconcile_command(org)
+    assert manifest.data['run_id'] in result['reconciled']['kept']
+    assert result['reconciled']['warnings']
+    assert manifest.path.exists()
+    assert path.exists()
+    assert load_db_root_owner(org.pk) is None
+    assert read_root_owner(root)['transaction_state'] == 'committed'
+
+
+def test_same_db_name_new_oid_is_rejected(instance, settings):
+    from mzs.demo_gap_manifest import validate_root_ownership
+
+    org, _, _ = instance
+    root = Path(settings.MZS_DELIVERY_ROOT)
+    identity_a = {
+        'vendor': 'postgresql',
+        'database': 'shared_db',
+        'host': 'db-a.internal',
+        'port': 5432,
+        'system_id': 'cluster-a',
+        'database_oid': 1001,
+        'complete': True,
+        'in_recovery': False,
+        'recovery_generation': 'cluster-a:1:1001',
+        'timeline_id': 1,
+    }
+    identity_b = dict(identity_a)
+    identity_b['database_oid'] = 1002
+    identity_b['recovery_generation'] = 'cluster-a:1:1002'
+    assert not instance_identity_matches(identity_a, identity_b)
+    write_root_owner(root, identity=identity_a, generation='gen-a', state='committed')
+    assert not validate_root_ownership(org.pk, root, identity_b, for_write=True)['ok']
+
+    manifest = GapFillManifest.start(
+        organization_id=org.pk,
+        database_name='shared_db',
+        database_vendor='postgresql',
+        database_host='db-a.internal',
+        database_port=5432,
+        database_instance=identity_a,
+        root_generation='gen-a',
+    )
+    key = f'{uuid.uuid4().hex}/snapshot-{uuid.uuid4().hex}/snapshot.json'
+    path = artifact_path(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = b'{"owner": "old-oid"}\n'
+    path.write_bytes(content)
+    manifest.register({key: hashlib.sha256(content).hexdigest()})
+    result = reconcile_manifests(
+        organization_id=org.pk,
+        database_name='shared_db',
+        database_vendor='postgresql',
+        database_instance=identity_b,
+        connection_refreshed=True,
+    )
+    assert manifest.data['run_id'] in result['kept']
+    assert result['warnings']
+    assert path.exists()
+    assert manifest.path.exists()
+
+
+def test_legacy_pg_manifest_archives_without_deleting_artifacts(instance):
+    org, _, _ = instance
+    current = {
+        'vendor': 'postgresql',
+        'database': 'shared_db',
+        'host': 'db-a.internal',
+        'port': 5432,
+        'system_id': 'cluster-a',
+        'database_oid': 1001,
+        'complete': True,
+        'in_recovery': False,
+        'recovery_generation': 'cluster-a:1:1001',
+        'timeline_id': 1,
+    }
+    legacy_identity = {
+        'vendor': 'postgresql',
+        'database': 'shared_db',
+        'host': 'db-a.internal',
+        'port': 5432,
+        'system_id': 'cluster-a',
+    }
+    manifest = GapFillManifest.start(
+        organization_id=org.pk,
+        database_name='shared_db',
+        database_vendor='postgresql',
+        database_host='db-a.internal',
+        database_port=5432,
+        database_instance=legacy_identity,
+    )
+    key = f'{uuid.uuid4().hex}/snapshot-{uuid.uuid4().hex}/snapshot.json'
+    path = artifact_path(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = b'{"legacy": "pg"}\n'
+    path.write_bytes(content)
+    manifest.register({key: hashlib.sha256(content).hexdigest()})
+    manifest.data['schema_version'] = 3
+    manifest.data['root_generation'] = None
+    manifest._write()
+
+    result = reconcile_manifests(
+        organization_id=org.pk,
+        database_name='shared_db',
+        database_vendor='postgresql',
+        database_instance=current,
+        connection_refreshed=True,
+    )
+    assert manifest.data['run_id'] in result['archived']
+    assert not manifest.path.exists()
+    assert path.read_bytes() == content
+    assert (manifest.path.parent / 'archive' / manifest.path.name).exists()
+
+
+def test_read_only_replica_reconcile_keeps_manifests(instance):
+    org, _, _ = instance
+    identity = manifest_database_instance()
+    manifest = GapFillManifest.start(
+        organization_id=org.pk,
+        database_name=manifest_database_name(),
+        database_vendor=connection.vendor,
+        database_instance=identity,
+    )
+    key = f'{uuid.uuid4().hex}/snapshot-{uuid.uuid4().hex}/snapshot.json'
+    path = artifact_path(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = b'{"replica": true}\n'
+    path.write_bytes(content)
+    manifest.register({key: hashlib.sha256(content).hexdigest()})
+    replica = {
+        'vendor': 'postgresql',
+        'database': 'shared_db',
+        'host': 'db-a.internal',
+        'port': 5432,
+        'system_id': 'cluster-a',
+        'database_oid': 1001,
+        'complete': True,
+        'in_recovery': True,
+        'recovery_generation': 'cluster-a:1:1001',
+        'timeline_id': 1,
+    }
+    result = reconcile_manifests(
+        organization_id=org.pk,
+        database_name='shared_db',
+        database_vendor='postgresql',
+        database_instance=replica,
+        connection_refreshed=True,
+        read_only=True,
+    )
+    assert manifest.data['run_id'] in result['kept']
+    assert result['warnings']
+    assert manifest.path.exists()
+    assert path.exists()
+
+
+def test_snapshot_digest_is_fixed_at_staging_and_validated_after_publish(instance, monkeypatch):
+    org, _, _ = instance
+    baseline = state_snapshot()
+    import mzs.demo_gap_builder as builder_module
+
+    original_digest = builder_module.snapshot_content_digest
+    calls = {'count': 0}
+
+    def stale_second_digest(directory):
+        calls['count'] += 1
+        if calls['count'] == 1:
+            return original_digest(directory)
+        return '0' * 64
+
+    monkeypatch.setattr(builder_module, 'snapshot_content_digest', stale_second_digest)
+    with pytest.raises(Exception, match='snapshot content changed during publish'):
+        fill(org)
+    assert calls['count'] >= 2
+    assert state_snapshot() == baseline
+
+
+def test_first_run_os_exit_76_then_normal_fill_recovers(instance, settings, tmp_path):
+    if connection.vendor != 'sqlite':
+        pytest.skip('os._exit live child uses a SQLite database backup')
+    import sqlite3
+    import subprocess
+    import sys
+    import textwrap
+
+    org, _, _ = instance
+    parent_identity = manifest_database_instance()
+    root = Path(settings.MZS_DELIVERY_ROOT)
+    db_copy = tmp_path / 'hard-exit-copy.sqlite3'
+
+    source = connection.connection
+    assert source is not None
+    destination = sqlite3.connect(str(db_copy))
+    try:
+        source.backup(destination)
+    finally:
+        destination.close()
+
+    script = textwrap.dedent(
+        '''
+        import os
+        import sys
+        from io import StringIO
+
+        os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'core.settings.label_studio')
+        import django
+        django.setup()
+
+        from django.conf import settings
+        from django.core.management import call_command
+        from django.db import connections
+
+        db_path, root_path, org_pk, identity_json = sys.argv[1:5]
+        settings.DATABASES['default']['NAME'] = db_path
+        settings.DATABASES['default']['ENGINE'] = 'django.db.backends.sqlite3'
+        settings.DATABASES['default']['OPTIONS'] = {}
+        settings.MZS_DELIVERY_ROOT = root_path
+        settings.MZS_MODEL_ALLOWED_ORIGINS = []
+        connections.databases['default']['NAME'] = db_path
+        connections['default'].close()
+
+        import json
+        parent_identity = json.loads(identity_json)
+        import mzs.demo_gap_manifest as manifest_module
+        import mzs.demo_gap_builder as builder_module
+        import mzs.management.commands.mzs_fill_demo_gaps as fill_command_module
+
+        def fake_identity(connection):
+            return dict(parent_identity)
+
+        manifest_module.database_instance_identity = fake_identity
+        fill_command_module.database_instance_identity = fake_identity
+
+        original_deliver = builder_module.DemoGapBuilder.deliver
+        calls = {'count': 0}
+
+        def deliver_then_exit(self, corpus, project, tasks, spec):
+            result = original_deliver(self, corpus, project, tasks, spec)
+            calls['count'] += 1
+            if calls['count'] == 1:
+                sys.stdout.flush()
+                os._exit(76)
+            return result
+
+        builder_module.DemoGapBuilder.deliver = deliver_then_exit
+
+        call_command(
+            'mzs_fill_demo_gaps',
+            organization=int(org_pk),
+            expect_database=db_path,
+            expect_delivery_root=root_path,
+            stdout=StringIO(),
+        )
+        '''
+    )
+    script_path = tmp_path / 'hard_exit_child.py'
+    script_path.write_text(script, encoding='utf-8')
+    env = os.environ.copy()
+    label_studio_dir = str(Path(__file__).resolve().parents[1])
+    env['PYTHONPATH'] = label_studio_dir + (os.pathsep + env['PYTHONPATH'] if env.get('PYTHONPATH') else '')
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(script_path),
+            str(db_copy),
+            str(root),
+            str(org.pk),
+            json.dumps(parent_identity),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+        env=env,
+        cwd=str(Path(__file__).resolve().parents[2]),
+    )
+    assert result.returncode == 76, result.stdout + result.stderr
+
+    marker = read_root_owner(root)
+    assert marker is not None
+    assert marker['transaction_state'] == 'prepared'
+    manifest_dir = root / '.mzs-gap-fill-runs'
+    manifests = list(manifest_dir.glob('*.json'))
+    assert len(manifests) == 1
+    data = json.loads(manifests[0].read_text(encoding='utf-8'))
+    assert data['phase'] == 'building'
+    assert data['artifact_keys']
+    assert all(artifact_path(key).exists() for key in data['artifact_keys'])
+
+    reconciled = reconcile_command(org)
+    assert data['run_id'] in reconciled['reconciled']['cleaned']
+    assert not manifests[0].exists()
+    assert read_root_owner(root) is None
+    assert all(not artifact_path(key).exists() for key in data['artifact_keys'])
+
+    filled = fill(org)
+    assert len(filled['created_projects']) == 4
+    assert read_root_owner(root)['transaction_state'] == 'committed'
+
+
+def test_ordinary_collection_preserves_committed_gap_deliveries(instance, settings):
+    org, _, _ = instance
+    fill(org)
+    root = Path(settings.MZS_DELIVERY_ROOT)
+    delivery = Delivery.objects.first()
+    delivery_dir = root / delivery.id.hex
+    assert delivery_dir.exists()
+    delivery_files = list(DeliveryFile.objects.filter(delivery=delivery))
+    assert delivery_files
+    for row in delivery_files:
+        assert artifact_path(row.storage_key).exists()
+    old_time = time.time() - 200000
+    for path in [delivery_dir, *[artifact_path(row.storage_key).parent for row in delivery_files]]:
+        os.utime(path, (old_time, old_time))
+    stale = root / 'staging-old'
+    stale.mkdir()
+    (stale / 'x.txt').write_text('x')
+    os.utime(stale, (old_time, old_time))
+
+    call_command('mzs_collect_deliveries')
+
+    assert stale.exists() is False
+    assert delivery_dir.exists()
+    for row in delivery_files:
+        assert artifact_path(row.storage_key).exists()

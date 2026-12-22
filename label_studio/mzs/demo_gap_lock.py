@@ -27,6 +27,8 @@ def gap_advisory_key(instance, organization_id):
         'vendor': (instance or {}).get('vendor'),
         'database': (instance or {}).get('database'),
         'system_id': (instance or {}).get('system_id'),
+        'database_oid': (instance or {}).get('database_oid'),
+        'recovery_generation': (instance or {}).get('recovery_generation'),
         'file_id': (instance or {}).get('file_id'),
         'memory': (instance or {}).get('memory', False),
         'organization_id': organization_id,

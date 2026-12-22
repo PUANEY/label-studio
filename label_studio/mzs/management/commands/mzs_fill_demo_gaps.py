@@ -17,8 +17,10 @@ from mzs.demo_gap_lock import (
 )
 from mzs.demo_gap_manifest import (
     GapFillManifest,
+    archive_legacy_manifests,
     cleanup_root_owner_if_unowned,
     database_instance_identity,
+    discard_manifest,
     ensure_db_root_owner,
     instance_reconcile_ready,
     mark_root_owner_committed,
@@ -62,6 +64,22 @@ class Command(BaseCommand):
             '--reconcile',
             action='store_true',
             help='Clean interrupted gap-fill manifests for this database and exit.',
+        )
+        parser.add_argument(
+            '--archive-legacy-manifests',
+            action='store_true',
+            help=(
+                'Archive verified legacy PG manifests that lack recovery-generation/OID '
+                'evidence without deleting any artifacts.'
+            ),
+        )
+        parser.add_argument(
+            '--discard-manifest',
+            metavar='RUN_ID',
+            help=(
+                'Controlled recovery: discard one manifest and its artifacts only when '
+                'no persistent commit evidence exists.'
+            ),
         )
 
     def verify_target(self, options):
@@ -150,7 +168,71 @@ class Command(BaseCommand):
                     )
                 target = self.verify_target(options)
                 target['database_instance'] = identity
+                organization = None
+                if options.get('archive_legacy_manifests') or options.get('discard_manifest'):
+                    organization = Organization.objects.filter(pk=options['organization']).first()
+                    if organization is None:
+                        raise CommandError('The demo organization does not exist.')
+                    if organization.pk != APPROVED_ORGANIZATION_ID:
+                        raise CommandError(
+                            f'Gap-fill is only approved for organization {APPROVED_ORGANIZATION_ID}; '
+                            f'refusing organization {organization.pk} before any write.'
+                        )
+                    if options.get('archive_legacy_manifests'):
+                        archive_result = archive_legacy_manifests(
+                            organization.pk,
+                            identity,
+                            timeout=self._remaining(deadline),
+                        )
+                        if not options.get('reconcile'):
+                            self.stdout.write(
+                                json.dumps(
+                                    {
+                                        'archived_legacy': archive_result,
+                                        'organization': organization.pk,
+                                        'database': 'default',
+                                    },
+                                    ensure_ascii=False,
+                                    indent=2,
+                                )
+                            )
+                            return
+                    if options.get('discard_manifest'):
+                        discard_result = discard_manifest(
+                            organization.pk,
+                            options['discard_manifest'],
+                            database_instance=identity,
+                            timeout=self._remaining(deadline),
+                        )
+                        if not discard_result.get('discarded'):
+                            raise CommandError(
+                                'Gap-fill refused to discard manifest: '
+                                + '; '.join(discard_result.get('warnings') or ['unknown reason'])
+                            )
+                        if not options.get('reconcile'):
+                            self.stdout.write(
+                                json.dumps(
+                                    {
+                                        'discarded': discard_result,
+                                        'organization': organization.pk,
+                                        'database': 'default',
+                                    },
+                                    ensure_ascii=False,
+                                    indent=2,
+                                )
+                            )
+                            return
                 if options['reconcile']:
+                    if organization is None:
+                        organization = Organization.objects.filter(pk=options['organization']).first()
+                        if organization is None:
+                            raise CommandError('The demo organization does not exist.')
+                        if organization.pk != APPROVED_ORGANIZATION_ID:
+                            raise CommandError(
+                                f'Gap-fill is only approved for organization {APPROVED_ORGANIZATION_ID}; '
+                                f'refusing organization {organization.pk} before any write.'
+                            )
+                    org = organization
                     extra_warnings = []
                     if refresh_error:
                         extra_warnings.append(refresh_error)
@@ -160,15 +242,39 @@ class Command(BaseCommand):
                             'Database instance identity is incomplete or points at a recovery '
                             f'replica; keeping all gap-fill artifacts. {detail or ""}'.strip()
                         )
+                        reconciled = reconcile_manifests(
+                            organization_id=org.pk,
+                            database_name=target['database_name'],
+                            database_vendor=target['database_vendor'],
+                            database_instance=target['database_instance'],
+                            timeout=self._remaining(deadline),
+                            connection_refreshed=True,
+                            extra_warnings=extra_warnings,
+                            read_only=True,
+                        )
+                        self.stdout.write(
+                            json.dumps(
+                                {
+                                    'reconciled': reconciled,
+                                    'organization': org.pk,
+                                    'database': 'default',
+                                },
+                                ensure_ascii=False,
+                                indent=2,
+                            )
+                        )
+                        return
                     with transaction.atomic(durable=True):
                         remaining = self._remaining(deadline)
                         org = self._organization(options, deadline=deadline)
+                        remaining = self._remaining(deadline)
                         if connection.vendor == 'postgresql':
                             acquire_pg_transaction_lock(
                                 connection,
                                 gap_advisory_key(target['database_instance'], org.pk),
                                 timeout=remaining,
                             )
+                        remaining = self._remaining(deadline)
                         reconciled = reconcile_manifests(
                             organization_id=org.pk,
                             database_name=target['database_name'],
@@ -209,18 +315,20 @@ class Command(BaseCommand):
                 caught = None
                 result = None
                 result_warnings = []
-                root_marker_written = False
+                root_marker_touched = False
                 previous_root_owner = None
                 try:
                     with transaction.atomic(durable=True):
                         remaining = self._remaining(deadline)
                         org = self._organization(options, deadline=deadline)
+                        remaining = self._remaining(deadline)
                         if connection.vendor == 'postgresql':
                             acquire_pg_transaction_lock(
                                 connection,
                                 gap_advisory_key(target['database_instance'], org.pk),
                                 timeout=remaining,
                             )
+                        remaining = self._remaining(deadline)
                         ledger, ledger_is_new = DemoGapLedger.objects.get_or_create(organization=org)
                         reconciled = reconcile_manifests(
                             organization_id=org.pk,
@@ -251,9 +359,10 @@ class Command(BaseCommand):
                                 identity=target['database_instance'],
                                 generation=root_generation,
                             )
-                            root_marker_written = True
+                            root_marker_touched = True
                         else:
                             mark_root_owner_prepared(root_path)
+                            root_marker_touched = True
                         ensure_db_root_owner(
                             org.pk, target['database_instance'], root_generation
                         )
@@ -288,6 +397,10 @@ class Command(BaseCommand):
                             manifest_path=manifest.path,
                             root_generation=root_generation,
                         )
+                        # Persist the per-run phase before leaving the transaction
+                        # so a hard exit before COMMIT is distinguishable from an
+                        # in-doubt commit attempt.
+                        manifest.mark_commit_prepared()
                         result['database'] = 'default'
                         result['reconciled_manifests'] = reconciled
                         body_completed = True
@@ -306,29 +419,17 @@ class Command(BaseCommand):
                                 logger.exception(
                                     'Could not remove committed gap-fill manifest %s', manifest.path
                                 )
-                        elif body_completed:
-                            # The transaction body finished; the exception happened while
-                            # committing or receiving the commit receipt. Restore the prior
-                            # root marker before probing so a failed commit cannot leave a
-                            # false in-progress ownership state behind.
-                            try:
-                                restore_root_owner(root_path, previous_root_owner)
-                            except Exception:
-                                logger.exception(
-                                    'Could not restore delivery-root owner marker after commit failure.'
-                                )
+                        elif body_completed or manifest.data.get('phase') == 'commit_prepared':
+                            # The transaction body finished or the persistent commit
+                            # phase was written before the failure. Keep the prepared
+                            # root marker until the probe proves commit or rollback.
                             probe_state = probe_manifest_commit(
                                 manifest, target['database_instance'], timeout=self._remaining(deadline)
                             )
                             if probe_state == 'committed':
                                 try:
-                                    if read_root_owner(root_path) is None:
-                                        write_root_owner(
-                                            root_path,
-                                            identity=target['database_instance'],
-                                            generation=root_generation,
-                                        )
-                                    mark_root_owner_committed(root_path)
+                                    # The probe restored the committed disk owner marker
+                                    # under the lock before returning committed.
                                     manifest.mark_committed()
                                     logger.warning(
                                         'Gap-fill commit succeeded but its receipt failed; '
@@ -345,6 +446,7 @@ class Command(BaseCommand):
                                     )
                             elif probe_state == 'rolled_back':
                                 try:
+                                    restore_root_owner(root_path, previous_root_owner)
                                     manifest.cleanup(keep_manifest=False)
                                 except Exception as exc:
                                     result_warnings.append(
@@ -356,6 +458,10 @@ class Command(BaseCommand):
                                     )
                             else:
                                 try:
+                                    # Do not remove the prepared root marker: rollback is
+                                    # not proven. A later reconcile can confirm commit and
+                                    # restore the committed marker, or an operator can use
+                                    # the controlled discard path after verification.
                                     manifest.mark_commit_unknown(failure)
                                 except Exception as exc:
                                     result_warnings.append(
@@ -367,7 +473,7 @@ class Command(BaseCommand):
                                     )
                                 logger.warning(
                                     'Gap-fill commit result is unknown and could not be verified; '
-                                    'kept files and manifest %s for explicit reconciliation.',
+                                    'kept files, prepared root marker and manifest %s for explicit reconciliation.',
                                     manifest.path,
                                 )
                         elif interrupted:
@@ -394,8 +500,8 @@ class Command(BaseCommand):
                                     'Could not clean rolled-back gap-fill artifacts; manifest %s requires reconciliation.',
                                     manifest.path,
                                 )
-                    elif root_marker_written and not committed and probe_state != 'committed':
-                        # Failure occurred after writing the root marker but before a
+                    elif root_marker_touched and not committed and probe_state != 'committed':
+                        # Failure occurred after touching the root marker but before a
                         # manifest existed; restore prior ownership evidence.
                         restore_root_owner(root_path, previous_root_owner)
                         cleanup_root_owner_if_unowned(root_path, options['organization'])
