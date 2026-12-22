@@ -31,8 +31,8 @@ STRINGS: dict[str, dict[str, str]] = {
         'en-US': 'Password reset email is unavailable. Contact your administrator.',
     },
     'login.reset_email': {
-        'zh-CN': '请通过以下链接重置你的迈智数（MZS）账号密码。如果你没有申请重置密码，请忽略此邮件。',
-        'en-US': 'Use this link to reset your MZS account password. If you did not request a reset, ignore this email.',
+        'zh-CN': '请通过以下链接重置你的迈智数账号密码。如果你没有申请重置密码，请忽略此邮件。',
+        'en-US': 'Use this link to reset your 迈智数 account password. If you did not request a reset, ignore this email.',
     },
     'login.back_to_login': {'zh-CN': '返回登录', 'en-US': 'Back to login'},
     'login.email_invalid': {'zh-CN': '请输入有效的邮箱地址。', 'en-US': 'Enter a valid email address.'},

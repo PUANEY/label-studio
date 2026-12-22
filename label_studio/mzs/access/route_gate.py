@@ -28,6 +28,10 @@ __lsa/ | core.views.collect_metrics | GET POST
 
 # Authentication and self-service
 ^user/login/ | users.views.user_login | GET POST!
+^password-reset/ | users.views.GuestPasswordResetView | GET POST!
+^password-reset | users.views.GuestPasswordResetView | GET POST!
+^password-reset/done/ | django.contrib.auth.views.PasswordResetDoneView | GET!
+^user/reset/<uidb64>/<token>/ | django.contrib.auth.views.PasswordResetConfirmView | GET POST!
 ^user/signup/ | users.views.user_signup | GET POST!
 ^user/account/ | users.views.user_account | GET POST!
 ^user/reauthenticate/ | users.views.user_reauthenticate | GET POST!

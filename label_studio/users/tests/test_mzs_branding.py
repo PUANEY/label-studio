@@ -96,9 +96,10 @@ def test_password_reset_email_uses_mzs_brand(client, settings, locale):
     response = client.post(url, {'email': email, 'csrfmiddlewaretoken': client.cookies[settings.CSRF_COOKIE_NAME].value})
     assert response.status_code == 302
     (message,) = mail.outbox
-    assert message.subject.endswith(' · MZS')
+    assert message.subject == {'zh-CN': '找回密码 · 迈智数', 'en-US': 'Reset password · 迈智数'}[locale]
     assert message.from_email == 'MZS <mail@example.test>'
-    assert 'MZS' in message.body
+    assert '迈智数' in message.body
+    assert 'MZS' not in message.body
     assert 'https://example.test/user/reset/' in message.body
 
 
