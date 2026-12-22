@@ -7,8 +7,13 @@ from pathlib import Path
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection, transaction
-from mzs.demo_gap_builder import DemoGapBuilder
-from mzs.demo_gap_manifest import GapFillManifest, reconcile_manifests
+from mzs.demo_gap_builder import APPROVED_ORGANIZATION_ID, DemoGapBuilder
+from mzs.demo_gap_manifest import (
+    GapFillManifest,
+    database_instance_identity,
+    probe_manifest_commit,
+    reconcile_manifests,
+)
 from mzs.demo_models import DemoGapLedger
 from organizations.models import Organization
 
@@ -68,18 +73,26 @@ class Command(BaseCommand):
         actual_root = Path(settings.MZS_DELIVERY_ROOT).resolve()
         if actual_root != Path(options['expect_delivery_root']).resolve():
             raise CommandError(f'Delivery root mismatch: configured {actual_root}.')
+        instance = database_instance_identity(connection)
         return {
             'database_name': str(live_name),
             'database_vendor': connection.vendor,
-            'database_host': str(connection.settings_dict.get('HOST') or ''),
-            'database_port': connection.settings_dict.get('PORT'),
+            'database_host': instance.get('host', ''),
+            'database_port': instance.get('port'),
+            'database_instance': instance,
         }
 
     def _organization(self, options):
         try:
-            return Organization.objects.select_for_update().get(pk=options['organization'])
+            org = Organization.objects.select_for_update().get(pk=options['organization'])
         except Organization.DoesNotExist as exc:
             raise CommandError('The demo organization does not exist.') from exc
+        if org.pk != APPROVED_ORGANIZATION_ID:
+            raise CommandError(
+                f'Gap-fill is only approved for organization {APPROVED_ORGANIZATION_ID}; '
+                f'refusing organization {org.pk} before any write.'
+            )
+        return org
 
     def handle(self, *args, **options):
         if not transaction.get_autocommit():
@@ -93,6 +106,7 @@ class Command(BaseCommand):
                     organization_id=org.pk,
                     database_name=target['database_name'],
                     database_vendor=target['database_vendor'],
+                    database_instance=target['database_instance'],
                 )
             self.stdout.write(
                 json.dumps(
@@ -109,7 +123,9 @@ class Command(BaseCommand):
 
         manifest = None
         committed = False
+        body_completed = False
         interrupted = False
+        failure = None
         result = None
         try:
             with transaction.atomic(durable=True):
@@ -119,6 +135,7 @@ class Command(BaseCommand):
                     organization_id=org.pk,
                     database_name=target['database_name'],
                     database_vendor=target['database_vendor'],
+                    database_instance=target['database_instance'],
                 )
                 manifest = GapFillManifest.start(
                     organization_id=org.pk,
@@ -126,6 +143,7 @@ class Command(BaseCommand):
                     database_vendor=target['database_vendor'],
                     database_host=target['database_host'],
                     database_port=target['database_port'],
+                    database_instance=target['database_instance'],
                 )
 
                 def mark_committed():
@@ -139,7 +157,9 @@ class Command(BaseCommand):
                 ).build()
                 result['database'] = 'default'
                 result['reconciled_manifests'] = reconciled
+                body_completed = True
         except BaseException as exc:
+            failure = exc
             interrupted = isinstance(exc, (KeyboardInterrupt, SystemExit))
             raise
         finally:
@@ -149,12 +169,59 @@ class Command(BaseCommand):
                         manifest.remove()
                     except Exception:
                         logger.exception('Could not remove committed gap-fill manifest %s', manifest.path)
-                else:
+                elif body_completed:
+                    # The transaction body finished; the exception happened while
+                    # committing or receiving the commit receipt.  Probe a fresh
+                    # connection to the same verified instance before deciding.
+                    state = probe_manifest_commit(manifest, target['database_instance'])
+                    if state == 'committed':
+                        try:
+                            manifest.mark_committed()
+                            logger.warning(
+                                'Gap-fill commit succeeded but its receipt failed; '
+                                'manifest %s kept as committed for reconciliation.',
+                                manifest.path,
+                            )
+                        except Exception:
+                            logger.exception(
+                                'Could not mark committed gap-fill manifest %s for reconciliation.',
+                                manifest.path,
+                            )
+                    elif state == 'rolled_back':
+                        try:
+                            manifest.cleanup(keep_manifest=False)
+                        except Exception:
+                            logger.exception(
+                                'Could not clean rolled-back gap-fill artifacts; manifest %s requires reconciliation.',
+                                manifest.path,
+                            )
+                    else:
+                        try:
+                            manifest.mark_commit_unknown(failure)
+                        except Exception:
+                            logger.exception(
+                                'Could not record unknown commit state for manifest %s.',
+                                manifest.path,
+                            )
+                        logger.warning(
+                            'Gap-fill commit result is unknown and could not be verified; '
+                            'kept files and manifest %s for explicit reconciliation.',
+                            manifest.path,
+                        )
+                elif interrupted:
                     try:
-                        manifest.cleanup(keep_manifest=interrupted)
+                        manifest.cleanup(keep_manifest=True)
                     except Exception:
                         logger.exception(
-                            'Could not clean gap-fill artifacts; manifest %s requires reconciliation.',
+                            'Could not clean interrupted gap-fill artifacts; manifest %s requires reconciliation.',
+                            manifest.path,
+                        )
+                else:
+                    try:
+                        manifest.cleanup(keep_manifest=False)
+                    except Exception:
+                        logger.exception(
+                            'Could not clean rolled-back gap-fill artifacts; manifest %s requires reconciliation.',
                             manifest.path,
                         )
         self.stdout.write(json.dumps(result, ensure_ascii=False, indent=2))

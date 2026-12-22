@@ -1,6 +1,7 @@
 import csv
 import hashlib
 import json
+import shutil
 import uuid
 import zipfile
 from datetime import datetime, timedelta, timezone as dt_timezone
@@ -15,7 +16,7 @@ from django.utils import timezone
 from mzs.access.models import AccessAudit, MemberAccess, Role
 from mzs.demo_gap_builder import MODEL_NAME, TIMELINE_FIXES, DemoGapBuilder
 from mzs.demo_gap_corpus import GAP_CORPORA
-from mzs.demo_gap_manifest import GapFillManifest
+from mzs.demo_gap_manifest import GapFillManifest, database_instance_identity, reconcile_manifests
 from mzs.demo_models import DemoGapLedger
 from mzs.delivery.models import Delivery, DeliveryFile
 from mzs.delivery.storage import artifact_path
@@ -109,6 +110,10 @@ def manifest_database_name():
     if connection.vendor == 'sqlite' and name != ':memory:' and not name.startswith('file:'):
         name = str(Path(name).resolve())
     return name
+
+
+def manifest_database_instance():
+    return database_instance_identity(connection)
 
 
 def file_snapshot():
@@ -643,6 +648,7 @@ def test_interrupted_manifest_is_reconcilable(instance):
         organization_id=org.pk,
         database_name=database_name,
         database_vendor=connection.vendor,
+        database_instance=manifest_database_instance(),
     )
     delivery_hex = uuid.uuid4().hex
     key = f'{delivery_hex}/snapshot-{uuid.uuid4().hex}/snapshot.json'
@@ -673,6 +679,7 @@ def test_reconcile_keeps_files_referenced_by_committed_rows(instance):
         organization_id=org.pk,
         database_name=database_name,
         database_vendor=connection.vendor,
+        database_instance=manifest_database_instance(),
     )
     manifest.register({delivery_file.storage_key: hashlib.sha256(content).hexdigest()})
     result = reconcile_command(org)
@@ -723,6 +730,7 @@ def test_next_fill_reconciles_stale_manifest_before_writing(instance):
         organization_id=org.pk,
         database_name=manifest_database_name(),
         database_vendor=connection.vendor,
+        database_instance=manifest_database_instance(),
     )
     key = f'{uuid.uuid4().hex}/snapshot-{uuid.uuid4().hex}/snapshot.json'
     path = artifact_path(key)
@@ -734,3 +742,285 @@ def test_next_fill_reconciles_stale_manifest_before_writing(instance):
     assert manifest.data['run_id'] in result['reconciled_manifests']['cleaned']
     assert not path.exists()
     assert len(result['created_projects']) == 4
+
+
+def test_revoked_role_and_membership_are_reported_without_regrant(instance):
+    org, admin, existing = instance
+    fill(org)
+    role = Role.objects.get(organization=org, key='reviewer')
+    member = OrganizationMember.objects.get(
+        organization=org, user__email=f'mzs-demo-{org.pk}-gu@example.invalid'
+    )
+    access, _ = MemberAccess.objects.get_or_create(member=member)
+    access.roles.remove(role)
+    access.version += 3
+    access.save(update_fields=['version'])
+    role.enabled = False
+    role.permission_codes = ['projects.view']
+    role.version += 7
+    role.save(update_fields=['enabled', 'permission_codes', 'version'])
+    role_version = role.version
+    access_version = access.version
+
+    result = fill(org)
+
+    role.refresh_from_db()
+    access.refresh_from_db()
+    assert role.enabled is False
+    assert role.permission_codes == ['projects.view']
+    assert role.version == role_version
+    assert not access.roles.filter(pk=role.pk).exists()
+    assert access.version == access_version
+    assert result['role_drift']
+    assert any(item['reason'] == 'role_removed' for item in result['member_drift'])
+
+
+def test_timeline_same_second_different_microsecond_is_not_matched(instance):
+    org, admin, existing = instance
+    prepare_drift()
+    expected = TIMELINE_FIXES[14][2]
+    altered = expected + timedelta(microseconds=37)
+    Task.objects.filter(pk=14).update(updated_at=altered)
+    builder = DemoGapBuilder(org)
+    builder.fix_timelines()
+    assert Task.objects.get(pk=14).updated_at == altered
+    assert {'id': 14, 'reason': 'not_original_drift'} in builder.timeline_skipped
+
+
+def test_timeline_whole_second_precision_requires_confirmation(instance, monkeypatch):
+    org, admin, existing = instance
+    prepare_drift()
+    whole = TIMELINE_FIXES[14][2].replace(microsecond=0)
+    monkeypatch.setitem(TIMELINE_FIXES, 14, (2, 13, whole))
+    Task.objects.filter(pk=14).update(updated_at=whole)
+    builder = DemoGapBuilder(org)
+    builder.fix_timelines()
+    assert Task.objects.get(pk=14).updated_at == whole
+    assert {
+        'id': 14,
+        'reason': 'timestamp_precision_requires_confirmation',
+    } in builder.timeline_skipped
+
+
+def test_non_approved_organization_is_rejected_without_writes(instance):
+    org, admin, existing = instance
+    other = Organization.objects.create(title='未批准组织')
+    baseline = state_snapshot()
+    with pytest.raises(Exception, match='only approved for organization'):
+        fill(other)
+    assert state_snapshot() == baseline
+
+
+def test_non_approved_org_emails_do_not_fall_back_to_approved_org(instance):
+    org, admin, existing = instance
+    other = Organization.objects.create(title='另一组织')
+    builder = DemoGapBuilder(other)
+    assert builder.reviewer_emails() == (
+        f'mzs-demo-{other.pk}-gu@example.invalid',
+        f'mzs-demo-{other.pk}-shen@example.invalid',
+    )
+
+
+def test_integrity_rejects_same_count_task_replacement(instance):
+    org, admin, existing = instance
+    fill(org)
+    project = Project.objects.get(organization=org, title=GAP_CORPORA[0].title)
+    first = Task.objects.filter(project=project).order_by('inner_id').first()
+    first.delete()
+    Task.objects.create(
+        project=project,
+        data={'text': 'replacement'},
+        meta={'demo_gap_case': 'REPLACEMENT'},
+        inner_id=999,
+    )
+    before = state_snapshot()
+    with pytest.raises(Exception, match='incomplete'):
+        fill(org)
+    assert state_snapshot() == before
+
+
+def test_integrity_allows_expired_artifacts_but_rejects_unexpired_missing(instance):
+    org, admin, existing = instance
+    fill(org)
+    project = Project.objects.get(organization=org, title=GAP_CORPORA[0].title)
+    deliveries = list(Delivery.objects.filter(project_id=project.pk).order_by('format'))
+    expired_delivery = deliveries[0]
+    shutil.rmtree(artifact_path(expired_delivery.snapshot_key))
+    expired_file = expired_delivery.files.first()
+    artifact_path(expired_file.storage_key).unlink()
+    now = timezone.now()
+    Delivery.objects.filter(pk=expired_delivery.pk).update(
+        snapshot_expires_at=now - timedelta(seconds=1)
+    )
+    DeliveryFile.objects.filter(pk=expired_file.pk).update(
+        expires_at=now - timedelta(seconds=1)
+    )
+    result = fill(org)
+    assert expired_delivery.snapshot_key in result['expired_artifacts']
+    assert expired_file.storage_key in result['expired_artifacts']
+
+    other_delivery = deliveries[1]
+    shutil.rmtree(artifact_path(other_delivery.snapshot_key))
+    before = state_snapshot()
+    with pytest.raises(Exception, match='snapshot files are missing before expiry'):
+        fill(org)
+    assert state_snapshot() == before
+
+
+def test_reconcile_keeps_manifest_for_different_instance_on_shared_root(instance):
+    org, admin, existing = instance
+    identity_a = {
+        'vendor': 'postgresql',
+        'database': 'shared_db',
+        'host': 'db-a.internal',
+        'port': 5432,
+    }
+    identity_b = {
+        'vendor': 'postgresql',
+        'database': 'shared_db',
+        'host': 'db-b.internal',
+        'port': 5432,
+    }
+    manifest = GapFillManifest.start(
+        organization_id=org.pk,
+        database_name='shared_db',
+        database_vendor='postgresql',
+        database_host='db-a.internal',
+        database_port=5432,
+        database_instance=identity_a,
+    )
+    key = f'{uuid.uuid4().hex}/snapshot-{uuid.uuid4().hex}/snapshot.json'
+    path = artifact_path(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = b'{"owner": "instance-a"}\n'
+    path.write_bytes(content)
+    manifest.register({key: hashlib.sha256(content).hexdigest()})
+
+    result_b = reconcile_manifests(
+        organization_id=org.pk,
+        database_name='shared_db',
+        database_vendor='postgresql',
+        database_instance=identity_b,
+    )
+    assert manifest.data['run_id'] in result_b['kept']
+    assert result_b['warnings']
+    assert path.exists()
+    assert manifest.path.exists()
+
+    result_a = reconcile_manifests(
+        organization_id=org.pk,
+        database_name='shared_db',
+        database_vendor='postgresql',
+        database_instance=identity_a,
+    )
+    assert manifest.data['run_id'] in result_a['cleaned']
+    assert not path.exists()
+    assert not manifest.path.exists()
+
+
+def test_reconcile_keeps_manifest_with_missing_instance_identity(instance):
+    org, admin, existing = instance
+    manifest = GapFillManifest.start(
+        organization_id=org.pk,
+        database_name='shared_db',
+        database_vendor='postgresql',
+    )
+    key = f'{uuid.uuid4().hex}/snapshot-{uuid.uuid4().hex}/snapshot.json'
+    path = artifact_path(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = b'{"owner": "unknown"}\n'
+    path.write_bytes(content)
+    manifest.register({key: hashlib.sha256(content).hexdigest()})
+    current = {
+        'vendor': 'postgresql',
+        'database': 'shared_db',
+        'host': 'db-a.internal',
+        'port': 5432,
+    }
+    result = reconcile_manifests(
+        organization_id=org.pk,
+        database_name='shared_db',
+        database_vendor='postgresql',
+        database_instance=current,
+    )
+    assert manifest.data['run_id'] in result['kept']
+    assert result['warnings']
+    assert path.exists()
+    assert manifest.path.exists()
+
+
+def test_commit_receipt_loss_keeps_committed_files_for_reconciliation(instance, monkeypatch):
+    org, admin, existing = instance
+    original_commit = connection._commit
+    armed = {'value': True}
+
+    def commit_then_raise():
+        if armed['value']:
+            armed['value'] = False
+            original_commit()
+            raise DatabaseError('injected receipt loss after commit')
+        return original_commit()
+
+    monkeypatch.setattr(connection, '_commit', commit_then_raise)
+    with pytest.raises(DatabaseError, match='receipt loss after commit'):
+        fill(org)
+
+    new_project_ids = Project.objects.filter(
+        organization=org, title__in=[corpus.title for corpus in GAP_CORPORA]
+    ).values_list('pk', flat=True)
+    new_delivery_ids = Delivery.objects.filter(
+        project_id__in=new_project_ids
+    ).values_list('pk', flat=True)
+    new_files = list(DeliveryFile.objects.filter(delivery_id__in=new_delivery_ids))
+    assert len(new_files) == 6
+    for row in new_files:
+        assert artifact_path(row.storage_key).is_file()
+
+    from django.conf import settings
+
+    manifest_dir = Path(settings.MZS_DELIVERY_ROOT) / '.mzs-gap-fill-runs'
+    manifests = list(manifest_dir.glob('*.json'))
+    assert len(manifests) == 1
+    data = json.loads(manifests[0].read_text(encoding='utf-8'))
+    assert data['status'] in {'committed', 'commit_unknown'}
+
+    result = reconcile_command(org)
+    assert data['run_id'] in result['reconciled']['kept']
+    assert not manifests[0].exists()
+    for row in new_files:
+        assert artifact_path(row.storage_key).is_file()
+
+
+def test_publish_write_ahead_survives_interrupt_after_rename_before_register(instance, monkeypatch):
+    org, admin, existing = instance
+    from django.conf import settings
+    import mzs.delivery.storage as storage
+
+    baseline_files = file_snapshot()
+    root_dir = Path(settings.MZS_DELIVERY_ROOT).resolve()
+    original_rename = storage.os.rename
+
+    def rename_then_interrupt(src, dst):
+        original_rename(src, dst)
+        dst_path = Path(dst)
+        if dst_path.parent.parent == root_dir and dst_path.name.startswith('snapshot-'):
+            raise KeyboardInterrupt('injected hard interrupt after rename before register')
+
+    monkeypatch.setattr(storage.os, 'rename', rename_then_interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        fill(org)
+
+    after_files = file_snapshot()
+    assert {
+        key: value for key, value in after_files.items() if not key.startswith('.mzs-gap-fill-runs/')
+    } == baseline_files
+    manifest_dir = root_dir / '.mzs-gap-fill-runs'
+    manifests = list(manifest_dir.glob('*.json'))
+    assert len(manifests) == 1
+    data = json.loads(manifests[0].read_text(encoding='utf-8'))
+    assert data['status'] == 'interrupted'
+    assert data['planned_keys'] or data['artifact_keys']
+
+    result = reconcile_command(org)
+    assert data['run_id'] in result['reconciled']['cleaned']
+    assert not manifests[0].exists()
