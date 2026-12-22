@@ -1,0 +1,27 @@
+Expanded [
+  { id: 'mzs-nav-home', x: 22, center: 32 },
+  { id: 'mzs-nav-group-data', x: 31, center: 41 },
+  { id: 'mzs-nav-group-model_management', x: 31, center: 41 },
+  { id: 'mzs-nav-group-delivery_management', x: 31, center: 41 },
+  { id: 'mzs-nav-group-system', x: 31, center: 41 }
+]
+node:internal/modules/run_main:107
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: Expanded top-level icons share one x coordinate
+
+2 !== 1
+
+    at file:///Users/a111/hapi/label-studio/docs/maizhishu/acceptance/sidebar-alignment.mjs:44:10
+    at runNextTicks (node:internal/process/task_queues:65:5)
+    at process.processImmediate (node:internal/timers:541:9) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 2,
+  expected: 1,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v24.22.3
