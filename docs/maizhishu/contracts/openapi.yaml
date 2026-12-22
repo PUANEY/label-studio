@@ -139,12 +139,16 @@ components:
         version: {$ref: '#/components/schemas/Version'}
     Overview:
       type: object
-      required: [project_count, active_project_count, task_count, finished_task_count, completion_rate, storage, recent_projects, trend, as_of, timezone]
+      required: [project_count, active_project_count, task_count, finished_task_count, pending_task_count, annotation_count, model_count, delivery_count, completion_rate, storage, recent_projects, trend, as_of, timezone]
       properties:
         project_count: {$ref: '#/components/schemas/Count'}
         active_project_count: {$ref: '#/components/schemas/Count'}
         task_count: {$ref: '#/components/schemas/Count'}
         finished_task_count: {$ref: '#/components/schemas/Count'}
+        pending_task_count: {$ref: '#/components/schemas/Count'}
+        annotation_count: {type: [integer, 'null'], minimum: 0, description: 'Non-skipped submissions; null without annotations.view.'}
+        model_count: {type: [integer, 'null'], minimum: 0, description: 'Registered organization models; null without models.view.'}
+        delivery_count: {type: [integer, 'null'], minimum: 0, description: 'Non-withdrawn deliveries of visible projects; null without deliveries.view.'}
         completion_rate: {type: [number, 'null'], minimum: 0, maximum: 1}
         storage:
           type: object

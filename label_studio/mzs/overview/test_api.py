@@ -21,10 +21,10 @@ pytestmark = pytest.mark.django_db
 def project():
     org = Organization.objects.create(title='Inventory')
     owner = get_user_model().objects.create_user('owner@inventory.test', active_organization=org)
-    key = f'mzs:overview:storage:{org.pk}'
-    cache.delete(key)
+    keys = [f'mzs:overview:storage:{org.pk}:{scope}' for scope in (0, 1)]
+    cache.delete_many(keys)
     yield Project.objects.create(title='Inventory', organization=org, created_by=owner)
-    cache.delete(key)
+    cache.delete_many(keys)
 
 
 def inventory(project):

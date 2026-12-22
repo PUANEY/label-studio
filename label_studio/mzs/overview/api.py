@@ -4,27 +4,28 @@ from collections import Counter
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from data_import.models import FileUpload
 from django.conf import settings
 from django.core.cache import cache
 from django.db.models import F
 from django.utils import timezone
-from data_import.models import FileUpload
 from mzs.access.api_base import AccessView
-from mzs.delivery.models import DeliveryFile
+from mzs.delivery.models import Delivery, DeliveryFile
+from mzs.model_registry.models import ModelEndpoint
 from mzs.project_ops.models import ProjectProfile
 from mzs.project_ops.services import annotated_projects, project_data, status_of
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
-from tasks.models import Task
+from tasks.models import Annotation, Task
 
 TREND_DAYS = 14
 RECENT_PROJECTS = 10
 STORAGE_CACHE_SECONDS = 60
 
 
-def _storage_inventory(org_id, project_ids, as_of):
+def _storage_inventory(org_id, project_ids, as_of, *, include_deliveries=True):
     """Count available managed files as of the snapshot, not physical bucket usage."""
-    cache_key = f'mzs:overview:storage:{org_id}'
+    cache_key = f'mzs:overview:storage:{org_id}:{int(include_deliveries)}'
     cached = cache.get(cache_key)
     if cached is not None:
         return cached
@@ -45,19 +46,24 @@ def _storage_inventory(org_id, project_ids, as_of):
     except Exception:  # storage metadata may be inaccessible; retain known delivery inventory
         coverage = 'partial'
 
-    try:
-        for item in DeliveryFile.objects.filter(
-            delivery__org_id=org_id,
-            delivery__project_id__in=project_ids,
-            delivery__deleted_at__isnull=True,
-            delivery__job__state='succeeded',
-            attempt=F('delivery__job__attempt'),
-            expires_at__gt=as_of,
-        ).only('storage_key', 'size_bytes').iterator(chunk_size=500):
-            objects.setdefault(item.storage_key, item.size_bytes)
-        delivery_inventory_ok = True
-    except Exception:
-        coverage = 'partial'
+    if include_deliveries:
+        try:
+            for item in (
+                DeliveryFile.objects.filter(
+                    delivery__org_id=org_id,
+                    delivery__project_id__in=project_ids,
+                    delivery__deleted_at__isnull=True,
+                    delivery__job__state='succeeded',
+                    attempt=F('delivery__job__attempt'),
+                    expires_at__gt=as_of,
+                )
+                .only('storage_key', 'size_bytes')
+                .iterator(chunk_size=500)
+            ):
+                objects.setdefault(item.storage_key, item.size_bytes)
+            delivery_inventory_ok = True
+        except Exception:
+            coverage = 'partial'
     if not upload_inventory_ok and not delivery_inventory_ok:
         coverage = 'unavailable'
 
@@ -89,14 +95,11 @@ def _has_external_url(value):
 def _recent_activity(projects, project_ids):
     """Latest project create, task/import, annotation or explicit workbench-start event."""
     from django.db.models import Max
-    from tasks.models import Annotation, Task
 
     latest = {project.pk: project.created_at for project in projects}
     for rows in (
         Task.objects.filter(project_id__in=project_ids).values('project_id').annotate(when=Max('created_at')),
-        FileUpload.objects.filter(project_id__in=project_ids)
-        .values('project_id')
-        .annotate(when=Max('created_at')),
+        FileUpload.objects.filter(project_id__in=project_ids).values('project_id').annotate(when=Max('created_at')),
         Annotation.objects.filter(project_id__in=project_ids, was_cancelled=False)
         .values('project_id')
         .annotate(when=Max('updated_at')),
@@ -107,9 +110,7 @@ def _recent_activity(projects, project_ids):
         for row in rows:
             if row['when'] and row['when'] > latest[row['project_id']]:
                 latest[row['project_id']] = row['when']
-    return sorted(
-        projects, key=lambda project: (latest[project.pk], project.pk), reverse=True
-    )[:RECENT_PROJECTS]
+    return sorted(projects, key=lambda project: (latest[project.pk], project.pk), reverse=True)[:RECENT_PROJECTS]
 
 
 class Overview(AccessView):
@@ -132,13 +133,37 @@ class Overview(AccessView):
         for created_at in created.iterator(chunk_size=1000):
             buckets[created_at.astimezone(tz).date()] += 1
         recent = _recent_activity(projects, project_ids)
-        storage = _storage_inventory(self.org_id, project_ids, now)
+        can_view_deliveries = 'deliveries.view' in self.codes
+        storage = _storage_inventory(
+            self.org_id,
+            project_ids,
+            now,
+            include_deliveries=can_view_deliveries and 'deliveries.download' in self.codes,
+        )
         return Response(
             {
                 'project_count': len(projects),
                 'active_project_count': sum(status_of(project) == 'in_progress' for project in projects),
                 'task_count': total,
                 'finished_task_count': finished,
+                'pending_task_count': total - finished,
+                'annotation_count': (
+                    Annotation.objects.filter(project_id__in=project_ids, was_cancelled=False).count()
+                    if 'annotations.view' in self.codes
+                    else None
+                ),
+                'model_count': (
+                    ModelEndpoint.objects.filter(organization_id=self.org_id).count()
+                    if 'models.view' in self.codes
+                    else None
+                ),
+                'delivery_count': (
+                    Delivery.objects.filter(
+                        org_id=self.org_id, project_id__in=project_ids, deleted_at__isnull=True
+                    ).count()
+                    if can_view_deliveries
+                    else None
+                ),
                 'completion_rate': (finished / total) if total else None,
                 'storage': storage,
                 'recent_projects': [project_data(project) for project in recent],

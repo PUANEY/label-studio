@@ -1,0 +1,93 @@
+import logging
+from pathlib import Path
+
+from django.conf import settings
+from django.core.cache import cache
+from django.core.management.base import BaseCommand, CommandError
+from django.db import connection, transaction
+from django.utils import timezone
+from mzs.demo_builder import DemoBuilder
+from mzs.demo_models import DemoSeed
+from mzs.demo_ownership import Ownership, check_deliveries, delete_owned, remove_artifacts, verify_reset_scope
+from organizations.models import Organization
+
+logger = logging.getLogger(__name__)
+
+
+class Command(BaseCommand):
+    help = 'Seed a fictional MZS demo in an existing organization; never use on a production tenant.'
+    requires_migrations_checks = True
+
+    def add_arguments(self, parser):
+        parser.add_argument('--organization', required=True, type=int, help='Existing organization ID.')
+        parser.add_argument(
+            '--expect-database', required=True, help='Expected SQLite path or PostgreSQL database name.'
+        )
+        parser.add_argument('--expect-delivery-root', required=True, help='Expected private artifact directory.')
+        parser.add_argument('--reset', action='store_true', help='Remove only owned demo records and rebuild them.')
+
+    def verify_target(self, options):
+        live_name = str(connection.settings_dict['NAME'])
+        expected = options['expect_database']
+        if connection.vendor == 'sqlite' and live_name != ':memory:' and not live_name.startswith('file:'):
+            live_name, expected = Path(live_name).resolve(), Path(expected).resolve()
+            if not live_name.is_file():
+                raise CommandError(f'The configured SQLite database does not exist: {live_name}')
+        if live_name != expected:
+            raise CommandError(f'Database target mismatch: configured {live_name}, expected {expected}.')
+        actual_root = Path(settings.MZS_DELIVERY_ROOT).resolve()
+        if actual_root != Path(options['expect_delivery_root']).resolve():
+            raise CommandError(f'Delivery root mismatch: configured {actual_root}.')
+
+    def handle(self, *args, **options):
+        self.verify_target(options)
+        owned = Ownership()
+        old_keys = []
+        committed = False
+
+        def mark_committed():
+            nonlocal committed
+            committed = True
+
+        try:
+            with transaction.atomic(durable=True):
+                transaction.on_commit(mark_committed)
+                try:
+                    org = Organization.objects.select_for_update().get(pk=options['organization'])
+                except Organization.DoesNotExist as exc:
+                    raise CommandError('The demo organization does not exist.') from exc
+                ledger, new = DemoSeed.objects.get_or_create(organization=org)
+                if not new and not options['reset']:
+                    check_deliveries(ledger.rows, timezone.now())
+                    self.report('unchanged', org.pk, ledger.counts)
+                    return
+                if not new:
+                    # select_for_update is a no-op on SQLite. Reserve the write lock before scanning
+                    # relationships so an external insert cannot slip between preflight and delete.
+                    DemoSeed.objects.filter(pk=ledger.pk).update(counts=ledger.counts)
+                    verify_reset_scope(org.pk, ledger.rows, ledger.stamps)
+                    delete_owned(ledger.rows)
+                    old_keys = ledger.artifact_keys
+                ledger.counts = DemoBuilder(org, owned).build()
+                ledger.rows = owned.rows
+                ledger.stamps = owned.creation_stamps()
+                ledger.artifact_keys = owned.artifact_keys
+                ledger.save(update_fields=['counts', 'rows', 'stamps', 'artifact_keys'])
+        except Exception:
+            if not committed:
+                self.clean_files(owned.artifact_keys)
+            raise
+        self.clean_files(old_keys)
+        cache.delete_many([f'mzs:overview:storage:{org.pk}:{scope}' for scope in (0, 1)])
+        self.report('created' if new else 'reset', org.pk, ledger.counts)
+
+    def clean_files(self, keys):
+        try:
+            remove_artifacts(keys)
+        except (OSError, ValueError):
+            logger.exception('Could not remove old or unpublished demo files; use the delivery garbage collector.')
+
+    def report(self, operation, org_id, counts):
+        self.stdout.write(
+            f'organization={org_id} {operation}: ' + ' '.join(f'{key}={value}' for key, value in counts.items())
+        )

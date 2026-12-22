@@ -23,6 +23,7 @@ class State(models.TextChoices):
     FAILED = 'failed'
 
 
+DEMO_SOURCE = 'demo_offline'
 TERMINAL = (State.CANCELED, State.SUCCEEDED, State.PARTIAL_FAILED, State.FAILED)
 LEASED = (State.RUNNING, State.PAUSING, State.CANCELING)
 

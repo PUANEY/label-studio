@@ -13,7 +13,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
-from .models import TERMINAL, IdempotencyRecord, ItemState, Job, JobDismissal, Kind, State
+from .models import DEMO_SOURCE, TERMINAL, IdempotencyRecord, ItemState, Job, JobDismissal, Kind, State
 from .service import (
     CONTROL_CODES,
     VIEW_CODES,
@@ -67,7 +67,7 @@ def retry_error(job):
 
 def actions(job, codes):
     allowed = []
-    if CONTROL_CODES[job.kind] in codes:
+    if job.source != DEMO_SOURCE and CONTROL_CODES[job.kind] in codes:
         if job.kind == Kind.PRELABEL:
             if job.state in PAUSE:
                 allowed.append('pause')

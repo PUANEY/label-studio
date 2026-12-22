@@ -30,7 +30,7 @@ def staging():
     return tempfile.TemporaryDirectory(prefix="staging-", dir=root())
 
 
-def stage_immutable(delivery, name, directory):
+def stage_immutable(delivery, name, directory, *, on_renamed=None):
     key = f"{delivery.id.hex}/{name}-{uuid4().hex}"
     target = artifact_path(key)
     target.parent.mkdir(mode=0o700, exist_ok=True)
@@ -38,6 +38,8 @@ def stage_immutable(delivery, name, directory):
         with path.open("rb") as stream:
             os.fsync(stream.fileno())
     os.rename(directory, target)
+    if on_renamed is not None:
+        on_renamed(key)
     for parent in (target, target.parent, target.parent.parent):
         fd = os.open(parent, os.O_RDONLY)
         try:
