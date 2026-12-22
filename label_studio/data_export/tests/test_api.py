@@ -1,3 +1,5 @@
+import csv
+import json
 from unittest.mock import ANY, patch
 
 from data_export.api import ExportDownloadAPI, async_convert
@@ -6,9 +8,53 @@ from django.core.files.base import ContentFile
 from django.test import override_settings
 from projects.tests.factories import ProjectFactory
 from rest_framework.test import APIRequestFactory, APITestCase, force_authenticate
+from tasks.models import Annotation, Task
 from tests.utils import mock_feature_flag
 
 ASYNC_EXPORT_FLAG = 'fflag_fix_all_lsdv_4813_async_export_conversion_22032023_short'
+
+
+class TestSyncExportEmptySelection(APITestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.project = ProjectFactory()
+
+    def setUp(self):
+        self.client.force_authenticate(user=self.project.created_by)
+
+    def download(self, export_type, **params):
+        response = self.client.get(
+            f'/api/projects/{self.project.pk}/export', {'exportType': export_type, **params}
+        )
+        assert response.status_code == 200
+        assert response['filename'].endswith(f'.{export_type.lower()}')
+        assert response['Content-Disposition'].startswith('attachment;')
+        return b''.join(response.streaming_content).decode()
+
+    def test_empty_project_downloads_empty_json(self):
+        assert json.loads(self.download('JSON')) == []
+
+    def test_unannotated_tasks_download_empty_results_by_default(self):
+        task = Task.objects.create(project=self.project, data={'text': 'Unannotated'})
+        assert json.loads(self.download('JSON')) == []
+        rows = csv.DictReader(self.download('CSV').splitlines())
+        assert 'annotation_id' in rows.fieldnames
+        assert list(rows) == []
+
+        (item,) = json.loads(self.download('JSON', download_all_tasks='true'))
+        assert item['id'] == task.pk
+        assert item['annotations'] == []
+
+    def test_json_preserves_an_annotation_with_an_empty_result(self):
+        task = Task.objects.create(project=self.project, data={'text': 'Annotated'})
+        # The export reads stored annotations. Avoid dispatching storage exports while preparing the fixture.
+        (annotation,) = Annotation.objects.bulk_create([Annotation(project=self.project, task=task, result=[])])
+
+        (item,) = json.loads(self.download('JSON'))
+        assert item['id'] == task.pk
+        (exported_annotation,) = item['annotations']
+        assert exported_annotation['id'] == annotation.pk
+        assert exported_annotation['result'] == []
 
 
 @patch('data_export.api.start_job_async_or_sync')

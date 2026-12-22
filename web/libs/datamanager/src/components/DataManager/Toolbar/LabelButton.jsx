@@ -106,8 +106,8 @@ export const LabelButton = injector(({ store, canLabel, size, target, selectedCo
               </Menu>
             }
           >
-            <Button size={size} look="outlined" variant="primary" aria-label={"Toggle open"}>
-              <IconChevronDown />
+            <Button size={size ?? "small"} look="outlined" variant="primary" aria-label={t("dm.toolbar.toggle_open")}>
+              <IconChevronDown width="1em" height="1em" aria-hidden="true" />
             </Button>
           </Dropdown.Trigger>
         </ButtonGroup>

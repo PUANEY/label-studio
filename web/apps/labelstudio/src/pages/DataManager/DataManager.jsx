@@ -6,18 +6,18 @@ import { observer } from "mobx-react-lite";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createTitleFromSegments, useUpdatePageTitle } from "@humansignal/core";
 import { useI18n as useSdkI18n } from "@humansignal/core/lib/i18n";
-import { generatePath, useHistory } from "react-router";
+import { generatePath, Redirect, useHistory } from "react-router";
 import { Space } from "../../components/Space/Space";
 import { useAPI } from "../../providers/ApiProvider";
 import { useProject } from "../../providers/ProjectProvider";
-import { useContextProps, useParams } from "../../providers/RoutesProvider";
+import { useContextProps, useFixedLocation, useParams } from "../../providers/RoutesProvider";
 import { addCrumb, deleteCrumb } from "../../services/breadrumbs";
 import { cn } from "../../utils/bem";
 import { isDefined } from "../../utils/helpers";
 import { ImportModal } from "../CreateProject/Import/ImportModal";
 import { ExportPage } from "../ExportPage/ExportPage";
 import { clearProjectHotkeysRuntime } from "@humansignal/app-common/pages/AccountSettings/hooks/useHotkeys";
-import { initializeDataManager } from "./initializeDataManager";
+import { discoverInteractiveBackend, initializeDataManager } from "./initializeDataManager";
 import { MzsDmBar } from "../../mzs/pages/DataManager/MzsDmBar";
 import { DmDeliveryAction } from "../../mzs/pages/Deliveries/DmDeliveryAction";
 import { getThemePreference, resolveTheme, subscribeTheme } from "../../mzs/theme";
@@ -130,6 +130,27 @@ const buildLink = (path, params) => {
   return generatePath(`/projects/:id${path}`, params);
 };
 
+const canImportData = (has) => has("tasks.create") && has("tasks.change");
+const canExportData = (has) => has("deliveries.view") && has("deliveries.create") && has("deliveries.download");
+
+const protectDataModal = (Modal, canOpen) => {
+  const ProtectedModal = () => {
+    const { has, isLoading, isError } = usePermissions();
+    const { pathname, search } = useFixedLocation();
+    if (isLoading) return null;
+    if (isError || !canOpen(has)) {
+      return <Redirect to={{ pathname: pathname.replace(/\/(import|export)\/?$/, ""), search }} />;
+    }
+    return <Modal />;
+  };
+  ProtectedModal.path = Modal.path;
+  ProtectedModal.modal = true;
+  return ProtectedModal;
+};
+
+const DataImportModal = protectDataModal(ImportModal, canImportData);
+const DataExportModal = protectDataModal(ExportPage, canExportData);
+
 export const DataManagerPage = ({ ...props }) => {
   const { t } = useI18n();
   const dependencies = useMemo(loadDependencies, []);
@@ -139,8 +160,11 @@ export const DataManagerPage = ({ ...props }) => {
   const history = useHistory();
   const api = useAPI();
   const { project, fetchProject } = useProject();
-  const { has, isLoading: accessLoading, isError: accessError } = usePermissions();
+  const { has, hasAll, isLoading: accessLoading, isError: accessError } = usePermissions();
   const canChangeSettings = !accessError && has("projects.change");
+  // Discovery needs models.view, and the capabilities probe itself calls interactive-annotating.
+  const canUseInteractiveML =
+    !accessError && hasAll(["models.view", "tasks.view", "prelabel.run", "predictions.manage"]);
   const canManageStorage = !accessError && has("storages.manage");
   const settingsAccess = useRef({ canChangeSettings, canManageStorage });
   settingsAccess.current = { canChangeSettings, canManageStorage };
@@ -176,15 +200,11 @@ export const DataManagerPage = ({ ...props }) => {
 
     const generation = initGenerationRef.current;
 
-    const mlBackends = await api.callApi("mlBackends", {
-      params: { project: project.id },
-    });
+    const interactiveBacked = await discoverInteractiveBackend(api, project.id, canUseInteractiveML);
 
     if (generation !== initGenerationRef.current || dataManagerRef.current || !root.current) {
       return;
     }
-
-    const interactiveBacked = (mlBackends ?? []).find(({ is_interactive }) => is_interactive);
 
     const created = await initializeDataManager(
       root.current,
@@ -198,7 +218,11 @@ export const DataManagerPage = ({ ...props }) => {
         interfaces: {
           ...(props?.interfaces ?? {}),
           mzsRowActions: true,
+          import: !accessError && canImportData(has) && props?.interfaces?.import !== false,
+          export: !accessError && canExportData(has) && props?.interfaces?.export !== false,
           mzsFocus: true,
+          disableMlInteractive: !canUseInteractiveML,
+          disableLegacyComments: true,
           mzsRowLabel: has("annotations.create"),
           mzsRowDelete: has("tasks.delete"),
           projectSettings: settingsAccess.current.canChangeSettings,
@@ -318,7 +342,7 @@ export const DataManagerPage = ({ ...props }) => {
         });
       });
     }
-  }, [projectId, accessLoading, openSettings]);
+  }, [projectId, accessLoading, canUseInteractiveML, openSettings]);
 
   const destroyDM = useCallback(() => {
     initGenerationRef.current += 1;
@@ -402,8 +426,8 @@ export const DataManagerPage = ({ ...props }) => {
 
 DataManagerPage.path = "/data";
 DataManagerPage.pages = {
-  ExportPage,
-  ImportModal,
+  DataExportModal,
+  DataImportModal,
 };
 DataManagerPage.context = ({ dmRef, openSettings }) => {
   const { t } = useI18n();

@@ -60,8 +60,7 @@ const renderBar = async (
   permissions?: string[],
 ) => {
   const mode = typeof onCreateDeliveryOrMode === "string" ? onCreateDeliveryOrMode : "explorer";
-  const onCreateDelivery =
-    typeof onCreateDeliveryOrMode === "function" ? onCreateDeliveryOrMode : undefined;
+  const onCreateDelivery = typeof onCreateDeliveryOrMode === "function" ? onCreateDeliveryOrMode : undefined;
   if (mode === "explorer") {
     window.localStorage.setItem("mzs.api.mode", "mock");
     const { resetMock } = await import("../../api");
@@ -79,12 +78,7 @@ const renderBar = async (
       <ToastProvider>
         <MzsAntProvider>
           <div>
-            <MzsDmBar
-              dm={dm}
-              projectId={45}
-              projectTitle="测试项目"
-              onCreateDelivery={onCreateDelivery}
-            />
+            <MzsDmBar dm={dm} projectId={45} projectTitle="测试项目" onCreateDelivery={onCreateDelivery} />
             {dm.store.mode !== "explorer" && (
               <div data-testid="mzs-focus">
                 <Button>Native next task</Button>
@@ -105,6 +99,24 @@ afterEach(() => {
 });
 
 describe("MzsDmBar 快捷筛选", () => {
+  it("uses consistently sized decorative icons for labeling and delivery actions", async () => {
+    const view = makeView("and", 0);
+    view.selected.snapshot.included.push(4);
+    await renderBar(
+      view,
+      undefined,
+      {},
+      mock(() => undefined),
+      ["projects.view", "deliveries.create", "prelabel.run"],
+    );
+    for (const testId of ["mzs-dm-start", "mzs-dm-prelabel", "mzs-dm-create-delivery"]) {
+      const icon = (await screen.findByTestId(testId)).querySelector("svg");
+      expect(icon?.getAttribute("width")).toBe("16");
+      expect(icon?.getAttribute("height")).toBe("16");
+      expect(icon?.getAttribute("aria-hidden")).toBe("true");
+    }
+  });
+
   it("hands off a detached snapshot of explicitly selected task IDs", async () => {
     const view = makeView("and", 0);
     view.selected.snapshot.included.push(4, "9");

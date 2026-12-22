@@ -53,7 +53,11 @@ export const OrderButton = injector(
             aria-label={ordering?.desc ? t("dm.toolbar.sort_ascending") : t("dm.toolbar.sort_descending")}
             data-testid="dm-order-button"
           >
-            {ordering?.desc ? <ArrowUpIcon size={14} weight="bold" /> : <ArrowDownIcon size={14} weight="bold" />}
+            {ordering?.desc ? (
+              <ArrowUpIcon weight="bold" aria-hidden="true" />
+            ) : (
+              <ArrowDownIcon weight="bold" aria-hidden="true" />
+            )}
           </Button>
         </Tooltip>
       </ButtonGroup>

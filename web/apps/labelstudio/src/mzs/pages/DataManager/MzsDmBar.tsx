@@ -24,6 +24,7 @@ import "./DmBar.css";
  * 快捷筛选使用的列：任务完成时间（写入即已标注，口径与后端 is_labeled 一致）。
  * DM 前端的「为空」操作符是 empty + 布尔值：true = 未标注，false = 已标注。
  */
+const DM_ACTION_ICON_SIZE = 16;
 const QUICK_FILTER_ID = "filter:tasks:completed_at";
 
 type QuickFilter = "all" | "unlabeled" | "labeled";
@@ -302,7 +303,7 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle, onCreateDeliver
               variant="neutral"
               disabled={!editorSession}
               onClick={() => setEditorDialog(editorSession)}
-              leading={<SparkleIcon />}
+              leading={<SparkleIcon size={DM_ACTION_ICON_SIZE} aria-hidden="true" />}
               data-testid="mzs-dm-editor-prelabel"
             >
               {t("dm.prelabel")}
@@ -368,18 +369,28 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle, onCreateDeliver
             size="small"
             type="primary"
             onClick={() => store?.startLabelStream?.()}
-            icon={<PlayIcon />}
+            icon={<PlayIcon size={DM_ACTION_ICON_SIZE} aria-hidden="true" />}
             data-testid="mzs-dm-start"
           >
             {t("dm.startLabeling")}
           </Button>
           {canRunPrelabel && (
-            <Button size="small" onClick={openPrelabel} icon={<SparkleIcon />} data-testid="mzs-dm-prelabel">
+            <Button
+              size="small"
+              onClick={openPrelabel}
+              icon={<SparkleIcon size={DM_ACTION_ICON_SIZE} aria-hidden="true" />}
+              data-testid="mzs-dm-prelabel"
+            >
               {t("dm.prelabel")}
             </Button>
           )}
           {onCreateDelivery && canCreateDelivery && canDeliverSelection(selectedIds) && (
-            <Button size="small" icon={<PackageIcon />} onClick={createDelivery} data-testid="mzs-dm-create-delivery">
+            <Button
+              size="small"
+              icon={<PackageIcon size={DM_ACTION_ICON_SIZE} aria-hidden="true" />}
+              onClick={createDelivery}
+              data-testid="mzs-dm-create-delivery"
+            >
               {t("deliveries.create")}
             </Button>
           )}

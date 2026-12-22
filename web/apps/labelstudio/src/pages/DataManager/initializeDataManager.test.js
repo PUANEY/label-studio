@@ -1,6 +1,23 @@
 import { act } from "@testing-library/react";
 import * as hotkeys from "@humansignal/app-common/pages/AccountSettings/hooks/useHotkeys";
-import { initializeDataManager } from "./initializeDataManager";
+import { discoverInteractiveBackend, initializeDataManager } from "./initializeDataManager";
+
+describe("Data Manager startup ML discovery", () => {
+  it("skips the ML API for restricted users", async () => {
+    const api = { callApi: mock() };
+
+    expect(await discoverInteractiveBackend(api, 17, false)).toBeUndefined();
+    expect(api.callApi).not.toHaveBeenCalled();
+  });
+
+  it("finds the interactive backend for an authorized user", async () => {
+    const backend = { id: 2, is_interactive: true };
+    const api = { callApi: mock().mockResolvedValue([{ id: 1, is_interactive: false }, backend]) };
+
+    expect(await discoverInteractiveBackend(api, 17, true)).toBe(backend);
+    expect(api.callApi).toHaveBeenCalledWith("mlBackends", { params: { project: 17 } });
+  });
+});
 
 function createDeferred() {
   let resolve;

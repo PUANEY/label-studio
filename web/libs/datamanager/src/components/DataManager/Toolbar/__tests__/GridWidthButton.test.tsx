@@ -2,6 +2,7 @@ import { describe, expect, it, mock } from "bun:test";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Provider } from "mobx-react";
 import { GridWidthButton } from "../GridWidthButton";
+import { RefreshButton } from "../RefreshButton";
 
 const renderWithView = (overrides = {}) => {
   const view = {
@@ -25,6 +26,20 @@ const renderWithView = (overrides = {}) => {
 const open = () => act(() => fireEvent.click(screen.getByTestId("dm-grid-width-button")));
 
 describe("GridWidthButton", () => {
+  it("lets the Button size and center the grid and refresh icons", () => {
+    render(
+      <Provider store={{ currentView: { type: "grid" } }}>
+        <GridWidthButton size="small" />
+        <RefreshButton size="small" />
+      </Provider>,
+    );
+
+    for (const name of ["Grid settings", "Refresh data"]) {
+      const icon = screen.getByRole("button", { name }).querySelector(":scope > span > svg");
+      expect(icon).toHaveAttribute("width", "1em");
+      expect(icon).toHaveAttribute("height", "1em");
+    }
+  });
   it("hands a new column count to the view", async () => {
     const view = renderWithView();
     await open();

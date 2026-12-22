@@ -74,10 +74,8 @@ interface InteractiveActionsBarProps {
 export const InteractiveActionsBar = observer(({ objectTag }: InteractiveActionsBarProps) => {
   const annotation = objectTag?.annotation;
   const store = annotation?.store;
-  const projectId: number | null = store?.project?.id ?? window.DM?.project?.id ?? null;
   const taskId: number | null = store?.task?.id ?? null;
-
-  useInteractiveCapabilities(projectId, taskId);
+  const { projectId } = useInteractiveCapabilities(store?.project?.id ?? window.DM?.project?.id, taskId, store);
 
   // Scoped to this specific object tag. A task with two videos would
   // otherwise render the same bar in both places.

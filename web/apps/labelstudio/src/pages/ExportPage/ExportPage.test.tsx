@@ -23,10 +23,10 @@ describe("ExportPage", () => {
     mock.restore();
   });
 
-  const renderPage = (exportRaw: () => Promise<unknown>, taskCount = 10) => {
+  const renderPage = (exportRaw: () => Promise<unknown>, taskCount = 10, annotatedTaskCount = taskCount) => {
     const callApi = mock(async (method: string) => {
       if (method === "exportFormats") return formats;
-      if (method === "project") return { task_number: taskCount };
+      if (method === "dataManagerProject") return { task_count: taskCount, annotation_count: annotatedTaskCount };
       if (method === "exportRaw") return exportRaw();
       return null;
     });
@@ -43,6 +43,20 @@ describe("ExportPage", () => {
     );
     return callApi;
   };
+
+  it.each([
+    [0, 0, "项目没有任务，请先导入数据。"],
+    [3, 0, "项目没有已提交的标注，暂无结果可导出。"],
+  ])("disables export for %i tasks and %i annotated tasks", async (tasks, annotated, reason) => {
+    setLocale("zh-CN");
+    const callApi = renderPage(async () => null, tasks, annotated);
+
+    expect(await screen.findByText(reason)).toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "导出数据" });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(callApi.mock.calls.some(([method]) => method === "exportRaw")).toBe(false);
+  });
 
   it("exports the chosen format, as the old form sent it", async () => {
     const callApi = renderPage(async () => ({

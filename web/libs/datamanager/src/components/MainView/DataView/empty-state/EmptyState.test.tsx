@@ -1,4 +1,5 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
+import { setLocale } from "../../../../i18n";
 import userEvent from "@testing-library/user-event";
 import { EmptyState } from "./EmptyState";
 import * as uiModule from "@humansignal/ui";
@@ -345,6 +346,17 @@ describe("EmptyState Component", () => {
   });
 
   describe("Button States and Props", () => {
+    it("updates the empty Import action when the locale changes", () => {
+      render(<EmptyState {...defaultProps} />);
+      const importButton = screen.getByTestId("dm-import-button");
+      try {
+        act(() => setLocale("zh-CN"));
+        expect(importButton).toHaveTextContent("导入");
+      } finally {
+        act(() => setLocale("en-US"));
+      }
+      expect(importButton).toHaveTextContent("Import");
+    });
     it("should render buttons with correct text content", () => {
       render(<EmptyState {...defaultProps} />);
 

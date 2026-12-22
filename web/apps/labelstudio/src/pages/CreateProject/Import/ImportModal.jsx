@@ -31,18 +31,23 @@ export const Inner = () => {
   }, [location, history]);
 
   const onCancel = useCallback(async () => {
+    if (waiting || uploading) return;
+    if (!fileIds.length) {
+      backToDM();
+      return;
+    }
+
     setWaitingStatus(true);
-    await api.callApi("deleteFileUploads", {
-      params: {
-        pk: project.id,
-      },
-      body: {
-        file_upload_ids: fileIds,
-      },
-    });
-    setWaitingStatus(false);
-    backToDM();
-  }, [project, fileIds, backToDM]);
+    try {
+      await api.callApi("deleteFileUploads", {
+        params: { pk: project.id },
+        body: { file_upload_ids: fileIds },
+      });
+      backToDM();
+    } finally {
+      setWaitingStatus(false);
+    }
+  }, [api, project, fileIds, waiting, uploading, backToDM]);
 
   const onFinish = useCallback(async () => {
     if (sample) {
@@ -62,7 +67,7 @@ export const Inner = () => {
   return (
     <ModalWindow
       open
-      onOpenChange={(open) => !open && backToDM()}
+      onOpenChange={(open) => !open && onCancel()}
       title={t("native_import.title")}
       hideHeader
       size="fullscreen"
@@ -83,6 +88,7 @@ export const Inner = () => {
             variant="negative"
             look="outlined"
             waiting={waiting}
+            disabled={uploading}
             onClick={onCancel}
             aria-label={t("native_import.cancel_label")}
           >

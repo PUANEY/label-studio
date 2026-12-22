@@ -31,7 +31,7 @@ export const RefreshButton = injector(
           await store.refreshColumns?.();
           await store.currentView?.reload({ interaction: "refresh" });
         }}
-        leading={<ArrowsClockwiseIcon size={20} />}
+        leading={<ArrowsClockwiseIcon aria-hidden="true" />}
       />
     );
   },

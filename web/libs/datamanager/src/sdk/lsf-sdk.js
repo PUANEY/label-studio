@@ -165,6 +165,8 @@ export class LSFWrapper {
     }
 
     let interfaces = [...DEFAULT_INTERFACES];
+    const commentsAvailable = !dm.hasInterface("disableLegacyComments");
+    if (dm.hasInterface("disableMlInteractive")) interfaces.push("ml-interactive:disabled");
     if (dm.focus) interfaces.push("mzs:focus");
 
     if (this.project.enable_empty_annotation === false) {
@@ -174,7 +176,7 @@ export class LSFWrapper {
     if (this.labelStream) {
       interfaces.push("infobar");
       if (!window.APP_SETTINGS.label_stream_navigation_disabled) interfaces.push("topbar:prevnext");
-      if (FF_DEV_2186 && this.project.review_settings?.require_comment_on_reject) {
+      if (commentsAvailable && FF_DEV_2186 && this.project.review_settings?.require_comment_on_reject) {
         interfaces.push("comments:update");
       }
       if (this.project.show_skip_button) {
@@ -205,11 +207,10 @@ export class LSFWrapper {
       interfaces.push("auto-annotation");
     }
 
-    interfaces.push("annotations:comments");
-    interfaces.push("comments:resolve-any");
-
-    if (this.project.review_settings?.require_comment_on_reject) {
-      interfaces.push("comments:reject");
+    // The native app disables these interfaces because it has no legacy comments API.
+    if (commentsAvailable) {
+      interfaces.push("annotations:comments", "comments:resolve-any");
+      if (this.project.review_settings?.require_comment_on_reject) interfaces.push("comments:reject");
     }
 
     if (this.interfacesModifier) {
@@ -290,7 +291,12 @@ export class LSFWrapper {
         });
       });
 
-      new CommentsSdk(this.lsfInstance, this.datamanager);
+      if (
+        !this.datamanager.hasInterface("disableLegacyComments") &&
+        settings.interfaces.includes("annotations:comments")
+      ) {
+        new CommentsSdk(this.lsfInstance, this.datamanager);
+      }
 
       this.datamanager.invoke("lsfInit", this, this.lsfInstance);
     } catch (err) {
@@ -1037,7 +1043,7 @@ export class LSFWrapper {
     );
     const status = result?.$meta?.status;
 
-    this.showOperationToast(status, "Annotation saved successfully", "Annotation is not saved", result, true);
+    this.showOperationToast(status, t("dm.editor.annotation_saved"), "Annotation is not saved", result, true);
 
     // FIT-720: Invalidate caches after successful submit
     if (status < 400) {
@@ -1076,7 +1082,7 @@ export class LSFWrapper {
     });
     const status = result?.$meta?.status;
 
-    this.showOperationToast(status, "Annotation updated successfully", "Annotation is not updated", result, true);
+    this.showOperationToast(status, t("dm.editor.annotation_updated"), "Annotation is not updated", result, true);
 
     if (this.datamanager.focus && !acknowledged(result)) {
       annotation.submissionFailed();
@@ -1204,7 +1210,7 @@ export class LSFWrapper {
   };
 
   draftToast = (status, result = null) => {
-    this.showOperationToast(status, "Draft saved successfully", "Draft is not saved", result);
+    this.showOperationToast(status, t("dm.editor.draft_saved"), "Draft is not saved", result);
   };
 
   usesCustomInterface() {
@@ -1341,7 +1347,7 @@ export class LSFWrapper {
     );
     const status = result?.$meta?.status;
 
-    this.showOperationToast(status, "Task skipped successfully", "Task is not skipped", result, true);
+    this.showOperationToast(status, t("dm.editor.task_skipped"), "Task is not skipped", result, true);
     if (this.datamanager.focus && !acknowledged(result)) return false;
   };
 
@@ -1450,13 +1456,12 @@ export class LSFWrapper {
     // The debounce may have caused the callback annotation to be stale
     const currentSelected = this.lsf?.annotationStore?.selected;
     if (currentSelected?.pk) {
-      // Custom interface quick view / shell owns comments via editor-comments + TanStack Query.
-      // Hidden LSF must not prefetch /api/comments in parallel (duplicate + stale tab state).
-      if (!this.usesCustomInterface()) {
-        // Prefetch comments on annotation selection so region comment indicators
-        // are visible immediately, without waiting for the Comments tab to be opened.
-        // Deduplication in CommentStore.listComments prevents redundant API calls
-        // if the Comments tab is already open and triggers its own fetch.
+      // Prefetch region comment indicators only when the comments UI and API are available.
+      if (
+        !this.usesCustomInterface() &&
+        !this.datamanager.hasInterface("disableLegacyComments") &&
+        this.lsf?.hasInterface("annotations:comments")
+      ) {
         this.lsf?.commentStore?.listComments({ suppressClearComments: false });
       }
 

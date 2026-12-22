@@ -13,23 +13,64 @@ class CapturingLSF extends LSFWrapper {
   }
 }
 
-const dataManager = (project, taskStore = {}) => ({
+const dataManager = (project, taskStore = {}, enabledInterfaces = []) => ({
   store: {
     project: { id: 2, instruction: "", ...project },
     users: [],
     labelingConfig: "<View></View>",
     taskStore,
   },
-  hasInterface: () => false,
+  hasInterface: (name) => enabledInterfaces.includes(name),
 });
 
-const createWrapper = (project, taskStore) =>
-  new CapturingLSF(dataManager(project, taskStore), document.createElement("div"), {
+const createWrapper = (project, taskStore, enabledInterfaces) =>
+  new CapturingLSF(dataManager(project, taskStore, enabledInterfaces), document.createElement("div"), {
     task: { id: 76, data: {}, project: 2 },
     user: { id: 1 },
     // Not a label stream here: shouldLoadNext() reads window.location, which the test DOM lacks.
     isLabelStream: false,
   });
+
+describe("LSFWrapper optional API capabilities", () => {
+  it("disables comments when the host has no comments API", () => {
+    const wrapper = createWrapper({ review_settings: { require_comment_on_reject: true } }, {}, [
+      "disableLegacyComments",
+    ]);
+
+    expect(wrapper.settings.interfaces).not.toContain("annotations:comments");
+    expect(wrapper.settings.interfaces).not.toContain("comments:reject");
+  });
+
+  it("selects an annotation without fetching comments when the API is unavailable", async () => {
+    const wrapper = createWrapper({}, {}, ["disableLegacyComments"]);
+    const annotation = { pk: 12 };
+    const listComments = mock();
+    wrapper.datamanager.invoke = mock();
+    wrapper._hydrateStubAnnotation = mock();
+    wrapper.lsf = {
+      annotationStore: { selected: annotation },
+      commentStore: { listComments },
+      hasInterface: (name) => wrapper.settings.interfaces.includes(name),
+    };
+
+    await wrapper._invokeSelectAnnotation(annotation, null);
+
+    expect(listComments).not.toHaveBeenCalled();
+    expect(wrapper._hydrateStubAnnotation).toHaveBeenCalledWith(annotation, { showLoadingWhileFetching: true });
+  });
+
+  it("preserves comments for legacy SDK hosts by default", () => {
+    const wrapper = createWrapper({});
+
+    expect(wrapper.settings.interfaces).toContain("annotations:comments");
+  });
+
+  it("propagates denied ML discovery to the task editor", () => {
+    const wrapper = createWrapper({}, {}, ["disableMlInteractive"]);
+
+    expect(wrapper.settings.interfaces).toContain("ml-interactive:disabled");
+  });
+});
 
 describe("LSFWrapper label stream queue counter", () => {
   it("uses the labeling queue, not reviewer_queue_total, for a Manager or Reviewer", () => {
