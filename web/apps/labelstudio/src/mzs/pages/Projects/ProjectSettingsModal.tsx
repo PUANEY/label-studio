@@ -59,11 +59,13 @@ interface TabProps {
   saveProject: (patch: Record<string, unknown>) => Promise<boolean>;
   /** 把当前标签页的保存函数交给弹窗，用于「未保存修改」拦截里的「保存并继续」。 */
   registerSave: (save: (() => Promise<boolean>) | null) => void;
+  /** 保存或切换页面请求进行中：禁用自定义控件，避免保存期间改色被静默丢弃。 */
+  isBusy: boolean;
 }
 
 /* ------------------------------------------------------------------ 常规 */
 
-const GeneralTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) => {
+const GeneralTab = ({ detail, onDirty, saveProject, registerSave, isBusy }: TabProps) => {
   const { t } = useI18n();
   const project = detail.project;
   const serverColor = project.color ?? "";
@@ -158,12 +160,13 @@ const GeneralTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) =>
               <ProjectColorPicker
                 value={color}
                 onChange={(next) => change({ color: next })}
+                disabled={isBusy}
                 aria-labelledby="mzs-settings-color-label"
               />
               <Button
                 type="link"
                 size="small"
-                disabled={!color}
+                disabled={!color || isBusy}
                 onClick={() => change({ color: "" })}
                 data-testid="mzs-settings-color-clear"
               >
@@ -704,7 +707,8 @@ export const ProjectSettingsContent = ({ controller }: { controller: ProjectSett
     return failed ? <ErrorState error={failed.error} onRetry={failed.refetch} /> : <LoadingState rows={6} />;
   }
 
-  const tabProps = { detail, onDirty: setDirty, saveProject, registerSave };
+  const isBusy = controller.saving || controller.pending !== null;
+  const tabProps = { detail, onDirty: setDirty, saveProject, registerSave, isBusy };
   const panels = {
     general: <GeneralTab {...tabProps} />,
     config: <ConfigTab {...tabProps} />,
@@ -713,7 +717,7 @@ export const ProjectSettingsContent = ({ controller }: { controller: ProjectSett
     danger: <DangerTab detail={detail} registerSave={registerSave} />,
   };
   return (
-    <Form component={false} disabled={controller.saving || controller.pending !== null}>
+    <Form component={false} disabled={isBusy}>
       <Tabs
         activeKey={tab}
         onChange={(key) => requestTab(key as SettingsTab)}

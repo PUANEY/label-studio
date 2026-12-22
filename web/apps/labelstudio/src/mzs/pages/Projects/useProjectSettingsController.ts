@@ -15,7 +15,7 @@ import { deriveMzsScope, scopeMzsKey } from "../../api/keys";
 import { useErrorMessage } from "../../components/StateViews";
 import { useI18n } from "../../i18n";
 import { navigationPriority, useNavigationGuard } from "../../routes/navigation";
-import type { ProjectNativeFields } from "../../types";
+import type { ProjectDetail, ProjectNativeFields } from "../../types";
 import { useMzsAntApp } from "../../ui";
 
 export const SETTINGS_TABS = ["general", "config", "interface", "prelabel", "danger"] as const;
@@ -43,6 +43,25 @@ const readNativeError = (
     code: String(response?.response?.code ?? ""),
     message: String(response?.response?.detail ?? response?.error ?? ""),
   });
+
+const readPatchedColor = (result: unknown, patch: Record<string, unknown>): string | null | undefined => {
+  if ("color" in patch) {
+    const value = patch.color;
+    if (value === null || typeof value === "string") return value;
+  }
+  if (!result || typeof result !== "object") return undefined;
+  const record = result as Record<string, unknown>;
+  if ("color" in record) {
+    const value = record.color;
+    if (value === null || typeof value === "string") return value;
+  }
+  const project = record.project;
+  if (project && typeof project === "object" && "color" in project) {
+    const value = (project as Record<string, unknown>).color;
+    if (value === null || typeof value === "string") return value;
+  }
+  return undefined;
+};
 
 export function useProjectSettingsController({
   projectId,
@@ -110,21 +129,45 @@ export function useProjectSettingsController({
         suppressError: true,
       });
       if (!result?.$meta?.ok) throw readNativeError(result);
-      const { label_config, sampling, show_instruction, expert_instruction, show_collab_predictions } = result;
-      return { label_config, sampling, show_instruction, expert_instruction, show_collab_predictions };
+      const { label_config, sampling, show_instruction, expert_instruction, show_collab_predictions, color } = result;
+      return {
+        label_config,
+        sampling,
+        show_instruction,
+        expert_instruction,
+        show_collab_predictions,
+        ...(color !== undefined ? { color } : {}),
+      };
     },
   });
   const detail = useMemo(() => {
     if (!allowed || !detailQuery.data) return undefined;
     if (isMock) return detailQuery.data;
     if (!nativeQuery.data) return undefined;
-    return { ...detailQuery.data, project: { ...detailQuery.data.project, ...nativeQuery.data } };
+    const project = { ...detailQuery.data.project, ...nativeQuery.data };
+    // MZS detail is authoritative for color; the native cache only mirrors the last successful PATCH.
+    project.color = detailQuery.data.project.color;
+    return { ...detailQuery.data, project };
   }, [allowed, detailQuery.data, nativeQuery.data, isMock]);
+  const writePatchedColor = (color: string | null) => {
+    queryClient.setQueryData<ProjectDetail>(mzsKeys.project(projectId), (current) => {
+      if (!current) return current;
+      if (current.project.color === color) return current;
+      return { ...current, project: { ...current.project, color } };
+    });
+    queryClient.setQueryData<ProjectNativeFields>(nativeKey, (current) => {
+      if (!current) return current;
+      if (current.color === color) return current;
+      return { ...current, color };
+    });
+  };
 
   const saveProject = async (patch: Record<string, unknown>) => {
     if (!detail) return false;
     if (isMock) {
-      await updateProject.mutateAsync({ id: projectId, version: detail.project.version, patch });
+      const saved = await updateProject.mutateAsync({ id: projectId, version: detail.project.version, patch });
+      const color = readPatchedColor(saved, patch);
+      if (color !== undefined) writePatchedColor(color);
     } else {
       const result = await api.callApi("updateProject", {
         params: { pk: projectId },
@@ -132,10 +175,16 @@ export function useProjectSettingsController({
         suppressError: true,
       });
       if (!result?.$meta?.ok) throw readNativeError(result);
-      await Promise.all([
-        invalidateProject(queryClient, projectId),
-        queryClient.invalidateQueries({ queryKey: nativeKey }),
-      ]);
+      const color = readPatchedColor(result, patch);
+      if (color !== undefined) writePatchedColor(color);
+      try {
+        await Promise.all([
+          invalidateProject(queryClient, projectId),
+          queryClient.invalidateQueries({ queryKey: nativeKey }),
+        ]);
+      } catch {
+        // PATCH already succeeded and the detail cache has the new color; refresh failure must not fail the save.
+      }
     }
     // A host refresh failure does not undo a successful write.
     if (onProjectSaved)
