@@ -1064,6 +1064,10 @@ class DemoGapBuilder:
                 write_json_array(iter(rows), stream)
             meta, converted = artifacts.convert(delivery, snapshot, work)
             files = artifacts.package(delivery, meta, converted, output)
+            # Bind the digest to the exact staging input before publish; a
+            # concurrent restore/replacement after publish must not change the
+            # digest that gets recorded for this delivery.
+            snapshot_digest = snapshot_content_digest(snapshot)
             snapshot_files = self._remember_files(snapshot)
             key = stage_immutable(
                 delivery,
@@ -1072,6 +1076,10 @@ class DemoGapBuilder:
                 on_renamed=snapshot_files,
                 on_prepublish=snapshot_files.prepublish,
             )
+            if snapshot_content_digest(artifact_path(key)) != snapshot_digest:
+                raise CommandError(
+                    'Gap-fill snapshot content changed during publish; refusing to record it.'
+                )
             output_files = self._remember_files(output)
             final_key = stage_immutable(
                 delivery,
@@ -1093,7 +1101,6 @@ class DemoGapBuilder:
             seconds=int(getattr(settings, 'MZS_DELIVERY_SNAPSHOT_TTL_SECONDS', 604800))
         )
         delivery.save(update_fields=['captured_at', 'snapshot_key', 'snapshot_expires_at'])
-        snapshot_digest = snapshot_content_digest(artifact_path(key))
         AccessAudit.objects.create(
             organization=self.org,
             actor=None,

@@ -47,3 +47,5 @@ B2/B4/B5 通过 `mzs.jobs.service.submit` 提交已校验的任务集合，使�
 ## 交付根与演示补齐实例隔离
 
 `MZS_DELIVERY_ROOT` 必须按数据库实例独占。演示补齐命令会在交付根写 `.root-owner`，并在数据库写同代的 `demo_gap_fill.root_owner` 标记；两者不一致、数据库处于 recovery 副本或实例身份证据不足时，填充拒绝写入，核销只保留并告警。若必须共享物理目录，必须为每个实例配置独立的 `MZS_DELIVERY_ROOT` 子目录并验证目录权限；不要让两个实例指向同一目录。普通 `mzs_collect_deliveries` 不读取 gap 清单，不构成 gap 保护；检测到其他实例的根标记时会拒绝回收。PostgreSQL 应用角色需有 `pg_control_system()`、`pg_control_checkpoint()`、`pg_is_in_recovery()` 执行权限。
+
+R6 起，所有可能删除交付根产物的入口（普通 `mzs_collect_deliveries`、gap 核销、提交探针和受控处置）都先取得同一把根目录锁，在锁内重开连接，并用同一连接验证磁盘 `.root-owner`、数据库 owner marker、数据库 OID/recovery generation 与 `root_generation`，且状态必须为 `committed`；证据缺失一律拒绝删除。在线换库/原子替换数据库文件必须与这些操作互斥（换库脚本必须先取得同一 `gap_fill_lock` 并停掉采集/核销进程）；SQLite 身份绑定实际连接句柄，不再用 `stat(path)` 代替。填充在准备 COMMIT 前持久化 `commit_prepared` 阶段；无法证明未进入提交阶段时核销只保留，需用 `--discard-manifest <run_id>` 在人工确认后受控处置。旧 PG manifest 可用 `--archive-legacy-manifests` 仅归档清单，不删除产物。

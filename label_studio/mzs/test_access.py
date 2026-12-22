@@ -1564,6 +1564,76 @@ class AccessTests(TestCase):
             ).exists()
         )
 
+    def test_0018_renamed_directory_later_sort_write_is_review_only_and_zero_write(self):
+        from mzs.access.models import AccessAudit, Menu
+
+        org = self._create_org('RenamedBuiltinDirectoryLaterSort')
+        rows = self._seed_legacy_builtin_rows(org)
+        data_row = rows['data']
+        data_row.key = 'renamed_data'
+        data_row.version += 1
+        data_row.save(update_fields=['key', 'version'])
+        cutoff = timezone.now() + timedelta(seconds=2)
+        self._pre0017_audit(org, data_row, cutoff - timedelta(seconds=10))
+
+        # The default bilingual title still identifies this as the built-in
+        # data directory even though its key was renamed before the old cutoff.
+        m0017 = importlib.import_module('mzs.migrations.0017_menu_directories')
+        mapping = m0017._resolve_builtin_identities(
+            org.pk,
+            list(Menu.objects.filter(organization_id=org.pk)),
+            {},
+        )
+        self.assertEqual(mapping['data'].pk, data_row.pk)
+
+        before_order = self._menu_snapshot(data_row)
+        data_row.order = 78
+        data_row.version += 1
+        data_row.save(update_fields=['order', 'version'])
+        later = AccessAudit.objects.create(
+            organization_id=org.pk,
+            actor=self.admin,
+            action='menu.update',
+            object_id=data_row.pk,
+            before=before_order,
+            after=self._menu_snapshot(data_row),
+            access_version=data_row.version,
+        )
+        AccessAudit.objects.filter(pk=later.pk).update(
+            created_at=cutoff + timedelta(seconds=2)
+        )
+        before = {
+            row.pk: self._menu_snapshot(row)
+            for row in Menu.objects.filter(organization_id=org.pk)
+        }
+        self._run_menu_migration(
+            '0018_model_menu_permission',
+            'repair_existing_builtin_menus',
+            legacy_applied_at=cutoff,
+        )
+        after = {
+            row.pk: self._menu_snapshot(row)
+            for row in Menu.objects.filter(organization_id=org.pk)
+        }
+        self.assertEqual(after, before)
+        data_row.refresh_from_db()
+        self.assertEqual(data_row.key, 'renamed_data')
+        self.assertEqual(data_row.order, 78)
+        self.assertTrue(data_row.system)
+        review = AccessAudit.objects.filter(
+            organization_id=org.pk,
+            action='menu.migration_review',
+            object_id=data_row.pk,
+        ).first()
+        self.assertIsNotNone(review)
+        self.assertIn('subsequent', review.after['reason'])
+        self.assertFalse(
+            AccessAudit.objects.filter(
+                organization_id=org.pk,
+                action='menu.migration_0018_repair',
+            ).exists()
+        )
+
     def test_0019_restores_r1_explicit_manage_and_replay_keeps_manual_decision(self):
         from mzs.access.models import AccessAudit, Menu
 

@@ -9,6 +9,7 @@ import logging
 import os
 import secrets
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -137,22 +138,75 @@ def _postgres_identity(db_connection):
         with db_connection.cursor() as cursor:
             cursor.execute(
                 'SELECT pg_is_in_recovery(), '
-                '(SELECT timeline_id FROM pg_control_checkpoint())'
+                '(SELECT timeline_id FROM pg_control_checkpoint()), '
+                '(SELECT oid FROM pg_database WHERE datname = current_database())'
             )
             row = cursor.fetchone()
-        if not row or row[0] is None or row[1] is None:
-            raise RuntimeError('recovery identity returned no evidence')
+        if not row or row[0] is None or row[1] is None or row[2] is None:
+            raise RuntimeError('recovery/database identity returned no evidence')
         identity['in_recovery'] = bool(row[0])
         identity['timeline_id'] = int(row[1])
+        identity['database_oid'] = int(row[2])
         if identity.get('system_id') is not None:
-            identity['recovery_generation'] = f"{identity['system_id']}:{identity['timeline_id']}"
+            identity['recovery_generation'] = (
+                f"{identity['system_id']}:{identity['timeline_id']}:{identity['database_oid']}"
+            )
     except Exception as exc:
         errors.append(f'pg recovery identity: {exc}')
     if errors:
         identity['identity_error'] = '; '.join(errors)
         identity['complete'] = False
     else:
-        identity['complete'] = bool(identity.get('system_id') is not None)
+        identity['complete'] = bool(
+            identity.get('system_id') is not None
+            and identity.get('database_oid') is not None
+            and identity.get('recovery_generation')
+        )
+    return identity
+
+
+def _sqlite_database_instance_identity(db_connection):
+    """Bind SQLite identity to the open connection handle, not just the path.
+
+    ``stat(path)`` alone is wrong after an atomic swap: an already-open handle
+    still points at the old inode while the path points at the new file.  Cache
+    the identity on the Django wrapper together with the live sqlite3 handle;
+    a handle swap (or explicit reconnect) forces a fresh stat.
+    """
+    db_connection.ensure_connection()
+    raw = getattr(db_connection, 'connection', None)
+    cached = getattr(db_connection, '_mzs_gap_sqlite_identity', None)
+    if isinstance(cached, dict) and raw is not None and cached.get('raw') is raw:
+        return dict(cached['identity'])
+    name = str(db_connection.settings_dict['NAME'])
+    live_path = _sqlite_connection_path(db_connection)
+    if live_path:
+        path, file_id = _sqlite_target(live_path)
+    else:
+        path, file_id = _sqlite_target(name)
+    if path is None:
+        token = getattr(db_connection, '_mzs_gap_connection_token', None)
+        if token is None:
+            token = secrets.token_hex(16)
+            try:
+                setattr(db_connection, '_mzs_gap_connection_token', token)
+            except Exception:
+                pass
+        identity = {
+            'vendor': 'sqlite',
+            'database': name,
+            'memory': True,
+            'process_token': _PROCESS_TOKEN,
+            'connection_token': token,
+        }
+    else:
+        identity = {'vendor': 'sqlite', 'database': path, 'complete': bool(file_id)}
+        if file_id:
+            identity['file_id'] = file_id
+    try:
+        setattr(db_connection, '_mzs_gap_sqlite_identity', {'raw': raw, 'identity': dict(identity)})
+    except Exception:
+        pass
     return identity
 
 
@@ -162,31 +216,7 @@ def database_instance_identity(db_connection):
     if vendor == 'postgresql':
         return _postgres_identity(db_connection)
     if vendor == 'sqlite':
-        name = str(db_connection.settings_dict['NAME'])
-        live_path = _sqlite_connection_path(db_connection)
-        if live_path:
-            path, file_id = _sqlite_target(live_path)
-        else:
-            path, file_id = _sqlite_target(name)
-        if path is None:
-            token = getattr(db_connection, '_mzs_gap_connection_token', None)
-            if token is None:
-                token = secrets.token_hex(16)
-                try:
-                    setattr(db_connection, '_mzs_gap_connection_token', token)
-                except Exception:
-                    pass
-            return {
-                'vendor': 'sqlite',
-                'database': name,
-                'memory': True,
-                'process_token': _PROCESS_TOKEN,
-                'connection_token': token,
-            }
-        identity = {'vendor': 'sqlite', 'database': path, 'complete': bool(file_id)}
-        if file_id:
-            identity['file_id'] = file_id
-        return identity
+        return _sqlite_database_instance_identity(db_connection)
     raise ValueError(f'Unsupported database vendor for gap-fill identity: {vendor!r}')
 
 
@@ -207,6 +237,10 @@ def refresh_connection_identity(db_connection):
                 'database connection is inside an existing transaction; a fresh connection could not be verified',
             )
         db_connection.close()
+        try:
+            delattr(db_connection, '_mzs_gap_sqlite_identity')
+        except Exception:
+            pass
         db_connection.ensure_connection()
         return database_instance_identity(db_connection), None
     except Exception as exc:
@@ -225,7 +259,7 @@ def instance_reconcile_ready(identity):
             return False
         if identity.get('in_recovery') is True:
             return False
-        if not identity.get('recovery_generation'):
+        if not identity.get('database_oid') or not identity.get('recovery_generation'):
             return False
         return True
     if vendor == 'sqlite':
@@ -259,6 +293,65 @@ def _manifest_instance(data):
     return None
 
 
+def _legacy_pg_manifest_identity_matches(stored, current):
+    """Verify an old PG manifest by every legacy field it actually recorded."""
+    if not isinstance(stored, dict) or not isinstance(current, dict):
+        return False
+    if stored.get('vendor') != 'postgresql' or current.get('vendor') != 'postgresql':
+        return False
+    if current.get('in_recovery') is True:
+        return False
+    if not stored.get('system_id') or stored.get('system_id') != current.get('system_id'):
+        return False
+    if stored.get('database') != current.get('database'):
+        return False
+    if (stored.get('host') or '') != (current.get('host') or ''):
+        return False
+    try:
+        if int(stored.get('port') or 0) != int(current.get('port') or 0):
+            return False
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _is_legacy_pg_manifest(stored, current, data=None):
+    if not isinstance(stored, dict) or stored.get('vendor') != 'postgresql':
+        return False
+    if not stored.get('system_id'):
+        return False
+    if not stored.get('recovery_generation'):
+        return True
+    if not stored.get('database_oid'):
+        # R5 manifests predate the database OID binding.  Schema v4 test/helper
+        # manifests that intentionally omit OID are not silently archived.
+        return data is None or int(data.get('schema_version') or 0) < 4
+    return False
+
+
+def _archive_manifest_file(path, data, *, reason):
+    directory = path.parent
+    archive_dir = directory / 'archive'
+    archive_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    target = archive_dir / path.name
+    payload = dict(data)
+    payload['status'] = 'archived'
+    payload['phase'] = 'archived'
+    payload['archived_at'] = datetime.now(timezone.utc).isoformat()
+    payload['archive_reason'] = reason
+    _atomic_write(target, payload)
+    path.unlink(missing_ok=True)
+    try:
+        dir_fd = os.open(directory, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass
+    return target
+
+
 def instance_identity_matches(stored, current):
     if not isinstance(stored, dict) or not isinstance(current, dict):
         return False
@@ -277,6 +370,11 @@ def instance_identity_matches(stored, current):
             return False
         if stored.get('in_recovery') is True or current.get('in_recovery') is True:
             return False
+        stored_oid = stored.get('database_oid')
+        current_oid = current.get('database_oid')
+        if stored_oid is not None or current_oid is not None:
+            if not stored_oid or not current_oid or str(stored_oid) != str(current_oid):
+                return False
         stored_generation = stored.get('recovery_generation')
         current_generation = current.get('recovery_generation')
         if stored_generation is not None or current_generation is not None:
@@ -317,7 +415,9 @@ def read_root_owner(root_path):
     return data
 
 
-def write_root_owner(root_path, *, identity, generation):
+def write_root_owner(root_path, *, identity, generation, state='prepared'):
+    if state not in ('prepared', 'committed', 'rolled_back'):
+        raise ValueError(f'Invalid delivery-root owner state: {state!r}')
     path = root_owner_path(root_path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if path.parent.stat().st_mode & 0o077:
@@ -328,7 +428,7 @@ def write_root_owner(root_path, *, identity, generation):
             'schema_version': 1,
             'database_instance': identity,
             'root_generation': generation,
-            'transaction_state': 'prepared',
+            'transaction_state': state,
             'created_at': datetime.now(timezone.utc).isoformat(),
         },
     )
@@ -386,6 +486,53 @@ def mark_root_owner_committed(root_path):
     _atomic_write(path, data)
 
 
+def ensure_root_owner_committed(root_path, *, identity, generation, organization_id=None):
+    """Atomically restore/commit the disk owner marker after commit proof.
+
+    A missing disk marker is only recreated when the same DB connection can see
+    a matching database owner marker for the same generation.  This prevents a
+    committed run whose receipt was lost from losing its disk protection, while
+    refusing to invent ownership for an unrelated or restored database.
+    """
+    if not generation:
+        raise CommandError('Cannot restore delivery-root owner marker without a root generation.')
+    marker = read_root_owner(root_path)
+    db_marker = load_db_root_owner(organization_id) if organization_id is not None else None
+    if marker is not None:
+        if not instance_identity_matches(marker.get('database_instance'), identity):
+            raise CommandError(
+                'Cannot restore delivery-root owner marker: marker belongs to another database instance.'
+            )
+        if marker.get('root_generation') != generation:
+            raise CommandError(
+                'Cannot restore delivery-root owner marker: root generation mismatch.'
+            )
+        if db_marker is not None:
+            if db_marker.get('root_generation') != generation:
+                raise CommandError(
+                    'Cannot restore delivery-root owner marker: database marker generation mismatch.'
+                )
+            if not instance_identity_matches(db_marker.get('database_instance'), identity):
+                raise CommandError(
+                    'Cannot restore delivery-root owner marker: database marker belongs to another instance.'
+                )
+        mark_root_owner_committed(root_path)
+        return
+    if organization_id is None or db_marker is None:
+        raise CommandError(
+            'Cannot restore delivery-root owner marker: no database owner proof for this generation.'
+        )
+    if db_marker.get('root_generation') != generation:
+        raise CommandError(
+            'Cannot restore delivery-root owner marker: database marker generation mismatch.'
+        )
+    if not instance_identity_matches(db_marker.get('database_instance'), identity):
+        raise CommandError(
+            'Cannot restore delivery-root owner marker: database marker belongs to another instance.'
+        )
+    write_root_owner(root_path, identity=identity, generation=generation, state='committed')
+
+
 def load_db_root_owner(organization_id):
     from mzs.access.models import AccessAudit
 
@@ -416,6 +563,13 @@ def ensure_db_root_owner(organization_id, identity, generation):
                 'Gap-fill refused: database delivery-root owner marker conflicts with the '
                 'delivery root marker; refusing to write into a possibly restored or '
                 'replaced database/root pair.'
+            )
+        stored_identity = after.get('database_instance')
+        if stored_identity is not None and not instance_identity_matches(stored_identity, identity):
+            raise CommandError(
+                'Gap-fill refused: database delivery-root owner marker belongs to another '
+                'database instance; refusing to write into a possibly restored or replaced '
+                'database/root pair.'
             )
         return row
     return AccessAudit.objects.create(
@@ -533,6 +687,17 @@ def validate_root_ownership(organization_id, root_path, identity, *, for_write):
         }
     if db_marker is None:
         if for_write:
+            if root_marker.get('transaction_state') == 'committed':
+                return {
+                    'ok': False,
+                    'reason': (
+                        'Delivery root has a committed owner marker but the database owner '
+                        'marker is missing; refusing to automatically rebuild ownership for '
+                        'a committed root.'
+                    ),
+                    'generation': None,
+                    'write_root_marker': False,
+                }
             if _manifest_statuses(root_path):
                 return {
                     'ok': False,
@@ -601,9 +766,108 @@ def validate_root_ownership(organization_id, root_path, identity, *, for_write):
     }
 
 
+def find_db_root_owner_for_root_marker(root_marker, identity):
+    """Find a DB owner marker visible on this connection for the disk marker."""
+    from mzs.access.models import AccessAudit
+
+    generation = root_marker.get('root_generation') if isinstance(root_marker, dict) else None
+    if not generation:
+        return None
+    rows = AccessAudit.objects.filter(action=ROOT_OWNER_ACTION, object_id=0).values_list(
+        'after', flat=True
+    )
+    for after in rows:
+        if not isinstance(after, dict):
+            continue
+        if after.get('root_generation') != generation:
+            continue
+        if instance_identity_matches(after.get('database_instance'), identity):
+            return after
+    return None
+
+
+@contextmanager
+def verified_delivery_root(organization_id, root_path, *, timeout=None):
+    """Hold the shared root lock while a destructive collector verifies ownership.
+
+    The connection is reopened under the lock so an old SQLite handle cannot
+    query a different database than the disk owner marker.  For a gap-managed
+    root, both the disk owner and the DB owner visible on this same connection
+    must match the current physical instance, generation, and committed state.
+    """
+    from django.conf import settings
+
+    timeout = timeout if timeout is not None else getattr(settings, 'MZS_DEMO_GAP_LOCK_TIMEOUT_SECONDS', 5)
+    root_path = Path(root_path)
+    with gap_fill_lock(root_path, timeout=timeout):
+        identity, refresh_error = refresh_connection_identity(connection)
+        if identity is None:
+            raise CommandError(
+                f'Cannot verify delivery root ownership with a fresh connection: {refresh_error}'
+            )
+        if not instance_reconcile_ready(identity):
+            raise CommandError(
+                'Cannot verify a writable database instance identity for ordinary collection.'
+            )
+        root_marker = read_root_owner(root_path)
+        directory = root_path / MANIFEST_DIR_NAME
+        has_manifests = directory.exists() and any(directory.glob('*.json'))
+        if root_marker is None:
+            db_marker = (
+                load_db_root_owner(organization_id) if organization_id is not None else None
+            )
+            if db_marker is not None:
+                raise CommandError(
+                    'Delivery-root owner marker is missing while the database owner marker '
+                    'exists; refusing ordinary collection.'
+                )
+            if has_manifests:
+                raise CommandError(
+                    'Gap-fill manifests exist without delivery-root ownership markers; '
+                    'refusing ordinary collection.'
+                )
+            yield {'managed': False, 'identity': identity, 'generation': None}
+            return
+        db_marker = (
+            load_db_root_owner(organization_id)
+            if organization_id is not None
+            else find_db_root_owner_for_root_marker(root_marker, identity)
+        )
+        if db_marker is None:
+            raise CommandError(
+                'Delivery-root owner marker exists but the database owner marker is missing '
+                'on this connection; refusing ordinary collection.'
+            )
+        if not instance_identity_matches(root_marker.get('database_instance'), identity):
+            raise CommandError(
+                'Delivery-root owner marker does not match the freshly opened database connection.'
+            )
+        if not instance_identity_matches(db_marker.get('database_instance'), identity):
+            raise CommandError(
+                'Database delivery-root owner marker does not match the freshly opened connection.'
+            )
+        root_generation = root_marker.get('root_generation')
+        db_generation = db_marker.get('root_generation')
+        if not root_generation or not db_generation or root_generation != db_generation:
+            raise CommandError(
+                'Delivery-root and database owner markers do not share the same generation.'
+            )
+        if root_marker.get('transaction_state') != 'committed':
+            raise CommandError(
+                'Delivery-root owner marker is not committed; refusing ordinary collection.'
+            )
+        yield {
+            'managed': True,
+            'identity': identity,
+            'generation': root_generation,
+            'root_marker': root_marker,
+            'db_marker': db_marker,
+        }
+
+
 def cleanup_root_owner_if_unowned(root_path, organization_id):
     directory = Path(root_path) / MANIFEST_DIR_NAME
-    if load_db_root_owner(organization_id) is None:
+    if load_db_root_owner(organization_id) is None and not any(directory.glob('*.json')):
         remove_root_owner(root_path)
     _remove_dir_if_empty(directory)
 
@@ -732,8 +996,18 @@ class GapFillManifest:
         directory = _manifest_root()
         run_id = uuid.uuid4().hex
         path = directory / f'{run_id}.json'
+        if root_generation is None:
+            try:
+                marker = read_root_owner(root())
+            except Exception:
+                marker = None
+            root_generation = marker.get('root_generation') if isinstance(marker, dict) else None
+        if not root_generation:
+            # Test/helper manifests still need a generation for cleanup proof;
+            # real fills always pass the verified root generation explicitly.
+            root_generation = uuid.uuid4().hex
         data = {
-            'schema_version': 3,
+            'schema_version': 4,
             'run_id': run_id,
             'organization_id': organization_id,
             'database_name': database_name,
@@ -745,6 +1019,7 @@ class GapFillManifest:
             'pid': os.getpid(),
             'started_at': datetime.now(timezone.utc).isoformat(),
             'status': 'running',
+            'phase': 'building',
             'artifact_keys': {},
             'planned_keys': {},
         }
@@ -772,19 +1047,27 @@ class GapFillManifest:
                 planned.pop(key, None)
         self._write()
 
+    def mark_commit_prepared(self):
+        self.data['phase'] = 'commit_prepared'
+        self.data['commit_prepared_at'] = datetime.now(timezone.utc).isoformat()
+        self._write()
+
     def mark_committed(self):
         self.data['status'] = 'committed'
+        self.data['phase'] = 'committed'
         self.data['committed_at'] = datetime.now(timezone.utc).isoformat()
         self._write()
 
     def mark_commit_unknown(self, error):
         self.data['status'] = 'commit_unknown'
+        self.data['phase'] = 'commit_unknown'
         self.data['commit_error'] = str(error)
         self.data['commit_unknown_at'] = datetime.now(timezone.utc).isoformat()
         self._write()
 
     def mark_cleanup_failed(self, error):
         self.data['status'] = 'cleanup_failed'
+        self.data['phase'] = 'cleanup_failed'
         self.data['cleanup_error'] = str(error)
         self._write()
 
@@ -805,6 +1088,7 @@ class GapFillManifest:
             raise
         if keep_manifest:
             self.data['status'] = 'interrupted'
+            self.data['phase'] = 'rolled_back'
             self._write()
         else:
             self.remove()
@@ -815,7 +1099,7 @@ def probe_manifest_commit(manifest, expected_instance, *, timeout=None):
     """Reconnect under the shared lock and determine whether the run committed.
 
     Returns ``committed``, ``rolled_back`` or ``unknown``.  A missing/unreachable
-    connection, lock timeout, incomplete identity, recovery replica, or root
+    connection, lock timeout, incomplete identity, recovery replica, or identity/
     generation mismatch is always ``unknown`` so callers keep files and manifest.
     """
     from django.conf import settings
@@ -842,23 +1126,48 @@ def probe_manifest_commit(manifest, expected_instance, *, timeout=None):
                         'is incomplete or points at a recovery replica.'
                     )
                     return 'unknown'
-                ownership = validate_root_ownership(
-                    organization_id, root_path, actual, for_write=False
-                )
-                if not ownership['ok']:
+                manifest_instance = _manifest_instance(manifest.data)
+                if not instance_identity_matches(manifest_instance, actual):
                     logger.warning(
-                        'Gap-fill commit probe kept artifacts: %s', ownership.get('reason')
+                        'Gap-fill commit probe kept artifacts: manifest database identity mismatch.'
                     )
                     return 'unknown'
                 manifest_generation = manifest.data.get('root_generation')
-                if (
-                    manifest_generation
-                    and ownership.get('generation')
-                    and manifest_generation != ownership.get('generation')
-                ):
+                root_marker = read_root_owner(root_path)
+                db_marker = load_db_root_owner(organization_id)
+                if root_marker is not None:
+                    if not instance_identity_matches(root_marker.get('database_instance'), actual):
+                        logger.warning(
+                            'Gap-fill commit probe kept artifacts: root owner marker identity mismatch.'
+                        )
+                        return 'unknown'
+                    if (
+                        manifest_generation
+                        and root_marker.get('root_generation')
+                        and root_marker.get('root_generation') != manifest_generation
+                    ):
+                        logger.warning(
+                            'Gap-fill commit probe kept artifacts: root owner generation mismatch.'
+                        )
+                        return 'unknown'
+                if db_marker is not None:
+                    if not instance_identity_matches(db_marker.get('database_instance'), actual):
+                        logger.warning(
+                            'Gap-fill commit probe kept artifacts: database owner marker identity mismatch.'
+                        )
+                        return 'unknown'
+                    if (
+                        manifest_generation
+                        and db_marker.get('root_generation')
+                        and db_marker.get('root_generation') != manifest_generation
+                    ):
+                        logger.warning(
+                            'Gap-fill commit probe kept artifacts: database owner generation mismatch.'
+                        )
+                        return 'unknown'
+                if root_marker is None and db_marker is None and not manifest_generation:
                     logger.warning(
-                        'Gap-fill commit probe kept artifacts: manifest root generation '
-                        'does not match the database/root owner generation.'
+                        'Gap-fill commit probe kept artifacts: no generation evidence for a legacy manifest.'
                     )
                     return 'unknown'
                 key = gap_advisory_key(actual, organization_id)
@@ -868,6 +1177,9 @@ def probe_manifest_commit(manifest, expected_instance, *, timeout=None):
                     locked = True
                 try:
                     marker = load_run_marker(organization_id, run_id)
+                    proof_generation = manifest_generation or (
+                        db_marker.get('root_generation') if isinstance(db_marker, dict) else None
+                    )
                     if marker is not None:
                         if (
                             manifest_generation
@@ -879,9 +1191,39 @@ def probe_manifest_commit(manifest, expected_instance, *, timeout=None):
                                 'generation does not match the manifest.'
                             )
                             return 'unknown'
+                        try:
+                            ensure_root_owner_committed(
+                                root_path,
+                                identity=actual,
+                                generation=proof_generation,
+                                organization_id=organization_id,
+                            )
+                        except Exception as exc:
+                            logger.warning(
+                                'Gap-fill commit probe kept artifacts: could not restore '
+                                'committed delivery-root owner marker: %s', exc
+                            )
+                            return 'unknown'
                         return 'committed'
                     if _keys_referenced(manifest.all_keys()):
+                        try:
+                            ensure_root_owner_committed(
+                                root_path,
+                                identity=actual,
+                                generation=proof_generation,
+                                organization_id=organization_id,
+                            )
+                        except Exception as exc:
+                            logger.warning(
+                                'Gap-fill commit probe kept artifacts: could not restore '
+                                'committed delivery-root owner marker: %s', exc
+                            )
+                            return 'unknown'
                         return 'committed'
+                    # No persistent commit proof exists on this verified writer.
+                    # A prior DB owner marker may belong to an earlier committed
+                    # run sharing this root generation; the run marker and delivery
+                    # references for *this* run are absent, so this run rolled back.
                     return 'rolled_back'
                 finally:
                     if locked:
@@ -897,9 +1239,199 @@ def probe_manifest_commit(manifest, expected_instance, *, timeout=None):
         return 'unknown'
 
 
+def archive_legacy_manifests(organization_id, database_instance, *, timeout=None):
+    """Archive verified legacy PG manifests without deleting any artifacts.
+
+    R4-era PG manifests did not record recovery generation or database OID, so
+    they cannot satisfy the current physical-identity proof.  Keep their files
+    untouched, move only the manifest journal into the archive subdirectory, and
+    report exactly what was archived or remains unverified.
+    """
+    from django.conf import settings
+
+    timeout = timeout if timeout is not None else getattr(settings, 'MZS_DEMO_GAP_LOCK_TIMEOUT_SECONDS', 5)
+    root_path = root()
+    archived = []
+    kept = []
+    warnings = []
+    if not instance_reconcile_ready(database_instance):
+        directory = root_path / MANIFEST_DIR_NAME
+        if directory.exists():
+            for path in sorted(directory.glob('*.json')):
+                try:
+                    data = json.loads(path.read_text(encoding='utf-8'))
+                except (OSError, ValueError):
+                    continue
+                if data.get('organization_id') == organization_id:
+                    kept.append(data.get('run_id', path.stem))
+        warnings.append(
+            'Cannot archive legacy manifests: current database instance identity is not a '
+            'verified writable primary.'
+        )
+        return {'archived': archived, 'kept': kept, 'warnings': warnings}
+    with gap_fill_lock(root_path, timeout=timeout):
+        directory = root_path / MANIFEST_DIR_NAME
+        paths = sorted(directory.glob('*.json')) if directory.exists() else []
+        for path in paths:
+            try:
+                data = json.loads(path.read_text(encoding='utf-8'))
+            except (OSError, ValueError) as exc:
+                warnings.append(f'Cannot read manifest {path.name}: {exc}.')
+                continue
+            if data.get('organization_id') != organization_id:
+                continue
+            run_id = data.get('run_id', path.stem)
+            stored = _manifest_instance(data)
+            if not _is_legacy_pg_manifest(stored, database_instance, data):
+                kept.append(run_id)
+                continue
+            if not _legacy_pg_manifest_identity_matches(stored, database_instance):
+                kept.append(run_id)
+                warnings.append(
+                    f'Keeping legacy PG manifest {run_id}: its recorded database identity '
+                    'does not match the current verified primary.'
+                )
+                continue
+            _archive_manifest_file(
+                path,
+                data,
+                reason='legacy_pg_manifest_missing_recovery_identity',
+            )
+            archived.append(run_id)
+    return {'archived': archived, 'kept': kept, 'warnings': warnings}
+
+
+def discard_manifest(organization_id, run_id, *, database_instance=None, timeout=None):
+    """Controlled operator disposal for a manifest proven not to have committed.
+
+    This never deletes artifacts when a persistent run marker or delivery
+    reference proves a commit.  It is intended for a manifest left in a
+    pre-commit/unknown phase after the operator has independently verified the
+    database and root ownership state.
+    """
+    from django.conf import settings
+
+    timeout = timeout if timeout is not None else getattr(settings, 'MZS_DEMO_GAP_LOCK_TIMEOUT_SECONDS', 5)
+    root_path = root()
+    with gap_fill_lock(root_path, timeout=timeout):
+        identity = database_instance
+        if identity is None:
+            identity, refresh_error = refresh_connection_identity(connection)
+            if identity is None:
+                return {'discarded': None, 'warnings': [refresh_error]}
+        if not instance_reconcile_ready(identity):
+            return {
+                'discarded': None,
+                'warnings': ['Cannot discard manifest: current database identity is not a verified writer.'],
+            }
+        directory = root_path / MANIFEST_DIR_NAME
+        path = directory / f'{run_id}.json'
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return {'discarded': None, 'warnings': [f'Manifest {run_id} was not found.']}
+        except (OSError, ValueError) as exc:
+            return {'discarded': None, 'warnings': [f'Manifest {run_id} is unreadable: {exc}.']}
+        if data.get('organization_id') != organization_id:
+            return {'discarded': None, 'warnings': ['Manifest belongs to another organization.']}
+        if not data.get('root_generation'):
+            return {
+                'discarded': None,
+                'warnings': [
+                    'Refusing to discard manifest: root generation is missing; automatic artifact '
+                    'deletion is not allowed for legacy manifests.'
+                ],
+            }
+        status = data.get('status')
+        phase = data.get('phase')
+        if (
+            status == 'committed'
+            or phase in ('committed', 'commit_unknown')
+            or status == 'commit_unknown'
+        ):
+            return {
+                'discarded': None,
+                'warnings': ['Refusing to discard a committed or commit-unknown manifest.'],
+            }
+        stored = _manifest_instance(data)
+        if not instance_identity_matches(stored, identity):
+            return {
+                'discarded': None,
+                'warnings': ['Manifest database identity does not match the verified writer.'],
+            }
+        keys = _manifest_keys(data)
+        if run_marker_exists(organization_id, run_id) or _keys_referenced(keys):
+            return {
+                'discarded': None,
+                'warnings': [
+                    'Refusing to discard manifest: persistent commit evidence exists; '
+                    'run reconcile to retire the manifest while keeping artifacts.'
+                ],
+            }
+        root_marker = read_root_owner(root_path)
+        db_marker = load_db_root_owner(organization_id)
+        if root_marker is None and db_marker is None:
+            return {
+                'discarded': None,
+                'warnings': [
+                    'Refusing to discard manifest: no delivery-root ownership evidence exists.'
+                ],
+            }
+        if db_marker is not None:
+            if not instance_identity_matches(db_marker.get('database_instance'), identity):
+                return {
+                    'discarded': None,
+                    'warnings': ['Database delivery-root owner marker does not match the verified writer.'],
+                }
+            if db_marker.get('root_generation') != data.get('root_generation'):
+                return {
+                    'discarded': None,
+                    'warnings': ['Database delivery-root owner generation does not match the manifest.'],
+                }
+        if root_marker is not None:
+            if not instance_identity_matches(root_marker.get('database_instance'), identity):
+                return {
+                    'discarded': None,
+                    'warnings': ['Delivery-root owner marker does not match the verified writer.'],
+                }
+            if root_marker.get('root_generation') != data.get('root_generation'):
+                return {
+                    'discarded': None,
+                    'warnings': ['Delivery-root owner generation does not match the manifest.'],
+                }
+        elif db_marker is not None:
+            return {
+                'discarded': None,
+                'warnings': [
+                    'Delivery-root owner marker is missing while the database owner marker exists.'
+                ],
+            }
+        try:
+            remove_artifacts(keys)
+        except (OSError, ValueError) as exc:
+            return {
+                'discarded': None,
+                'warnings': [f'Could not remove manifest artifacts: {exc}.'],
+            }
+        path.unlink(missing_ok=True)
+        if db_marker is not None:
+            try:
+                mark_root_owner_rolled_back(root_path)
+            except Exception as exc:
+                return {
+                    'discarded': run_id,
+                    'warnings': [
+                        f'Manifest discarded but delivery-root owner marker could not be marked rolled_back: {exc}.'
+                    ],
+                }
+        else:
+            cleanup_root_owner_if_unowned(root_path, organization_id)
+        return {'discarded': run_id, 'warnings': []}
+
+
 def reconcile_manifests(
     *, organization_id, database_name=None, database_vendor=None, database_instance=None,
-    timeout=None, connection_refreshed=False, extra_warnings=None
+    timeout=None, connection_refreshed=False, extra_warnings=None, read_only=False
 ):
     """Clean uncommitted journals left by an interrupted process.
 
@@ -927,16 +1459,17 @@ def reconcile_manifests(
             database_instance=database_instance,
             refresh_error=refresh_error,
             extra_warnings=extra_warnings,
+            read_only=read_only,
         )
 
 
 def _reconcile_manifests(
     *, organization_id, database_name=None, database_vendor=None, database_instance=None,
-    refresh_error=None, extra_warnings=None
+    refresh_error=None, extra_warnings=None, read_only=False
 ):
     warnings = list(extra_warnings or [])
-    if refresh_error:
-        warnings.append(refresh_error)
+
+    def _kept_runs():
         directory = root() / MANIFEST_DIR_NAME
         kept = []
         if directory.exists():
@@ -947,7 +1480,12 @@ def _reconcile_manifests(
                     continue
                 if data.get('organization_id') == organization_id:
                     kept.append(data.get('run_id', path.stem))
-        return {'cleaned': [], 'kept': kept, 'scanned': len(kept), 'warnings': warnings}
+        return kept
+
+    if refresh_error:
+        warnings.append(refresh_error)
+        kept = _kept_runs()
+        return {'cleaned': [], 'kept': kept, 'archived': [], 'scanned': len(kept), 'warnings': warnings}
     if database_instance is None:
         try:
             database_instance = database_instance_identity(connection)
@@ -964,34 +1502,19 @@ def _reconcile_manifests(
         if database_instance and database_instance.get('identity_error'):
             reason += f" Evidence: {database_instance['identity_error']}."
         warnings.append(reason)
-        kept = []
-        for path in paths:
-            try:
-                data = json.loads(path.read_text(encoding='utf-8'))
-            except (OSError, ValueError):
-                continue
-            if data.get('organization_id') == organization_id:
-                kept.append(data.get('run_id', path.stem))
-        return {'cleaned': [], 'kept': kept, 'scanned': len(paths), 'warnings': warnings}
+        kept = _kept_runs()
+        return {'cleaned': [], 'kept': kept, 'archived': [], 'scanned': len(paths), 'warnings': warnings}
     if not directory.exists():
-        return {'cleaned': [], 'kept': [], 'scanned': 0, 'warnings': warnings}
+        return {'cleaned': [], 'kept': [], 'archived': [], 'scanned': 0, 'warnings': warnings}
     ownership = validate_root_ownership(
         organization_id, root(), database_instance, for_write=False
     )
-    if not ownership['ok']:
-        reason = ownership.get('reason') or 'Delivery root ownership could not be verified.'
-        warnings.append(reason)
-        kept = []
-        for path in paths:
-            try:
-                data = json.loads(path.read_text(encoding='utf-8'))
-            except (OSError, ValueError):
-                continue
-            if data.get('organization_id') == organization_id:
-                kept.append(data.get('run_id', path.stem))
-        return {'cleaned': [], 'kept': kept, 'scanned': len(paths), 'warnings': warnings}
+    ownership_reason = None if ownership['ok'] else (
+        ownership.get('reason') or 'Delivery root ownership could not be verified.'
+    )
     cleaned = []
     kept = []
+    archived = []
     scanned = 0
     for path in paths:
         scanned += 1
@@ -1004,6 +1527,20 @@ def _reconcile_manifests(
         run_id = data.get('run_id', path.stem)
         stored_instance = _manifest_instance(data)
         if not instance_identity_matches(stored_instance, database_instance):
+            if (
+                _is_legacy_pg_manifest(stored_instance, database_instance, data)
+                and _legacy_pg_manifest_identity_matches(stored_instance, database_instance)
+            ):
+                if not read_only:
+                    _archive_manifest_file(
+                        path,
+                        data,
+                        reason='legacy_pg_manifest_missing_recovery_identity',
+                    )
+                    archived.append(run_id)
+                else:
+                    archived.append(run_id)
+                continue
             warning = (
                 f'Keeping gap-fill manifest {run_id}: database instance identity '
                 f'{stored_instance!r} does not match verified current instance '
@@ -1014,26 +1551,96 @@ def _reconcile_manifests(
             kept.append(run_id)
             continue
         manifest_generation = data.get('root_generation')
-        if (
-            manifest_generation
-            and ownership.get('generation')
-            and manifest_generation != ownership.get('generation')
-        ):
-            warning = (
-                f'Keeping gap-fill manifest {run_id}: root generation does not match '
-                'the verified delivery-root owner generation.'
-            )
-            logger.warning(warning)
-            warnings.append(warning)
-            kept.append(run_id)
-            continue
-        keys = _manifest_keys(data)
         status = data.get('status')
-        if status == 'committed' or run_marker_exists(organization_id, run_id) or _keys_referenced(keys):
-            path.unlink(missing_ok=True)
+        phase = data.get('phase')
+        if not phase:
+            if status == 'committed':
+                phase = 'committed'
+            elif status == 'commit_unknown':
+                phase = 'commit_unknown'
+            elif status == 'cleanup_failed':
+                phase = 'cleanup_failed'
+            else:
+                phase = 'building'
+        keys = _manifest_keys(data)
+        committed_evidence = (
+            status == 'committed' or run_marker_exists(organization_id, run_id) or _keys_referenced(keys)
+        )
+        if committed_evidence:
+            if read_only:
+                warning = (
+                    f'Read-only reconciliation keeps committed manifest {run_id}; '
+                    'no ownership marker or manifest changes were made.'
+                )
+                warnings.append(warning)
+                kept.append(run_id)
+                continue
+            # Committed manifests are retired without deleting artifacts.  If
+            # the disk owner marker was lost after a receipt failure, restore it
+            # first from the same connection's DB owner marker and generation.
+            db_marker = load_db_root_owner(organization_id)
+            if not manifest_generation:
+                # Legacy manifests without root_generation may only have their
+                # journal retired when independent commit evidence exists.  Files
+                # and ownership markers are left untouched; no ownership is inferred.
+                warning = (
+                    f'Retiring committed legacy manifest {run_id} without a root generation; '
+                    'artifacts were kept and no delivery-root owner marker was inferred.'
+                )
+                logger.warning(warning)
+                warnings.append(warning)
+                if not read_only:
+                    path.unlink(missing_ok=True)
+                kept.append(run_id)
+                continue
+            if db_marker is None:
+                warning = (
+                    f'Keeping committed gap-fill manifest {run_id}: the database delivery-root '
+                    'owner marker is missing; refusing to rebuild ownership for a committed root.'
+                )
+                logger.warning(warning)
+                warnings.append(warning)
+                kept.append(run_id)
+                continue
+            if not instance_identity_matches(db_marker.get('database_instance'), database_instance):
+                warning = (
+                    f'Keeping committed gap-fill manifest {run_id}: the database delivery-root '
+                    'owner marker belongs to another database instance.'
+                )
+                logger.warning(warning)
+                warnings.append(warning)
+                kept.append(run_id)
+                continue
+            if db_marker.get('root_generation') != manifest_generation:
+                warning = (
+                    f'Keeping committed gap-fill manifest {run_id}: database owner generation '
+                    'does not match the manifest generation.'
+                )
+                logger.warning(warning)
+                warnings.append(warning)
+                kept.append(run_id)
+                continue
+            try:
+                ensure_root_owner_committed(
+                    root(),
+                    identity=database_instance,
+                    generation=manifest_generation,
+                    organization_id=organization_id,
+                )
+            except Exception as exc:
+                warning = (
+                    f'Keeping committed gap-fill manifest {run_id}: could not restore '
+                    f'the committed delivery-root owner marker: {exc}.'
+                )
+                logger.warning(warning)
+                warnings.append(warning)
+                kept.append(run_id)
+                continue
+            if not read_only:
+                path.unlink(missing_ok=True)
             kept.append(run_id)
             continue
-        if status == 'commit_unknown':
+        if status == 'commit_unknown' or phase == 'commit_unknown':
             warning = (
                 f'Keeping gap-fill manifest {run_id}: commit result is unknown and no '
                 'persistent run marker proves a rollback; keeping artifacts.'
@@ -1042,36 +1649,147 @@ def _reconcile_manifests(
             warnings.append(warning)
             kept.append(run_id)
             continue
-        if status in ('running', 'prepared', 'interrupted'):
+        if phase == 'commit_prepared' or status == 'prepared':
+            warning = (
+                f'Keeping gap-fill manifest {run_id}: phase {phase!r}/status {status!r} '
+                'cannot prove the run never entered COMMIT. Use --discard-manifest only '
+                'after independently confirming no commit occurred.'
+            )
+            logger.warning(warning)
+            warnings.append(warning)
+            kept.append(run_id)
+            continue
+        if not manifest_generation:
+            warning = (
+                f'Keeping gap-fill manifest {run_id}: root generation is missing; refusing '
+                'automatic artifact deletion. A separately approved recovery plan is required.'
+            )
+            logger.warning(warning)
+            warnings.append(warning)
+            kept.append(run_id)
+            continue
+        if ownership.get('generation') and manifest_generation != ownership.get('generation'):
+            warning = (
+                f'Keeping gap-fill manifest {run_id}: root generation does not match '
+                'the verified delivery-root owner generation.'
+            )
+            logger.warning(warning)
+            warnings.append(warning)
+            kept.append(run_id)
+            continue
+        if status in ('running', 'interrupted') or phase in (
+            'building', 'rolled_back', 'interrupted'
+        ):
             try:
                 root_marker = read_root_owner(root())
             except CommandError:
                 root_marker = None
-            db_marker_present = load_db_root_owner(organization_id) is not None
-            can_clean = False
+            db_marker = load_db_root_owner(organization_id)
+            if root_marker is None and db_marker is None:
+                if phase not in ('rolled_back', 'interrupted') and status != 'interrupted':
+                    warning = (
+                        f'Keeping gap-fill manifest {run_id}: delivery-root ownership evidence is '
+                        'missing; refusing automatic artifact deletion.'
+                    )
+                    logger.warning(warning)
+                    warnings.append(warning)
+                    kept.append(run_id)
+                    continue
+            if root_marker is not None:
+                if root_marker.get('transaction_state') == 'committed' and db_marker is None:
+                    warning = (
+                        f'Keeping gap-fill manifest {run_id}: delivery root is committed but '
+                        'the database owner marker is missing; refusing automatic cleanup.'
+                    )
+                    logger.warning(warning)
+                    warnings.append(warning)
+                    kept.append(run_id)
+                    continue
+                if not instance_identity_matches(root_marker.get('database_instance'), database_instance):
+                    warning = (
+                        f'Keeping gap-fill manifest {run_id}: delivery-root owner marker '
+                        'does not match the verified database instance.'
+                    )
+                    logger.warning(warning)
+                    warnings.append(warning)
+                    kept.append(run_id)
+                    continue
+                root_generation = root_marker.get('root_generation')
+                if root_generation and root_generation != manifest_generation:
+                    warning = (
+                        f'Keeping gap-fill manifest {run_id}: delivery-root owner generation '
+                        'does not match the manifest generation.'
+                    )
+                    logger.warning(warning)
+                    warnings.append(warning)
+                    kept.append(run_id)
+                    continue
             if root_marker is None:
-                # A missing root marker proves rollback only when the database
-                # owner marker is also absent. If the DB marker remains, the
-                # root marker was lost and rollback cannot be proven.
-                can_clean = not db_marker_present
-            else:
-                can_clean = root_marker.get('transaction_state') in ('rolled_back', 'committed')
-            if not can_clean:
+                if db_marker is not None:
+                    warning = (
+                        f'Keeping gap-fill manifest {run_id}: delivery-root owner marker is '
+                        'missing while the database owner marker exists; rollback cannot be proven.'
+                    )
+                    logger.warning(warning)
+                    warnings.append(warning)
+                    kept.append(run_id)
+                    continue
+                # Both markers are absent, but the journal explicitly recorded a
+                # rollback/interruption before any commit attempt; remaining files
+                # can be cleaned without inventing ownership evidence.
+            if phase not in ('building', 'rolled_back', 'interrupted'):
                 warning = (
-                    f'Keeping gap-fill manifest {run_id}: it is not marked rolled back '
-                    'and the delivery-root owner marker does not prove a rollback.'
+                    f'Keeping gap-fill manifest {run_id}: phase {phase!r} does not prove '
+                    'the run stayed outside the commit path.'
                 )
                 logger.warning(warning)
                 warnings.append(warning)
                 kept.append(run_id)
                 continue
-        try:
-            remove_artifacts(keys)
-        except (OSError, ValueError) as exc:
-            raise CommandError(
-                f'Gap-fill manifest {run_id} could not be reconciled automatically: {exc}.'
-            ) from exc
-        path.unlink(missing_ok=True)
-        cleaned.append(run_id)
-    cleanup_root_owner_if_unowned(root(), organization_id)
-    return {'cleaned': cleaned, 'kept': kept, 'scanned': scanned, 'warnings': warnings}
+            if read_only:
+                kept.append(run_id)
+                continue
+            try:
+                remove_artifacts(keys)
+            except (OSError, ValueError) as exc:
+                raise CommandError(
+                    f'Gap-fill manifest {run_id} could not be reconciled automatically: {exc}.'
+                ) from exc
+            path.unlink(missing_ok=True)
+            cleaned.append(run_id)
+            if db_marker is not None:
+                try:
+                    if root_marker is None or root_marker.get('transaction_state') != 'committed':
+                        ensure_root_owner_committed(
+                            root(),
+                            identity=database_instance,
+                            generation=manifest_generation,
+                            organization_id=organization_id,
+                        )
+                except Exception as exc:
+                    warnings.append(
+                        f'Cleaned gap-fill manifest {run_id} but could not restore the '
+                        f'committed delivery-root owner marker: {exc}.'
+                    )
+            else:
+                cleanup_root_owner_if_unowned(root(), organization_id)
+            continue
+        warning = (
+            f'Keeping gap-fill manifest {run_id}: unrecognized status/phase '
+            f'{status!r}/{phase!r}; manual inspection is required.'
+        )
+        logger.warning(warning)
+        warnings.append(warning)
+        kept.append(run_id)
+    if not read_only:
+        cleanup_root_owner_if_unowned(root(), organization_id)
+    if ownership_reason and kept and not cleaned and not archived:
+        if ownership_reason not in warnings:
+            warnings.append(ownership_reason)
+    return {
+        'cleaned': cleaned,
+        'kept': kept,
+        'archived': archived,
+        'scanned': scanned,
+        'warnings': warnings,
+    }

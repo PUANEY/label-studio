@@ -185,7 +185,23 @@ def _builtin_spec_for_evidence(evidence):
     spec = BUILTIN_SPECS_BY_KEY.get(key)
     if spec is not None:
         return spec
-    if evidence.get('system') is not True or evidence.get('type') != 'page':
+    if evidence.get('system') is not True:
+        return None
+    if evidence.get('type') == 'directory' and not evidence.get('route_key'):
+        # Directory matching in 0017 falls back to the default bilingual title
+        # when the key was renamed.  Recognize the same candidate here so a
+        # post-cutoff authoritative write is reported as pending instead of
+        # being silently overwritten by hierarchy normalization.
+        matches = [
+            item for item in BUILTIN_MENUS
+            if item['menu_type'] == 'directory'
+            and item['title_zh'] == evidence.get('title_zh')
+            and item['title_en'] == evidence.get('title_en')
+        ]
+        if len(matches) == 1:
+            return matches[0]
+        return None
+    if evidence.get('type') != 'page':
         return None
     route_key = evidence.get('route_key')
     route_spec = next(
