@@ -1,0 +1,15 @@
+{% load filters %}
+{% manifest_asset 'mzs-auth.js' optional=True as auth_entry %}
+{% if auth_entry %}
+  {% if settings.FRONTEND_HMR %}
+    <script type="module" nonce="{{ request.csp_nonce }}">
+      import RefreshRuntime from '{{ settings.FRONTEND_HOSTNAME|escapejs }}/react-app/@react-refresh';
+      RefreshRuntime.injectIntoGlobalHook(window);
+      window.$RefreshReg$ = () => {};
+      window.$RefreshSig$ = () => (type) => type;
+      window.__vite_plugin_react_preamble_installed__ = true;
+    </script>
+    <script type="module" nonce="{{ request.csp_nonce }}" src="{{ settings.FRONTEND_HOSTNAME }}/react-app/@vite/client"></script>
+  {% endif %}
+  <script id="mzs-auth-entry" type="module" nonce="{{ request.csp_nonce }}" src="{{ auth_entry }}"></script>
+{% endif %}

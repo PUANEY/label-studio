@@ -43,8 +43,8 @@ def _load_manifest() -> dict[str, str]:
     return _MANIFEST_CACHE[2]
 
 
-def get_manifest_asset(path: str) -> str:
-    """Maps a path to its hashed filename using manifest.json, or falls back to /react-app/ prefix
+def get_manifest_asset(path: str, *, optional: bool = False) -> str:
+    """Maps a path to its hashed filename, with a fallback for required assets.
 
     Usage in template:
     {% manifest_asset 'main.js' %}
@@ -57,6 +57,8 @@ def get_manifest_asset(path: str) -> str:
     # LSO: root = apps/labelstudio/src, script /main.tsx → /react-app/main.tsx.
     # LSE: root = apps/labelstudio, script ./src/main.tsx → /react-app/src/main.tsx.
     if settings.FRONTEND_HMR:
+        if path == 'mzs-auth.js':
+            return f'{settings.FRONTEND_HOSTNAME}/react-app/auth/mzs-auth.tsx'
         if path == 'main.js':
             if getattr(settings, 'VERSION_EDITION', 'Community') == 'Enterprise':
                 return f'{settings.FRONTEND_HOSTNAME}/react-app/src/main.tsx'
@@ -65,5 +67,6 @@ def get_manifest_asset(path: str) -> str:
             return f'{settings.FRONTEND_HOSTNAME}/react-app/src/embed.tsx'
         if path == 'embed-v2.js':
             return f'{settings.FRONTEND_HOSTNAME}/react-app/src/embed-v2.tsx'
-        return f'{settings.FRONTEND_HOSTNAME}/react-app/{path}'
+    if optional:
+        return ''
     return f'{settings.FRONTEND_HOSTNAME}/react-app/{path}'

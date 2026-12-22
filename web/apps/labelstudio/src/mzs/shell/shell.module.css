@@ -1,0 +1,240 @@
+.shell {
+  --mzs-topbar-height: 64px;
+  --header-height: var(--mzs-topbar-height);
+  min-height: 100vh;
+  background: var(--mzs-page-bg);
+}
+
+.workspace {
+  min-width: 0;
+  background: var(--mzs-page-bg);
+}
+.content {
+  min-width: 0;
+}
+.content:focus {
+  outline: none;
+}
+.content :global([data-mzs-workbench]) {
+  background: var(--mzs-topbar-bg);
+  min-width: 0;
+  position: relative;
+}
+.shell .sider {
+  position: sticky;
+  top: 0;
+  align-self: flex-start;
+  height: 100vh;
+  background: var(--mzs-sidebar-bg, var(--mzs-topbar-bg));
+  border-inline-end: 1px solid var(--mzs-divider);
+}
+.nav {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.brand {
+  display: flex;
+  padding-inline: 16px;
+  gap: 10px;
+  align-items: center;
+  min-height: var(--mzs-topbar-height);
+  border-bottom: 1px solid var(--mzs-divider);
+  color: var(--mzs-ink);
+  font-size: 16px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.compactBrand {
+  justify-content: center;
+  padding-inline: 0;
+}
+.brandMark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: var(--mzs-brand);
+  color: var(--mzs-brand-ink);
+}
+.navScroll {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  padding-block: 4px;
+}
+.navNotice {
+  padding: 16px;
+  color: var(--mzs-ink);
+}
+.navScroll .menu,
+.menu :global(.mzs-ant-menu-sub) {
+  background: transparent;
+  border-inline-end: none;
+}
+.menu :global(.mzs-ant-menu-submenu-arrow) {
+  inset-inline-end: 20px;
+}
+.menu:global(.mzs-ant-menu-inline) > :global(.mzs-ant-menu-item),
+.menu:global(.mzs-ant-menu-inline) > :global(.mzs-ant-menu-submenu) > :global(.mzs-ant-menu-submenu-title) {
+  padding-inline-start: 14px !important;
+}
+.menu :global(.mzs-ant-menu-sub) > :global(.mzs-ant-menu-item),
+.menu :global(.mzs-ant-menu-sub) > :global(.mzs-ant-menu-submenu) > :global(.mzs-ant-menu-submenu-title) {
+  padding-inline-start: 36px !important;
+}
+.menu :global(.mzs-ant-menu-item-icon) {
+  flex: none;
+}
+.menu:global(.mzs-ant-menu-inline-collapsed) {
+  width: 100%;
+}
+.menu:global(.mzs-ant-menu-inline-collapsed) :global(.mzs-ant-menu-item) {
+  padding-inline: 0 !important;
+  display: flex;
+  justify-content: center;
+}
+.menu:global(.mzs-ant-menu-inline-collapsed) :global(.mzs-ant-menu-title-content) {
+  position: absolute;
+  inset: 0;
+}
+.menu :global(.mzs-ant-menu-item) a::before {
+  inset: 0;
+}
+.navIcon {
+  vertical-align: middle;
+}
+.navFooter {
+  padding: 8px;
+  border-top: 1px solid var(--mzs-divider);
+}
+.navFooter .collapseButton {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 44px;
+}
+.shell .topbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  height: var(--mzs-topbar-height);
+  line-height: normal;
+  padding-inline: 24px;
+  background: var(--mzs-topbar-bg);
+  border-bottom: 1px solid var(--mzs-divider);
+  color: var(--mzs-ink);
+}
+.crumbs {
+  flex: 1;
+  min-width: 0;
+}
+.topActions,
+.contextSlot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.topActions {
+  flex: none;
+}
+.bell {
+  font-size: 18px;
+}
+.mobileTrigger {
+  display: none;
+}
+.avatarButton {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  width: 40px;
+}
+.avatar {
+  background: #c4d099;
+  color: #26371c;
+  font-size: 12px;
+  font-weight: 600;
+}
+.account {
+  width: 216px;
+  max-width: calc(100vw - 48px);
+}
+.account .accountRow {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  text-align: start;
+  min-height: 44px;
+  padding: 0 12px;
+  width: 100%;
+  gap: 12px;
+  color: inherit;
+  border-radius: 8px;
+}
+.accountRow svg {
+  width: 17px;
+  height: 17px;
+}
+.accountEnd {
+  margin-inline-start: auto;
+}
+.accountLink:hover {
+  background: var(--mzs-page-bg);
+}
+.account .accountDivider {
+  margin-block: 8px;
+}
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (max-width: 1023px) {
+  .shell .sider {
+    display: none;
+  }
+  .mobileTrigger {
+    display: block;
+  }
+  .shell .sider.mobileOpen {
+    display: block;
+    position: fixed;
+    inset: 0 auto 0 0;
+    max-width: 80vw !important;
+    z-index: 50;
+  }
+  .shell .backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 49;
+    width: 100%;
+    height: 100%;
+    border-radius: 0;
+    background: rgb(0 0 0 / 45%);
+  }
+}
+
+@media (max-width: 639px) {
+  .shell .topbar {
+    padding-inline: 12px;
+    gap: 8px;
+  }
+  .topActions {
+    gap: 4px;
+  }
+  .contextSlot {
+    display: none;
+  }
+}

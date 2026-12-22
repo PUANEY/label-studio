@@ -31,7 +31,11 @@
   {% block theme_colors %}
     <script nonce="{{ request.csp_nonce }}">
       function handleThemeColor() {
-        let themeColor = window.localStorage.getItem("preferred-color-scheme");
+        const cookieTheme = document.cookie.match(/(?:^|;\s*)mzs_theme=(light|dark|system)(?:;|$)/)?.[1];
+        let themeColor = cookieTheme === "system" ? "Auto" : cookieTheme;
+        if (!themeColor) {
+          try { themeColor = window.localStorage.getItem("preferred-color-scheme"); } catch {}
+        }
         if (themeColor === "Auto") {
           themeColor = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "Dark" : "Light"
         } else if (!themeColor) {

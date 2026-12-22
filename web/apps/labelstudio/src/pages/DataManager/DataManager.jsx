@@ -260,7 +260,10 @@ export const DataManagerPage = ({ ...props }) => {
           <Spinner size="large" fill />
         </div>
       )}
-      <div className={`mzs-dm-wrapper${dmInstance && dmMode === "explorer" ? " mzs-dm-wrapper_with-bar" : ""}`}>
+      <div
+        className={`mzs-dm-wrapper${dmInstance && dmMode === "explorer" ? " mzs-dm-wrapper_with-bar" : ""}`}
+        data-mzs-workbench={dmInstance && dmMode !== "explorer" ? dmMode : undefined}
+      >
         {dmInstance && <MzsDmBar dm={dmInstance} projectId={projectId} projectTitle={project?.title ?? ""} />}
         {/* Allow this to exist before the DataManager is initialized as the async app.fetchData call eventually calls startLabeling, and that requires the root element to exist */}
         <div ref={root} className={cn("datamanager").toClassName()} />

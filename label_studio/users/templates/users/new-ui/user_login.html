@@ -18,18 +18,18 @@
 {% block user_content %}
   <div class="form-wrapper">
     <h2>{% mzs_t 'login.page_title_log_in' %}</h2>
-    <form id="login-form" action="{% url 'user-login' %}?next={{ next }}" method="post">
+    <form id="login-form" data-mzs-auth action="{% url 'user-login' %}?next={{ next }}" method="post">
       {% csrf_token %}
       <div class="input-wrapper">
         <label for="email">{% mzs_t 'login.email_address' %}</label>
-        <input type="text" class="lsf-input-ls" name="email" id="email" value="{{ form.data.email }}">
+        <input type="text" class="lsf-input-ls" name="email" id="email" autocomplete="username" value="{{ form.data.email }}">
       </div>
       <div class="input-wrapper">
         <div class="password-label text-wrapper">
           <label for="password">{% mzs_t 'login.password' %}</label>
           <a href="{% url 'password_reset' %}">{% mzs_t 'login.forgot' %}</a>
         </div>
-        <input type="password" class="lsf-input-ls" name="password" id="password">
+        <input type="password" class="lsf-input-ls" name="password" id="password" autocomplete="current-password">
       </div>
       {% mzs_form_errors form as login_errors %}
       {% for error in login_errors %}
@@ -43,6 +43,7 @@
       </div>
       <button type="submit" aria-label="{% mzs_t 'login.log_in_button' %}" class="login-button">{% mzs_t 'login.log_in_button' %}</button>
     </form>
+    {% include 'users/new-ui/auth_assets.html' %}
   </div>
   {% if not settings.DISABLE_SIGNUP_WITHOUT_LINK %}
   <div class="text-wrapper">

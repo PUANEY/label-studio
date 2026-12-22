@@ -182,6 +182,7 @@ export default defineConfig(({ mode }) => {
       rollupOptions: {
         input: {
           main: path.resolve(__dirname, "apps/labelstudio/src/index.html"),
+          "mzs-auth": path.resolve(__dirname, "apps/labelstudio/src/auth/mzs-auth.tsx"),
         },
         output: {
           entryFileNames: "[name]-[hash].js",
