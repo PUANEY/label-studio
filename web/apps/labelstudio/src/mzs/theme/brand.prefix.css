@@ -316,6 +316,11 @@
     font-size: 14px;
   }
 
+  /* 二级菜单明显缩进：目录在左，页面子项整体右移 28px。 */
+  .mzs-nav-item[data-depth="1"]:not(.mzs-nav-icon-only) {
+    padding-left: 44px;
+  }
+
   .mzs-nav-item svg:first-child {
     width: 20px;
     height: 20px;
@@ -327,6 +332,11 @@
 
   .mzs-sidebar-group > button {
     min-height: 44px;
+  }
+
+  .mzs-sidebar-group[data-active="true"] > button.mzs-nav-item {
+    color: var(--mzs-nav-active-fg) !important;
+    font-weight: 500;
   }
 
   .mzs-sidebar-footer {

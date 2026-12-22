@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Button, Tooltip } from "@humansignal/ui";
-import { CaretDownIcon, CaretUpIcon, SidebarSimpleIcon } from "@phosphor-icons/react";
+import { CaretDownIcon, CaretRightIcon, SidebarSimpleIcon } from "@phosphor-icons/react";
 import { useAccess, useMzsMode } from "../api/hooks";
 import { pickTitle, useI18n } from "../i18n";
 import {
@@ -138,14 +138,14 @@ export const Sidebar = ({ collapsed, onToggleCollapsed, mobileOpen, onCloseMobil
       ? "bg-[var(--mzs-nav-active-bg)] text-[var(--mzs-nav-active-fg)] font-medium"
       : "text-neutral-content hover:bg-[var(--mzs-nav-hover-bg)]";
     const sizeClass = collapsed ? "mzs-nav-icon-only justify-center" : "";
-    const indent = collapsed ? "" : depth > 0 ? "pl-8" : "";
 
     if (!path || !available) {
       return (
         <Tooltip key={node.id} title={t("shell.comingSoon")}>
           <span
-            className={`${baseClass} ${sizeClass} ${indent} text-neutral-content-subtlest cursor-not-allowed`}
+            className={`${baseClass} ${sizeClass} text-neutral-content-subtlest cursor-not-allowed`}
             aria-disabled="true"
+            data-depth={depth}
             data-testid={`mzs-nav-${node.key}`}
           >
             <Icon className="w-5 h-5 shrink-0" />
@@ -162,7 +162,8 @@ export const Sidebar = ({ collapsed, onToggleCollapsed, mobileOpen, onCloseMobil
         data-external
         aria-current={active ? "page" : undefined}
         title={collapsed ? title : undefined}
-        className={`${baseClass} ${stateClass} ${sizeClass} ${indent}`}
+        className={`${baseClass} ${stateClass} ${sizeClass}`}
+        data-depth={depth}
         data-testid={`mzs-nav-${node.key}`}
       >
         <Icon className="w-5 h-5 shrink-0" />
@@ -217,9 +218,18 @@ export const Sidebar = ({ collapsed, onToggleCollapsed, mobileOpen, onCloseMobil
             const open = (onHome ? homeGroups : openGroups)[String(node.id)] ?? false;
             const Icon = getMenuIcon(node);
             const title = pickTitle(node);
+            const hasActiveChild = node.children.some((child) => {
+              const path = getRoutePath(child);
+              return path ? isPathActive(location.pathname, path) : false;
+            });
 
             return (
-              <div key={node.id} className="mzs-sidebar-group" data-group={node.key}>
+              <div
+                key={node.id}
+                className="mzs-sidebar-group"
+                data-group={node.key}
+                data-active={hasActiveChild || undefined}
+              >
                 <Button
                   type="button"
                   variant="neutral"
@@ -227,6 +237,9 @@ export const Sidebar = ({ collapsed, onToggleCollapsed, mobileOpen, onCloseMobil
                   align="left"
                   className="mzs-nav-item flex items-center w-full hover:bg-[var(--mzs-nav-hover-bg)]"
                   aria-expanded={open}
+                  data-depth={0}
+                  data-active={hasActiveChild || undefined}
+                  data-open={open || undefined}
                   onClick={() =>
                     onHome ? setHomeGroups((groups) => ({ ...groups, [node.id]: !open })) : toggleGroup(node.id)
                   }
@@ -234,7 +247,7 @@ export const Sidebar = ({ collapsed, onToggleCollapsed, mobileOpen, onCloseMobil
                 >
                   <Icon className="w-5 h-5 shrink-0" />
                   <span className="flex-1 text-left truncate">{title}</span>
-                  {open ? <CaretDownIcon className="w-4 h-4" /> : <CaretUpIcon className="w-4 h-4" />}
+                  {open ? <CaretDownIcon className="w-4 h-4" /> : <CaretRightIcon className="w-4 h-4" />}
                 </Button>
                 {open && node.children.filter(isNavigable).map((child) => renderItem(child, 1))}
               </div>

@@ -28,7 +28,6 @@ import { ProgressCell, StatusBadge } from "../../components/ProjectBits";
 import { formatDateTime, formatNumber, useI18n } from "../../i18n";
 import type { ProjectStatus, ProjectSummary } from "../../types";
 import { RowAction, TableFooter } from "../System/shared";
-import { ProjectSettingsModal } from "./ProjectSettingsModal";
 
 const PAGE_SIZE_DEFAULT = 30;
 
@@ -66,7 +65,6 @@ export const ProjectsListPage = () => {
   const [pageSize, setPageSize] = useState(() =>
     Math.min(100, Math.max(1, Number(initial.get("page_size") ?? PAGE_SIZE_DEFAULT) || PAGE_SIZE_DEFAULT)),
   );
-  const [settingsProjectId, setSettingsProjectId] = useState<number | null>(null);
   const [deleting, setDeleting] = useState<ProjectSummary | null>(null);
   const [deleteName, setDeleteName] = useState("");
   const [deleteBusy, setDeleteBusy] = useState(false);
@@ -227,7 +225,7 @@ export const ProjectsListPage = () => {
             {/* 无权限的操作不渲染（标注员只看到「进入项目」）。 */}
             {canChange && (
               <RowAction
-                onClick={() => setSettingsProjectId(row.original.id)}
+                onClick={() => history.push(`/projects/${row.original.id}/settings`)}
                 testId={`mzs-project-settings-${row.original.id}`}
               >
                 {t("projects.settings")}
@@ -341,10 +339,6 @@ export const ProjectsListPage = () => {
           />
         )}
       </div>
-
-      {settingsProjectId !== null && (
-        <ProjectSettingsModal projectId={settingsProjectId} onClose={() => setSettingsProjectId(null)} />
-      )}
 
       <ModalWindow
         open={deleting !== null}

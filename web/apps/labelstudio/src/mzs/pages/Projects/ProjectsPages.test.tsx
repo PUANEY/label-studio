@@ -5,7 +5,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route } from "react-router-dom";
 import { ToastProvider } from "@humansignal/ui";
 
 // AsyncPage 在模块加载时读裸 `location`，本仓测试环境未定义。
@@ -66,9 +66,16 @@ describe("mzs project pages", () => {
     I18nModule.setLocale(initialLocale);
   });
 
-  it("lists projects and opens the settings modal with five tabs", async () => {
+  it("lists projects and opens the standalone settings page with five tabs", async () => {
     const { ProjectsListPage } = await import("./ProjectsListPage");
-    await renderPage(<ProjectsListPage />, "/projects");
+    const { ProjectSettingsPage } = await import("./ProjectSettingsPage");
+    await renderPage(
+      <>
+        <Route path="/projects" component={ProjectsListPage} />
+        <Route path="/projects/:id/settings" component={ProjectSettingsPage} />
+      </>,
+      "/projects",
+    );
 
     expect(await screen.findByTestId("mzs-projects-table")).toBeTruthy();
     expect(screen.getByText("导入功能自动化测试")).toBeTruthy();
@@ -80,15 +87,16 @@ describe("mzs project pages", () => {
     for (const tab of ["general", "config", "interface", "prelabel", "danger"]) {
       expect(screen.getByTestId(`mzs-settings-tab-${tab}`)).toBeTruthy();
     }
+    expect(screen.getByText("常规")).toBeTruthy();
+    expect(screen.getByText("标注配置")).toBeTruthy();
+    expect(screen.getByText("危险操作")).toBeTruthy();
     expect(screen.getByTestId("mzs-settings-general")).toBeTruthy();
   });
 
   it("walks the danger zone from preview to a maintenance job", async () => {
-    const { ProjectsListPage } = await import("./ProjectsListPage");
-    await renderPage(<ProjectsListPage />, "/projects");
-    await screen.findByTestId("mzs-projects-table");
+    const { ProjectSettingsPage } = await import("./ProjectSettingsPage");
+    await renderPage(<Route path="/projects/:id/settings" component={ProjectSettingsPage} />, "/projects/44/settings");
 
-    await userEvent.click(screen.getByTestId("mzs-project-settings-44"));
     await userEvent.click(await screen.findByTestId("mzs-settings-tab-danger"));
     await userEvent.click(await screen.findByTestId("mzs-danger-preview-tasks"));
 

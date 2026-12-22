@@ -312,7 +312,7 @@ export const zhCN = {
   "danger.tasks": "清理任务",
   "danger.tasks.hint": "删除任务及其附属标注、预测与草稿，保留项目模板、存储配置及源对象。",
   "danger.annotations": "清理标注",
-  "danger.annotations.hint": "保留预测，更新 overlap 与摘要。",
+  "danger.annotations.hint": "保留预测，更新重叠标注与摘要。",
   "danger.predictions": "清理预测",
   "danger.predictions.hint": "不会删除正式标注。",
   "danger.preview": "预览影响",

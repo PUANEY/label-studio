@@ -42,15 +42,7 @@ import {
 } from "../../api/hooks";
 import { ErrorState, LoadingState, useErrorMessage } from "../../components/StateViews";
 import { useI18n, type I18nKey } from "../../i18n";
-import type {
-  Job,
-  PrelabelPolicy,
-  PrelabelTrigger,
-  ProjectDetail,
-  ProjectNativeFields,
-  PurgeKind,
-  PurgePreview,
-} from "../../types";
+import type { Job, PrelabelTrigger, ProjectDetail, ProjectNativeFields, PurgeKind, PurgePreview } from "../../types";
 import { parseLabels, validateLabelConfig } from "./templates";
 
 type TabKey = "general" | "config" | "interface" | "prelabel" | "danger";
@@ -684,17 +676,15 @@ const DangerTab = ({
   );
 };
 
-/* ------------------------------------------------------------------ 弹窗 */
+/* ------------------------------------------------------------------ 页面主体 */
 
-export const ProjectSettingsModal = ({
-  projectId,
-  onClose,
-  onProjectSaved,
-}: {
+interface ProjectSettingsControllerOptions {
   projectId: number;
-  onClose: () => void;
+  onClose?: () => void;
   onProjectSaved?: () => void;
-}) => {
+}
+
+const useProjectSettingsController = ({ projectId, onClose, onProjectSaved }: ProjectSettingsControllerOptions) => {
   const { t } = useI18n();
   const toast = useToast();
   const errorMessage = useErrorMessage();
@@ -761,7 +751,7 @@ export const ProjectSettingsModal = ({
     setPendingAction(null);
     setDirty(false);
     if (action.kind === "tab") setTab(action.tab);
-    else onClose();
+    else onClose?.();
   };
 
   const requestTab = (next: TabKey) => {
@@ -772,14 +762,155 @@ export const ProjectSettingsModal = ({
 
   const requestClose = () => {
     if (dirty) setPendingAction({ kind: "close" });
-    else onClose();
+    else onClose?.();
   };
+
+  const save = useCallback(() => {
+    void saveRef.current?.();
+  }, []);
 
   const saveAndProceed = async () => {
     if (!pendingAction) return;
     const ok = (await saveRef.current?.()) ?? false;
     if (ok) proceed(pendingAction);
   };
+
+  return {
+    detail,
+    detailQuery,
+    nativeQuery,
+    tab,
+    requestTab,
+    setDirty,
+    save,
+    saving,
+    policySaving: updatePolicy.isPending,
+    updatePolicy,
+    registerSave,
+    saveProject,
+    pendingAction,
+    setPendingAction,
+    requestClose,
+    proceed,
+    saveAndProceed,
+  };
+};
+
+type ProjectSettingsController = ReturnType<typeof useProjectSettingsController>;
+
+const ProjectSettingsContent = ({ controller }: { controller: ProjectSettingsController }) => {
+  const { t } = useI18n();
+  const { detail, detailQuery, nativeQuery, tab, requestTab, setDirty, saveProject, registerSave, updatePolicy } =
+    controller;
+
+  if (detailQuery.isLoading || !detail) {
+    return detailQuery.isError || nativeQuery.isError ? (
+      <ErrorState
+        error={detailQuery.error ?? nativeQuery.error}
+        onRetry={() => (detailQuery.isError ? detailQuery.refetch() : nativeQuery.refetch())}
+      />
+    ) : (
+      <LoadingState rows={6} />
+    );
+  }
+
+  return (
+    <div className="flex flex-col">
+      <div className="flex items-center gap-tightest border-b border-neutral-border px-wide pt-tight" role="tablist">
+        {TABS.map((key) => (
+          <Button
+            key={key}
+            look="ghost"
+            variant={tab === key ? "primary" : "neutral"}
+            size="small"
+            className={`rounded-b-none border-b-2 ${tab === key ? "border-[var(--mzs-brand)]" : "border-transparent"}`}
+            role="tab"
+            aria-selected={tab === key}
+            onClick={() => requestTab(key)}
+            data-testid={`mzs-settings-tab-${key}`}
+          >
+            {t(`settings.tab.${key}` as I18nKey)}
+          </Button>
+        ))}
+      </div>
+
+      <div className={tab === "general" || tab === "prelabel" ? "p-0" : "p-8"}>
+        {tab === "general" && (
+          <GeneralTab detail={detail} onDirty={setDirty} saveProject={saveProject} registerSave={registerSave} />
+        )}
+        {tab === "config" && (
+          <ConfigTab detail={detail} onDirty={setDirty} saveProject={saveProject} registerSave={registerSave} />
+        )}
+        {tab === "interface" && (
+          <InterfaceTab detail={detail} onDirty={setDirty} saveProject={saveProject} registerSave={registerSave} />
+        )}
+        {tab === "prelabel" && (
+          <PrelabelTab updatePolicy={updatePolicy} detail={detail} onDirty={setDirty} registerSave={registerSave} />
+        )}
+        {tab === "danger" && <DangerTab detail={detail} registerSave={registerSave} />}
+      </div>
+    </div>
+  );
+};
+
+const ProjectSettingsUnsavedDialog = ({ controller }: { controller: ProjectSettingsController }) => {
+  const { t } = useI18n();
+  const { pendingAction, setPendingAction, proceed, saveAndProceed, saving } = controller;
+
+  return (
+    <ModalWindow
+      open={pendingAction !== null}
+      onOpenChange={(open) => {
+        if (!open) setPendingAction(null);
+      }}
+      title={t("settings.unsavedTitle")}
+      description={t("settings.unsavedConfirm")}
+      size="small"
+      placement="center"
+      dataTestId="mzs-settings-unsaved"
+      footer={
+        <div className="flex justify-end gap-tight">
+          <Button
+            look="outlined"
+            variant="neutral"
+            onClick={() => setPendingAction(null)}
+            data-testid="mzs-unsaved-keep"
+          >
+            {t("settings.unsavedKeep")}
+          </Button>
+          <Button
+            look="outlined"
+            variant="negative"
+            onClick={() => pendingAction && proceed(pendingAction)}
+            data-testid="mzs-unsaved-discard"
+          >
+            {t("settings.unsavedDiscard")}
+          </Button>
+          <Button onClick={saveAndProceed} waiting={saving} data-testid="mzs-unsaved-save">
+            {t("settings.unsavedSave")}
+          </Button>
+        </div>
+      }
+    >
+      <span className="sr-only">{t("settings.unsavedConfirm")}</span>
+    </ModalWindow>
+  );
+};
+
+/* ------------------------------------------------------------------ 弹窗 */
+
+export const ProjectSettingsModal = ({
+  projectId,
+  onClose,
+  onProjectSaved,
+}: {
+  projectId: number;
+  onClose: () => void;
+  onProjectSaved?: () => void;
+}) => {
+  const { t } = useI18n();
+  const controller = useProjectSettingsController({ projectId, onClose, onProjectSaved });
+  const { detail, tab, save, saving, policySaving, requestClose } = controller;
 
   return (
     <>
@@ -794,8 +925,8 @@ export const ProjectSettingsModal = ({
         footer={
           tab !== "danger" && detail ? (
             <Button
-              onClick={() => void saveRef.current?.()}
-              waiting={tab === "prelabel" ? updatePolicy.isPending : saving}
+              onClick={save}
+              waiting={tab === "prelabel" ? policySaving : saving}
               data-testid={`mzs-settings-${tab}-save`}
             >
               {t("common.save")}
@@ -804,105 +935,13 @@ export const ProjectSettingsModal = ({
         }
         bodyClassName="p-0"
       >
-        {detailQuery.isLoading || !detail ? (
-          detailQuery.isError || nativeQuery.isError ? (
-            <ErrorState
-              error={detailQuery.error ?? nativeQuery.error}
-              onRetry={() => (detailQuery.isError ? detailQuery.refetch() : nativeQuery.refetch())}
-            />
-          ) : (
-            <LoadingState rows={6} />
-          )
-        ) : (
-          <div className="flex flex-col">
-            <div
-              className="flex items-center gap-tightest border-b border-neutral-border px-wide pt-tight"
-              role="tablist"
-            >
-              {TABS.map((key) => (
-                <Button
-                  key={key}
-                  look="ghost"
-                  variant={tab === key ? "primary" : "neutral"}
-                  size="small"
-                  className={`rounded-b-none border-b-2 ${tab === key ? "border-[var(--mzs-brand)]" : "border-transparent"}`}
-                  role="tab"
-                  aria-selected={tab === key}
-                  onClick={() => requestTab(key)}
-                  data-testid={`mzs-settings-tab-${key}`}
-                >
-                  {t(`settings.tab.${key}` as I18nKey)}
-                </Button>
-              ))}
-            </div>
-
-            <div className={tab === "general" || tab === "prelabel" ? "p-0" : "p-8"}>
-              {tab === "general" && (
-                <GeneralTab detail={detail} onDirty={setDirty} saveProject={saveProject} registerSave={registerSave} />
-              )}
-              {tab === "config" && (
-                <ConfigTab detail={detail} onDirty={setDirty} saveProject={saveProject} registerSave={registerSave} />
-              )}
-              {tab === "interface" && (
-                <InterfaceTab
-                  detail={detail}
-                  onDirty={setDirty}
-                  saveProject={saveProject}
-                  registerSave={registerSave}
-                />
-              )}
-              {tab === "prelabel" && (
-                <PrelabelTab
-                  updatePolicy={updatePolicy}
-                  detail={detail}
-                  onDirty={setDirty}
-                  registerSave={registerSave}
-                />
-              )}
-              {tab === "danger" && <DangerTab detail={detail} registerSave={registerSave} />}
-            </div>
-          </div>
-        )}
+        <ProjectSettingsContent controller={controller} />
       </ModalWindow>
 
-      <ModalWindow
-        open={pendingAction !== null}
-        onOpenChange={(open) => {
-          if (!open) setPendingAction(null);
-        }}
-        title={t("settings.unsavedTitle")}
-        description={t("settings.unsavedConfirm")}
-        size="small"
-        placement="center"
-        dataTestId="mzs-settings-unsaved"
-        footer={
-          <div className="flex justify-end gap-tight">
-            <Button
-              look="outlined"
-              variant="neutral"
-              onClick={() => setPendingAction(null)}
-              data-testid="mzs-unsaved-keep"
-            >
-              {t("settings.unsavedKeep")}
-            </Button>
-            <Button
-              look="outlined"
-              variant="negative"
-              onClick={() => pendingAction && proceed(pendingAction)}
-              data-testid="mzs-unsaved-discard"
-            >
-              {t("settings.unsavedDiscard")}
-            </Button>
-            <Button onClick={saveAndProceed} waiting={saving} data-testid="mzs-unsaved-save">
-              {t("settings.unsavedSave")}
-            </Button>
-          </div>
-        }
-      >
-        <span className="sr-only">{t("settings.unsavedConfirm")}</span>
-      </ModalWindow>
+      <ProjectSettingsUnsavedDialog controller={controller} />
     </>
   );
 };
 
-export type { PrelabelPolicy };
+export { ProjectSettingsContent, ProjectSettingsUnsavedDialog, useProjectSettingsController };
+export type { ProjectSettingsController };
