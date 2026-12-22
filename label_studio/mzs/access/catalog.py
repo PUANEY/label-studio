@@ -118,7 +118,7 @@ MENUS = (
     ("data", "数据接入", "Data", None, None),
     ("projects", "项目", "Projects", "projects.view", "data"),
     ("model_management", "模型管理", "Models", None, None),
-    ("models", "模型", "Models", "models.manage", "model_management"),
+    ("models", "模型", "Models", "models.view", "model_management"),
     ("delivery_management", "数据集交付", "Delivery", None, None),
     ("deliveries", "交付", "Deliveries", "deliveries.view", "delivery_management"),
     ("system", "系统管理", "System", None, None),
