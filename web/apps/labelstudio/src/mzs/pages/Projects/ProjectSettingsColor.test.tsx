@@ -29,7 +29,13 @@ const authState = {
   permissions: { can: () => true, canAny: () => true, canAll: () => true },
 };
 
-type ProjectState = { color: string | null; version: number };
+type ProjectState = {
+  color: string | null;
+  version: number;
+  failDetailAfterPatch?: boolean;
+  failDetailGet?: boolean;
+  sameVersionOnPatch?: boolean;
+};
 type NativeCall = {
   target: string;
   options?: {
@@ -46,6 +52,12 @@ const installFetch = (state: ProjectState) => {
     const path = String(input);
     requests.push(path);
     if (path.includes("/api/mzs/v1/projects/44")) {
+      if (state.failDetailGet) {
+        return Response.json(
+          { error: { code: "SERVICE_UNAVAILABLE", message: "detail unavailable" } },
+          { status: 503, headers: { "Content-Type": "application/json" } },
+        );
+      }
       return Response.json({
         project: {
           id: 44,
@@ -78,10 +90,11 @@ const installFetch = (state: ProjectState) => {
   return { original, requests };
 };
 
-const installApi = (state: ProjectState) => {
+const installApi = (state: ProjectState, options?: { deferUpdate?: boolean }) => {
   const calls: NativeCall[] = [];
-  const callApi = mock(async (target: string, options?: NativeCall["options"]) => {
-    calls.push({ target, options });
+  let resolveUpdate: (() => void) | undefined;
+  const callApi = mock(async (target: string, targetOptions?: NativeCall["options"]) => {
+    calls.push({ target, options: targetOptions });
     if (target === "project") {
       return {
         $meta: { ok: true },
@@ -93,15 +106,25 @@ const installApi = (state: ProjectState) => {
       };
     }
     if (target === "updateProject") {
-      const body = options?.body ?? {};
+      const body = targetOptions?.body ?? {};
       if ("color" in body) state.color = (body.color as string | null) ?? null;
-      state.version += 1;
+      if (!state.sameVersionOnPatch) state.version += 1;
+      if (state.failDetailAfterPatch) state.failDetailGet = true;
+      if (options?.deferUpdate) {
+        await new Promise<void>((resolve) => {
+          resolveUpdate = resolve;
+        });
+      }
       return { $meta: { ok: true }, id: 44, color: state.color, version: state.version };
     }
     throw new Error(`unexpected callApi target: ${target}`);
   });
   spyOn(ApiProviderModule, "useAPI").mockReturnValue({ callApi } as never);
-  return calls;
+  return Object.assign(calls, {
+    resolveUpdate: () => {
+      resolveUpdate?.();
+    },
+  });
 };
 
 const renderModal = async (projectId: number) => {
@@ -253,6 +276,82 @@ describe("mzs project settings color real PATCH", () => {
       await waitFor(() => expect(calls.filter((call) => call.target === "updateProject")).toHaveLength(1));
       const update = calls.find((call) => call.target === "updateProject");
       expect(update?.options?.body).toHaveProperty("color", "#9AC422");
+    } finally {
+      globalThis.fetch = fetchControl.original;
+    }
+  });
+
+  it("disables the colour picker during a pending PATCH and keeps the saved selection", async () => {
+    const state: ProjectState = { color: "#FF750F80", version: 7 };
+    const fetchControl = installFetch(state);
+    const calls = installApi(state, { deferUpdate: true });
+    try {
+      await renderModal(44);
+      await screen.findByTestId("mzs-settings-general");
+
+      await userEvent.click(screen.getByRole("radio", { name: "绿色" }));
+      await userEvent.click(screen.getByTestId("mzs-settings-general-save"));
+
+      await waitFor(() => expect(calls.filter((call) => call.target === "updateProject")).toHaveLength(1));
+      await waitFor(() => expect(screen.getByRole("radio", { name: "蓝色" })).toBeDisabled());
+      expect(screen.getByTestId("mzs-settings-color-clear")).toBeDisabled();
+      expect(screen.getByTestId("mzs-project-color-custom").getAttribute("data-disabled")).toBe("true");
+      const customInput = screen.getByTestId("mzs-project-color-picker").querySelector('input[type="color"]');
+      expect(customInput).toHaveProperty("disabled", true);
+      expect(screen.getByTestId("mzs-project-color-custom-apply")).toBeDisabled();
+
+      const blue = screen.getByRole("radio", { name: "蓝色" });
+      await userEvent.click(blue);
+      expect(blue).not.toBeChecked();
+      expect(screen.getByRole("radio", { name: "绿色" })).toBeChecked();
+
+      await act(async () => {
+        calls.resolveUpdate();
+        await Promise.resolve();
+      });
+
+      await waitFor(() => expect(screen.getByTestId("mzs-settings-color-clear")).not.toBeDisabled());
+      const update = calls.find((call) => call.target === "updateProject");
+      expect(update?.options?.body).toHaveProperty("color", "#9AC422");
+      expect(screen.getByRole("radio", { name: "绿色" })).toBeChecked();
+      expect(screen.getByRole("radio", { name: "蓝色" })).not.toBeChecked();
+    } finally {
+      globalThis.fetch = fetchControl.original;
+    }
+  });
+
+  it("keeps the cleared PATCH colour when the same-version detail refetch fails", async () => {
+    const state: ProjectState = {
+      color: "#FF750F80",
+      version: 7,
+      sameVersionOnPatch: true,
+      failDetailAfterPatch: true,
+    };
+    const fetchControl = installFetch(state);
+    const calls = installApi(state);
+    try {
+      await renderModal(44);
+      await screen.findByTestId("mzs-settings-general");
+      expect(screen.getByTestId("mzs-project-color-custom").getAttribute("data-color")).toBe("#FF750F80");
+
+      await userEvent.click(screen.getByTestId("mzs-settings-color-clear"));
+      await userEvent.click(screen.getByTestId("mzs-settings-general-save"));
+
+      await waitFor(() => expect(calls.filter((call) => call.target === "updateProject")).toHaveLength(1));
+      const update = calls.find((call) => call.target === "updateProject");
+      expect(update?.options?.body).toHaveProperty("color", null);
+      expect(update?.options?.body).toMatchObject({ title: "导入功能自动化测试" });
+
+      await waitFor(() =>
+        expect(
+          fetchControl.requests.filter((path) => path.includes("/api/mzs/v1/projects/44")).length,
+        ).toBeGreaterThanOrEqual(2),
+      );
+      await waitFor(() => expect(screen.getByTestId("mzs-settings-color-clear")).toBeDisabled());
+      expect(screen.getByTestId("mzs-project-color-custom").getAttribute("data-color")).toBeNull();
+      expect(screen.getByTestId("mzs-project-color-custom").getAttribute("data-checked")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByRole("radio", { name: "绿色" })).not.toBeChecked();
     } finally {
       globalThis.fetch = fetchControl.original;
     }
