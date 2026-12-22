@@ -10,7 +10,7 @@
 |---|---|---|---|
 | [architecture-and-delivery.md](./architecture-and-delivery.md) | 开发、架构 | 规格、架构、接口契约、工作包与交付门槛（本系列不修改该文件） | 已完成 v1 |
 | [contracts/](./contracts/README.md) | 开发、QA | W0 接口与 QA 合同：OpenAPI、Job 状态与错误字典、权限代码表、入口权限矩阵、截图场景对应、固定样本与 mock（由 W0 工作包维护） | 随 W0 更新 |
-| [user-guide/](./user-guide/README.md) | 标注员、项目经理、所有登录用户 | 登录与全局体验、首页、项目、标注工作台、智能预标注、任务中心的操作流程；术语表 | 已按实现校订；真实截图见 `acceptance/evidence/all-routes/` |
+| [user-guide/](./user-guide/README.md) | 标注员、项目经理、所有登录用户 | 登录与全局体验、首页、项目、标注工作台、智能预标注、任务中心的操作流程（任务中心一章适用于拥有「查看任务进度」权限的用户）；术语表 | 已按实现校订；真实截图见 `acceptance/evidence/all-routes/` |
 | [admin-guide/](./admin-guide/README.md) | 组织管理员、模型/交付管理员 | 角色权限矩阵、用户/角色/菜单管理、模型仓库、推理服务接入、交付中心、格式支持表、模型与硬件支持表 | 已按实现校订；真实截图见 `acceptance/evidence/all-routes/` |
 | [operations/](./operations/README.md) | 运维、实施工程师 | 部署拓扑、环境与容量、部署脚本手册、备份/恢复/回滚流程、故障排查、安全基线、O1 本地隔离演练记录 | 部署与运维文档已补齐；已知缺口（bootstrap/scale/https、备份仅含数据库）在手册中逐项标明 |
 | [acceptance/](./acceptance/README.md) | 验收负责人、QA、客户对接人 | 11 项能力点逐条验收用例、追溯矩阵、证据归档规则、样本要求、签收模板 | 用例框架已写；本地已附 16 张真实页面截图，客户环境签收待完成 |
