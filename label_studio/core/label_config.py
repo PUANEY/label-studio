@@ -265,7 +265,7 @@ def data_examples(mode):
     return _DATA_EXAMPLES[mode]
 
 
-def generate_sample_task_without_check(label_config, mode='upload', secure_mode=False):
+def generate_sample_task_without_check(label_config, mode='upload', secure_mode=False, preview_locale=None):
     """Generate sample task only"""
     # load config
     xml = parse_config_to_xml(label_config)
@@ -355,10 +355,12 @@ def generate_sample_task_without_check(label_config, mode='upload', secure_mode=
             else:
                 task[value] = examples['Choices']
         else:
-            # Patch for valueType="url"
-            examples['Text'] = examples['TextUrl'] if only_urls else examples['TextRaw']
-            # Not found by name, try to get example by type
-            example_value = examples.get(p.tag, 'Something')
+            if p.tag == 'Text':
+                example_value = examples['TextUrl'] if only_urls else examples['TextRaw']
+                if not only_urls and mode == 'editor_preview' and preview_locale == 'zh-CN':
+                    example_value = '示例：此处将显示你的文本。'
+            else:
+                example_value = examples.get(p.tag, 'Something')
             task[value] = [example_value] if is_value_list else example_value
 
         # support for Repeater tag
@@ -441,10 +443,12 @@ def generate_time_series_json(time_column, value_columns, time_format=None):
     return ts
 
 
-def get_sample_task(label_config, secure_mode=False):
+def get_sample_task(label_config, secure_mode=False, preview_locale=None):
     """Get sample task from labeling config and combine it with generated sample task"""
     predefined_task, annotations, predictions = get_task_from_labeling_config(label_config)
-    generated_task = generate_sample_task_without_check(label_config, mode='editor_preview', secure_mode=secure_mode)
+    generated_task = generate_sample_task_without_check(
+        label_config, mode='editor_preview', secure_mode=secure_mode, preview_locale=preview_locale
+    )
     if predefined_task is not None:
         generated_task.update(predefined_task)
     return generated_task, annotations, predictions

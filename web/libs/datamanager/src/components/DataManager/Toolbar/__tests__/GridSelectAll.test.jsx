@@ -1,5 +1,6 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { Provider } from "mobx-react";
+import { setLocale } from "../../../../i18n";
 import { GridSelectAll } from "../GridSelectAll";
 
 const createMockStore = (viewOverrides = {}) => {
@@ -64,6 +65,20 @@ describe("GridSelectAll", () => {
     });
 
     expect(screen.getByLabelText("Unselect all rows")).toBeChecked();
+  });
+
+  it.each([
+    [false, "Select all rows", "选中所有行"],
+    [true, "Unselect all rows", "取消选中所有行"],
+  ])("localizes the select-all checkbox when isAllSelected is %s", (isAllSelected, english, chinese) => {
+    try {
+      renderWithStore({ selected: { isAllSelected, isIndeterminate: false } });
+      expect(screen.getByRole("checkbox", { name: english })).toBeInTheDocument();
+      act(() => setLocale("zh-CN"));
+      expect(screen.getByRole("checkbox", { name: chinese })).toBeInTheDocument();
+    } finally {
+      act(() => setLocale("en-US"));
+    }
   });
 
   it("reflects indeterminate state", () => {

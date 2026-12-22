@@ -1,5 +1,8 @@
 import { act, render, screen } from "@testing-library/react";
+import * as autoSizerModule from "react-virtualized-auto-sizer";
 import { DateTimeCell } from "../components/CellViews/DateTimeCell";
+import { Table } from "../components/Common/Table/Table";
+import { SDKContext } from "../providers/SDKProvider";
 import { columnHelp, columnTitle } from "./columns";
 import { setLocale } from "./index";
 
@@ -15,6 +18,41 @@ it("switches table dates live between Chinese and English and leaves invalid val
     expect(container).not.toHaveTextContent(/\S/);
   } finally {
     act(() => setLocale("en-US"));
+  }
+});
+
+it.each([
+  [false, "Select all rows", "Select Task 42", "选中所有行", "选中任务 42"],
+  [true, "Unselect all rows", "Unselect Task 42", "取消选中所有行", "取消选中任务 42"],
+])("localizes table selection checkboxes when selected is %s", (selected, allEn, taskEn, allZh, taskZh) => {
+  const autoSizer = spyOn(autoSizerModule, "default").mockImplementation(({ children }) =>
+    children({ width: 800, height: 500 }),
+  );
+  try {
+    render(
+      <SDKContext.Provider value={{ projectId: 1 }}>
+        <Table
+          view={{ root: { isLabeling: false }, selected: { list: [], all: selected } }}
+          selectedItems={{ isAllSelected: selected, isSelected: () => selected }}
+          data={[{ id: 42 }]}
+          columns={[]}
+          hiddenColumns={[]}
+          decoration={[]}
+          cellViews={{}}
+          rowHeight={40}
+          total={2}
+          isItemLoaded={() => true}
+        />
+      </SDKContext.Provider>,
+    );
+    expect(screen.getByRole("checkbox", { name: allEn })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: taskEn })).toBeInTheDocument();
+    act(() => setLocale("zh-CN"));
+    expect(screen.getByRole("checkbox", { name: allZh })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: taskZh })).toBeInTheDocument();
+  } finally {
+    act(() => setLocale("en-US"));
+    autoSizer.mockRestore();
   }
 });
 

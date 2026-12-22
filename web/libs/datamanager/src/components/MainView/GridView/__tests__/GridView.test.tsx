@@ -1,5 +1,6 @@
-import { render, screen, fireEvent } from "@testing-library/react";
+import { act, render, screen, fireEvent } from "@testing-library/react";
 import { GridView, GridCell, GridHeader, GridDataGroup } from "../GridView";
+import { setLocale } from "../../../../i18n";
 import * as mst from "mobx-state-tree";
 import { configure } from "mobx";
 import type React from "react";
@@ -183,6 +184,20 @@ describe("GridView", () => {
 
       expect(screen.getByRole("checkbox")).toBeInTheDocument();
       expect(screen.getByText(row.id.toString())).toBeInTheDocument();
+    });
+
+    it.each([
+      [false, "Select Task 1", "选中任务 1"],
+      [true, "Unselect Task 1", "取消选中任务 1"],
+    ])("localizes the task checkbox when isSelected is %s", (isSelected, english, chinese) => {
+      try {
+        renderWithBEM(<GridHeader row={mockData[0]} selected={{ isSelected: () => isSelected }} />);
+        expect(screen.getByRole("checkbox", { name: english })).toBeInTheDocument();
+        act(() => setLocale("zh-CN"));
+        expect(screen.getByRole("checkbox", { name: chinese })).toBeInTheDocument();
+      } finally {
+        act(() => setLocale("en-US"));
+      }
     });
 
     it("handles checkbox selection state", () => {

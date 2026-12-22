@@ -121,10 +121,10 @@ export const Table = observer(
           indeterminate={selectedItems.isIndeterminate}
           onChange={() => props.onSelectAll()}
           className="select-all"
-          ariaLabel={`${selectedItems.isAllSelected ? "Unselect" : "Select"} all rows`}
+          ariaLabel={t(selectedItems.isAllSelected ? "dm.selection.unselect_all_rows" : "dm.selection.select_all_rows")}
         />
       );
-    }, [props.onSelectAll, selectedItems]);
+    }, [props.onSelectAll, selectedItems, t]);
 
     const rowCheckBoxCell = useCallback(
       ({ data: rowData }) => {
@@ -155,11 +155,11 @@ export const Table = observer(
               // Always remember last clicked for shift-click range
               lastClickedId.current = rowData.id;
             }}
-            ariaLabel={`${isChecked ? "Unselect" : "Select"} Task ${rowData.id}`}
+            ariaLabel={t(isChecked ? "dm.selection.unselect_task" : "dm.selection.select_task", { id: rowData.id })}
           />
         );
       },
-      [props.onSelectRow, selectedItems, data, onRangeSelect],
+      [props.onSelectRow, selectedItems, data, onRangeSelect, t],
     );
 
     const columns = prepareColumns(props.columns, props.hiddenColumns);

@@ -12,18 +12,20 @@ import { GridViewContext, GridViewProvider } from "./GridPreview";
 import "./GridView.prefix.css";
 import { groupBy } from "../../../utils/utils";
 import { IMAGE_SIZE_COEFFICIENT } from "../../DataGroups/ImageDataGroup";
+import { useI18n } from "../../../i18n";
 
 const NO_IMAGE_CELL_HEIGHT = 250;
 const CELL_HEADER_HEIGHT = 32;
 
 export const GridHeader = observer(({ row, selected, onSelect }) => {
+  const { t } = useI18n();
   const isSelected = selected.isSelected(row.id);
   return (
     <div className={cn("grid-view").elem("cell-header").toClassName()}>
       <Space>
         <Checkbox
           checked={isSelected}
-          ariaLabel={`${isSelected ? "Unselect" : "Select"} Task ${row.id}`}
+          ariaLabel={t(isSelected ? "dm.selection.unselect_task" : "dm.selection.select_task", { id: row.id })}
           onChange={() => onSelect?.(row.id)}
         />
         <span>{row.id}</span>

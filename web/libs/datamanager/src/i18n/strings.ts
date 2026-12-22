@@ -68,6 +68,10 @@ export const dmStrings: Record<string, StringEntry> = {
   "dm.toolbar.export_button": { "zh-CN": "导出", "en-US": "export button" },
   "dm.columns.reorder": { "zh-CN": "调整列顺序：{label}", "en-US": "Reorder column {label}" },
   "dm.columns.unnamed": { "zh-CN": "列", "en-US": "column" },
+  "dm.selection.select_all_rows": { "zh-CN": "选中所有行", "en-US": "Select all rows" },
+  "dm.selection.unselect_all_rows": { "zh-CN": "取消选中所有行", "en-US": "Unselect all rows" },
+  "dm.selection.select_task": { "zh-CN": "选中任务 {id}", "en-US": "Select Task {id}" },
+  "dm.selection.unselect_task": { "zh-CN": "取消选中任务 {id}", "en-US": "Unselect Task {id}" },
   "dm.tasks.action_background": {
     "zh-CN": "操作正在后台处理。",
     "en-US": "Your action is being processed in the background.",

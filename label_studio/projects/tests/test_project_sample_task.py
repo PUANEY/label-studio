@@ -20,6 +20,29 @@ class TestProjectSampleTask(TestCase):
     def url(self):
         return reverse('projects:api:project-sample-task', kwargs={'pk': self.project.id})
 
+    def test_system_text_sample_uses_preview_locale(self):
+        client = APIClient()
+        client.force_authenticate(user=self.project.created_by)
+        config = '<View><Text name="text" value="$custom_text"/></View>'
+        for locale, expected in (
+            ('zh-CN', '示例：此处将显示你的文本。'),
+            ('en-US', 'Sample: Your text will go here.'),
+        ):
+            response = client.post(self.url, {'label_config': config, 'preview_locale': locale}, format='json')
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()['sample_task']['custom_text'], expected)
+
+        response = client.post(
+            self.url,
+            {
+                'label_config': config + '<!-- {"custom_text": "Provided by the project"} -->',
+                'preview_locale': 'zh-CN',
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['sample_task']['custom_text'], 'Provided by the project')
+
     def test_sample_task_with_happy_path(self):
         """Test that ProjectSampleTask.post successfully creates a complete sample task with annotations and predictions"""
         client = APIClient()

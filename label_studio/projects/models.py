@@ -1067,9 +1067,9 @@ class Project(ProjectMixin, FsmHistoryStateModel):
         c = self.label_config
         return config_line_stipped(c)
 
-    def get_sample_task(self, label_config=None):
+    def get_sample_task(self, label_config=None, preview_locale=None):
         config = label_config or self.label_config
-        task, _, _ = get_sample_task(config)
+        task, _, _ = get_sample_task(config, preview_locale=preview_locale)
         return task
 
     def eta(self):

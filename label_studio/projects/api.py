@@ -1202,7 +1202,10 @@ class ProjectSampleTask(LegacyAccessMixin, generics.RetrieveAPIView):
                 )
         try:
             # Fallback to project.get_sample_task if enhanced generation failed, or the simple path otherwise.
-            return Response({'sample_task': project.get_sample_task(label_config)}, status=200)
+            preview_locale = request.data.get('preview_locale')
+            return Response(
+                {'sample_task': project.get_sample_task(label_config, preview_locale=preview_locale)}, status=200
+            )
         except Exception as e:
             logger.warning(f'Failed to generate sample task for project={project.id}: {e}', exc_info=True)
             return Response({'detail': 'Unable to generate sample task from the provided label config.'}, status=400)
