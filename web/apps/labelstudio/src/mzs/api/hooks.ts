@@ -304,10 +304,13 @@ export const useProjects = (params: ProjectListParams, options: { enabled?: bool
     retry: false,
   });
 
-export const useProject = (id: number | undefined, options: { enabled?: boolean } = {}) =>
+export const useProject = (id: number | undefined, options: { enabled?: boolean; onQueryStart?: () => void } = {}) =>
   useQuery({
     queryKey: mzsKeys.project(id ?? 0),
-    queryFn: () => request<ProjectDetail>("GET", `/projects/${id}`),
+    queryFn: async () => {
+      options.onQueryStart?.();
+      return request<ProjectDetail>("GET", `/projects/${id}`);
+    },
     enabled: (options.enabled ?? true) && id !== undefined,
     retry: false,
   });
@@ -347,7 +350,11 @@ export const useUpdateProject = () => {
         sampling: string;
       }>;
     }) => request<ProjectDetail>("PATCH", `/projects/${id}`, { body: patch, ifMatch: version }),
-    onSuccess: (data) => invalidateProject(queryClient, data.project.id),
+    onSuccess: (data) => {
+      // Do not make mutation completion wait on list/overview/detail refetches;
+      // a hung GET must not leave the project form saving forever.
+      void invalidateProject(queryClient, data.project.id).catch(() => undefined);
+    },
   });
 };
 

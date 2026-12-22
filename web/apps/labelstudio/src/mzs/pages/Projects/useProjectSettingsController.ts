@@ -44,23 +44,10 @@ const readNativeError = (
     message: String(response?.response?.detail ?? response?.error ?? ""),
   });
 
-const readPatchedColor = (result: unknown, patch: Record<string, unknown>): string | null | undefined => {
-  if ("color" in patch) {
-    const value = patch.color;
-    if (value === null || typeof value === "string") return value;
-  }
-  if (!result || typeof result !== "object") return undefined;
-  const record = result as Record<string, unknown>;
-  if ("color" in record) {
-    const value = record.color;
-    if (value === null || typeof value === "string") return value;
-  }
-  const project = record.project;
-  if (project && typeof project === "object" && "color" in project) {
-    const value = (project as Record<string, unknown>).color;
-    if (value === null || typeof value === "string") return value;
-  }
-  return undefined;
+const readPatchedColor = (patch: Record<string, unknown>): string | null | undefined => {
+  if (!("color" in patch)) return undefined;
+  const value = patch.color;
+  return value === null || typeof value === "string" ? value : undefined;
 };
 
 export function useProjectSettingsController({
@@ -78,7 +65,13 @@ export function useProjectSettingsController({
   const { isMock } = useMzsMode();
   const access = useAccess();
   const allowed = access.data?.permissions.includes("projects.change") ?? false;
-  const detailQuery = useProject(projectId, { enabled: allowed });
+  const nativeFreshForDetail = useRef(false);
+  const detailQuery = useProject(projectId, {
+    enabled: allowed,
+    onQueryStart: () => {
+      nativeFreshForDetail.current = false;
+    },
+  });
   const updateProject = useUpdateProject();
   const updatePolicy = useUpdatePrelabelPolicy();
 
@@ -124,12 +117,14 @@ export function useProjectSettingsController({
     enabled: allowed && !isMock && !!detailQuery.data,
     retry: false,
     queryFn: async () => {
+      nativeFreshForDetail.current = false;
       const result = await api.callApi<ProjectNativeFields>("project", {
         params: { pk: projectId },
         suppressError: true,
       });
       if (!result?.$meta?.ok) throw readNativeError(result);
       const { label_config, sampling, show_instruction, expert_instruction, show_collab_predictions, color } = result;
+      nativeFreshForDetail.current = true;
       return {
         label_config,
         sampling,
@@ -145,10 +140,24 @@ export function useProjectSettingsController({
     if (isMock) return detailQuery.data;
     if (!nativeQuery.data) return undefined;
     const project = { ...detailQuery.data.project, ...nativeQuery.data };
-    // MZS detail is authoritative for color; the native cache only mirrors the last successful PATCH.
-    project.color = detailQuery.data.project.color;
+    const nativeColor = nativeQuery.data.color;
+    // MZS detail is authoritative for colour. Only when its latest refresh
+    // failed may a native GET from the same round fill the colour; an older
+    // native cache must not roll back a newer MZS result or a successful PATCH.
+    const detailRefreshFailed = detailQuery.isError && detailQuery.errorUpdatedAt > detailQuery.dataUpdatedAt;
+    const useFreshNativeColor = detailRefreshFailed && nativeColor !== undefined && nativeFreshForDetail.current;
+    project.color = useFreshNativeColor ? nativeColor : detailQuery.data.project.color;
     return { ...detailQuery.data, project };
-  }, [allowed, detailQuery.data, nativeQuery.data, isMock]);
+  }, [
+    allowed,
+    detailQuery.data,
+    detailQuery.dataUpdatedAt,
+    detailQuery.errorUpdatedAt,
+    detailQuery.isError,
+    nativeQuery.data,
+    nativeQuery.dataUpdatedAt,
+    isMock,
+  ]);
   const writePatchedColor = (color: string | null) => {
     queryClient.setQueryData<ProjectDetail>(mzsKeys.project(projectId), (current) => {
       if (!current) return current;
@@ -162,12 +171,17 @@ export function useProjectSettingsController({
     });
   };
 
+  const refreshProject = () => {
+    // Background refreshes must not block save completion or save-and-continue.
+    // writePatchedColor already committed any explicit colour to both caches.
+    void invalidateProject(queryClient, projectId).catch(() => undefined);
+    void queryClient.invalidateQueries({ queryKey: nativeKey }).catch(() => undefined);
+  };
+
   const saveProject = async (patch: Record<string, unknown>) => {
     if (!detail) return false;
     if (isMock) {
-      const saved = await updateProject.mutateAsync({ id: projectId, version: detail.project.version, patch });
-      const color = readPatchedColor(saved, patch);
-      if (color !== undefined) writePatchedColor(color);
+      await updateProject.mutateAsync({ id: projectId, version: detail.project.version, patch });
     } else {
       const result = await api.callApi("updateProject", {
         params: { pk: projectId },
@@ -175,16 +189,11 @@ export function useProjectSettingsController({
         suppressError: true,
       });
       if (!result?.$meta?.ok) throw readNativeError(result);
-      const color = readPatchedColor(result, patch);
+      // Only an explicit colour in this PATCH may write the colour cache. A
+      // rename response may carry an older colour after another window changed it.
+      const color = readPatchedColor(patch);
       if (color !== undefined) writePatchedColor(color);
-      try {
-        await Promise.all([
-          invalidateProject(queryClient, projectId),
-          queryClient.invalidateQueries({ queryKey: nativeKey }),
-        ]);
-      } catch {
-        // PATCH already succeeded and the detail cache has the new color; refresh failure must not fail the save.
-      }
+      refreshProject();
     }
     // A host refresh failure does not undo a successful write.
     if (onProjectSaved)
