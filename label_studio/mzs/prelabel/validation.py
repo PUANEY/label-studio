@@ -82,7 +82,12 @@ def _validate_region(entry, controls, label_config):
     errors = _interface(label_config).validate_prediction({'result': [entry]}, return_errors=True)
     if errors:
         raise ValueError('INVALID_MODEL_OUTPUT')
-    return entry
+    # Label Studio's result schema uses lower-case control types (e.g. "choices").
+    # Models may echo the XML tag casing ("Choices"); normalize before persistence so
+    # the labeling UI can match the result type against its MST union.
+    normalized = dict(entry)
+    normalized['type'] = key[2]
+    return normalized
 
 
 _VISIBILITY = {'visiblewhen', 'whentagname', 'whenchoicevalue', 'whenlabelvalue', 'whenrole'}
