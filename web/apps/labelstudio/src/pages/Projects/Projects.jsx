@@ -2,6 +2,8 @@ import { Redirect } from "react-router-dom";
 import { useParams as useRouterParams } from "react-router";
 import { ProjectsListPage } from "../../mzs/pages/Projects/ProjectsListPage";
 import { CreateProjectPage } from "../../mzs/pages/Projects/CreateProjectPage";
+import { usePermissions } from "../../mzs/api/hooks";
+import { LoadingState, NoPermissionState } from "../../mzs/components/StateViews";
 import { t } from "../../mzs/i18n";
 import { DataManagerPage } from "../DataManager/DataManager";
 import { SettingsPage } from "../Settings";
@@ -9,6 +11,12 @@ import "./Projects.prefix.css";
 
 export const ProjectsPage = () => {
   return <ProjectsListPage />;
+};
+
+const CreateProjectRoute = () => {
+  const { has, isLoading } = usePermissions();
+  if (isLoading) return <LoadingState />;
+  return has("projects.create") ? <CreateProjectPage /> : <NoPermissionState />;
 };
 
 ProjectsPage.title = () => t("projects.title");
@@ -19,7 +27,7 @@ ProjectsPage.routes = ({ store }) => [
     title: () => t("create.title"),
     path: "/create",
     exact: true,
-    component: CreateProjectPage,
+    component: CreateProjectRoute,
   },
   {
     title: () => store.project?.title,

@@ -1,25 +1,23 @@
-/**
- * 系统管理 / 用户管理（对照截图 10）。
- * 列表按 q / enabled / role_id 服务端筛选分页；创建与邀请复用原生用户流程，删除是撤销组织成员。
- */
-
-import { useMemo, useState } from "react";
+import { useUpdatePageTitle } from "@humansignal/core";
+import { useAuth } from "@humansignal/core/providers/AuthProvider";
 import {
-  Badge,
+  Alert,
   Button,
   Checkbox,
-  ConfirmDialog,
+  Flex,
+  Form,
   Input,
-  ModalWindow,
-  SearchInput,
+  Modal,
+  Result,
   Select,
-  Toggle,
-  useToast,
-  ToastType,
-  DataTable,
-  type ExtendedDataTableColumnDef,
-} from "@humansignal/ui";
-import { useAuth } from "@humansignal/core/providers/AuthProvider";
+  Skeleton,
+  Switch,
+  type TableColumnsType,
+  Typography,
+  notification,
+} from "antd5";
+import { useId, useMemo, useState } from "react";
+import { MzsApiError } from "../../api/client";
 import {
   useCreateSystemUser,
   useDeleteSystemUser,
@@ -28,406 +26,454 @@ import {
   useSystemUsers,
   useUpdateSystemUser,
 } from "../../api/hooks";
-import { ErrorState, LoadingState, NoPermissionState, useErrorMessage } from "../../components/StateViews";
+import { useErrorMessage } from "../../components/StateViews";
 import { formatDateTime, useI18n } from "../../i18n";
 import type { SystemUser } from "../../types";
-import { RowAction, SystemPageLayout, TableFooter } from "./shared";
+import { DangerConfirm, DataTable, EmptyState, FilterBar, PageHeader, StatusTag } from "../../ui";
+import layout from "../../ui/layout.module.css";
 
 const PAGE_SIZE_DEFAULT = 20;
 
-interface UserFormState {
-  memberId: number | null;
+interface UserEditor {
+  original: SystemUser | null;
   email: string;
   displayName: string;
   roleIds: number[];
   enabled: boolean;
-  version: number;
 }
-
-const emptyForm = (): UserFormState => ({
-  memberId: null,
-  email: "",
-  displayName: "",
-  roleIds: [],
-  enabled: true,
-  version: 1,
-});
 
 export const SystemUsersPage = () => {
   const { t } = useI18n();
-  const toast = useToast();
+  const title = t("system.users.title");
+  useUpdatePageTitle(title);
+  const [notice, noticeHolder] = notification.useNotification();
   const errorMessage = useErrorMessage();
   const { user: currentUser } = useAuth();
   const { has, isLoading: accessLoading } = usePermissions();
-  const canManage = has("system.users.manage");
+  const canManageUsers = has("system.users.manage");
+  const canAssignRoles = canManageUsers && has("system.roles.manage");
 
   const [query, setQuery] = useState("");
-  const [enabledFilter, setEnabledFilter] = useState<string>("");
+  const [enabledFilter, setEnabledFilter] = useState("");
   const [roleFilter, setRoleFilter] = useState<number | "">("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(PAGE_SIZE_DEFAULT);
-
-  const [form, setForm] = useState<UserFormState | null>(null);
+  const [form, setForm] = useState<UserEditor | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<SystemUser | null>(null);
+  const fieldId = useId();
 
   const params = useMemo(
     () => ({
       q: query.trim() || undefined,
       enabled: enabledFilter === "" ? undefined : enabledFilter === "true",
-      role_id: roleFilter === "" ? undefined : roleFilter,
+      role_id: canAssignRoles && roleFilter !== "" ? roleFilter : undefined,
       page,
       page_size: pageSize,
     }),
-    [query, enabledFilter, roleFilter, page, pageSize],
+    [query, enabledFilter, roleFilter, canAssignRoles, page, pageSize],
   );
-
-  const usersQuery = useSystemUsers(params, { enabled: canManage });
-  const rolesQuery = useSystemRoles({ page_size: 100 }, { enabled: canManage });
+  const usersQuery = useSystemUsers(params, { enabled: canManageUsers });
+  const rolesQuery = useSystemRoles({ page_size: 100 }, { enabled: canAssignRoles });
   const createUser = useCreateSystemUser();
   const updateUser = useUpdateSystemUser();
   const deleteUser = useDeleteSystemUser();
+  const roles = canAssignRoles ? (rolesQuery.data?.results ?? []) : [];
+  const saving = createUser.isPending || updateUser.isPending;
+  const listError = usersQuery.error;
 
-  const roles = rolesQuery.data?.results ?? [];
-  const roleName = (id: number) => roles.find((role) => role.id === id)?.name ?? String(id);
-
-  const openCreate = () => {
-    setFormError(null);
-    setForm(emptyForm());
-  };
-
-  const openEdit = (user: SystemUser) => {
+  const openEditor = (user: SystemUser | null) => {
     setFormError(null);
     setForm({
-      memberId: user.member_id,
-      email: user.email,
-      displayName: user.display_name,
-      roleIds: [...user.role_ids],
-      enabled: user.enabled,
-      version: user.version,
+      original: user ? { ...user, role_ids: [...user.role_ids] } : null,
+      email: user?.email ?? "",
+      displayName: user?.display_name ?? "",
+      roleIds: [...(user?.role_ids ?? [])],
+      enabled: user?.enabled ?? true,
     });
   };
 
   const submitForm = async () => {
-    if (!form) return;
+    if (!form || !canManageUsers || saving) return;
     setFormError(null);
+    const { original, roleIds, enabled } = form;
+    const email = form.email.trim();
+    const displayName = form.displayName.trim();
+    const previousRoles = original?.role_ids ?? [];
+    // The API treats the presence of role_ids as a separately authorized role assignment.
+    const rolesChanged = roleIds.length !== previousRoles.length || roleIds.some((id) => !previousRoles.includes(id));
+    const rolePatch = canAssignRoles && rolesChanged ? { role_ids: roleIds } : {};
     try {
-      if (form.memberId === null) {
-        await createUser.mutateAsync({
-          email: form.email.trim(),
-          display_name: form.displayName.trim() || undefined,
-          enabled: form.enabled,
-          role_ids: form.roleIds,
-        });
-        toast?.show({ message: t("system.users.created", { email: form.email.trim() }), type: ToastType.info });
-      } else {
+      if (original) {
         await updateUser.mutateAsync({
-          memberId: form.memberId,
-          version: form.version,
-          patch: { display_name: form.displayName.trim(), enabled: form.enabled, role_ids: form.roleIds },
+          memberId: original.member_id,
+          version: original.version,
+          patch: { display_name: displayName, enabled, ...rolePatch },
         });
-        toast?.show({ message: t("system.users.updated", { email: form.email }), type: ToastType.info });
+      } else {
+        await createUser.mutateAsync({ email, display_name: displayName || undefined, enabled, ...rolePatch });
       }
+      notice.success({ message: t(original ? "system.users.updated" : "system.users.created", { email }) });
       setForm(null);
     } catch (error) {
       setFormError(errorMessage(error));
     }
   };
 
-  const toggleEnabled = async (user: SystemUser, next: boolean) => {
+  const toggleEnabled = async (user: SystemUser, enabled: boolean) => {
+    if (!canManageUsers || updateUser.isPending) return;
     try {
-      await updateUser.mutateAsync({ memberId: user.member_id, version: user.version, patch: { enabled: next } });
-      toast?.show({ message: t("system.users.updated", { email: user.email }), type: ToastType.info });
+      await updateUser.mutateAsync({ memberId: user.member_id, version: user.version, patch: { enabled } });
+      notice.success({ message: t("system.users.updated", { email: user.email }) });
     } catch (error) {
-      toast?.show({ message: errorMessage(error), type: ToastType.error });
+      notice.error({ message: errorMessage(error) });
     }
   };
 
   const confirmDelete = async () => {
-    if (!deleting) return;
+    if (!deleting || !canManageUsers || deleteUser.isPending) return;
     try {
       await deleteUser.mutateAsync({ memberId: deleting.member_id, version: deleting.version });
-      toast?.show({ message: t("system.users.deleted", { email: deleting.email }), type: ToastType.info });
+      notice.success({ message: t("system.users.deleted", { email: deleting.email }) });
       setDeleting(null);
     } catch (error) {
-      toast?.show({ message: errorMessage(error), type: ToastType.error });
+      notice.error({ message: errorMessage(error) });
     }
   };
 
-  const columns = useMemo<ExtendedDataTableColumnDef<SystemUser>[]>(
-    () => [
-      {
-        id: "user",
-        header: t("system.users.column.user"),
-        size: 168,
-        cell: ({ row }) => (
-          <div className="flex flex-col">
-            <span className="font-medium truncate">{row.original.display_name || row.original.email}</span>
-            {(currentUser?.email === row.original.email ||
-              (row.original.user_id !== undefined && currentUser?.id === row.original.user_id)) && (
-              <span className="text-xs text-neutral-content-subtler">{t("system.users.self")}</span>
-            )}
-          </div>
+  const columns: TableColumnsType<SystemUser> = [
+    {
+      title: t("system.users.column.user"),
+      key: "user",
+      width: 168,
+      render: (_, user) => (
+        <Flex vertical>
+          <Typography.Text strong ellipsis>
+            {user.display_name || user.email}
+          </Typography.Text>
+          {(currentUser?.email === user.email || (user.user_id !== undefined && currentUser?.id === user.user_id)) && (
+            <Typography.Text type="secondary">{t("system.users.self")}</Typography.Text>
+          )}
+        </Flex>
+      ),
+    },
+    { title: t("system.users.column.email"), dataIndex: "email", width: 205, ellipsis: true },
+    {
+      title: t("system.users.column.roles"),
+      key: "roles",
+      width: 190,
+      render: (_, user) =>
+        user.role_ids.length ? (
+          <Flex wrap="wrap" gap={4}>
+            {user.role_ids.map((id) => (
+              <StatusTag key={id} tone="processing">
+                {roles.find((role) => role.id === id)?.name ?? String(id)}
+              </StatusTag>
+            ))}
+          </Flex>
+        ) : (
+          <StatusTag>{t("system.users.unassigned")}</StatusTag>
         ),
-      },
-      {
-        id: "email",
-        header: t("system.users.column.email"),
-        size: 205,
-        cell: ({ row }) => <span className="truncate">{row.original.email}</span>,
-      },
-      {
-        id: "roles",
-        header: t("system.users.column.roles"),
-        size: 190,
-        cell: ({ row }) =>
-          row.original.role_ids.length === 0 ? (
-            <Badge variant="neutral">{t("system.users.unassigned")}</Badge>
-          ) : (
-            <div className="flex flex-wrap gap-tightest">
-              {row.original.role_ids.map((id) => (
-                <Badge key={id} variant="primary">
-                  {roleName(id)}
-                </Badge>
-              ))}
-            </div>
-          ),
-      },
-      {
-        id: "enabled",
-        header: t("common.status"),
-        size: 100,
-        cell: ({ row }) => (
-          <Toggle
-            checked={row.original.enabled}
-            onChange={(event) => toggleEnabled(row.original, event.target.checked)}
-            aria-label={`${row.original.email} ${t("system.users.field.enabled")}`}
-            data-testid={`mzs-user-toggle-${row.original.member_id}`}
-          />
-        ),
-      },
-      {
-        id: "created_at",
-        header: t("system.users.column.createdAt"),
-        size: 148,
-        cell: ({ row }) => (
-          <span className="text-neutral-content-subtle">
-            {row.original.created_at ? formatDateTime(row.original.created_at) : "—"}
-          </span>
-        ),
-      },
-      {
-        id: "actions",
-        header: t("common.actions"),
-        size: 140,
-        cell: ({ row }) => (
-          <div className="flex items-center gap-tightest">
-            <RowAction onClick={() => openEdit(row.original)} testId={`mzs-user-edit-${row.original.member_id}`}>
+    },
+    {
+      title: t("common.status"),
+      key: "enabled",
+      width: 100,
+      render: (_, user) => (
+        <Switch
+          size="small"
+          checked={user.enabled}
+          disabled={!canManageUsers || updateUser.isPending}
+          loading={updateUser.isPending && updateUser.variables?.memberId === user.member_id}
+          onChange={(enabled) => toggleEnabled(user, enabled)}
+          aria-label={`${user.email} ${t("system.users.field.enabled")}`}
+          data-testid={`mzs-user-toggle-${user.member_id}`}
+        />
+      ),
+    },
+    {
+      title: t("system.users.column.createdAt"),
+      key: "created_at",
+      width: 148,
+      render: (_, user) => (
+        <Typography.Text type="secondary">{user.created_at ? formatDateTime(user.created_at) : "—"}</Typography.Text>
+      ),
+    },
+    {
+      title: t("common.actions"),
+      key: "actions",
+      width: 140,
+      render: (_, user) =>
+        canManageUsers && (
+          <Flex gap={4}>
+            <Button
+              type="link"
+              size="small"
+              onClick={() => openEditor(user)}
+              data-testid={`mzs-user-edit-${user.member_id}`}
+            >
               {t("common.edit")}
-            </RowAction>
-            <RowAction
+            </Button>
+            <Button
+              type="link"
+              size="small"
               danger
-              onClick={() => setDeleting(row.original)}
-              testId={`mzs-user-delete-${row.original.member_id}`}
+              onClick={() => setDeleting({ ...user })}
+              data-testid={`mzs-user-delete-${user.member_id}`}
             >
               {t("common.delete")}
-            </RowAction>
-          </div>
+            </Button>
+          </Flex>
         ),
-      },
-    ],
-    [t, roles, currentUser?.id],
-  );
+    },
+  ];
 
-  if (accessLoading) return <LoadingState rows={6} />;
-  if (!canManage) return <NoPermissionState />;
+  if (accessLoading) {
+    return (
+      <div role="status" aria-label={t("common.loading")}>
+        <Skeleton active paragraph={{ rows: 6 }} />
+      </div>
+    );
+  }
+  if (!canManageUsers || (listError instanceof MzsApiError && listError.isForbidden)) {
+    return (
+      <div data-testid="mzs-no-permission">
+        <Result status="403" title={t("state.forbidden.title")} subTitle={t("state.forbidden.description")} />
+      </div>
+    );
+  }
+  if (listError instanceof MzsApiError && listError.isUnauthenticated) {
+    return (
+      <div data-testid="mzs-unauthenticated">
+        <Result
+          status="warning"
+          title={t("state.unauthenticated.title")}
+          subTitle={t("state.unauthenticated.description")}
+          extra={
+            <Button href="/user/login/" data-external>
+              {t("state.relogin")}
+            </Button>
+          }
+        />
+      </div>
+    );
+  }
 
   const data = usersQuery.data;
+  const formTitle = t(form?.original ? "system.users.editTitle" : "system.users.createTitle");
+  const saveButtonProps = { disabled: saving, "data-testid": "mzs-user-save" };
 
   return (
-    <SystemPageLayout
-      title={t("system.users.title")}
-      actions={
-        <Button onClick={openCreate} data-testid="mzs-user-create">
-          {t("system.users.create")}
-        </Button>
-      }
-      filters={
-        <>
-          <SearchInput
-            size="small"
-            value={query}
-            placeholder={t("system.users.search")}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setPage(1);
-            }}
-            data-testid="mzs-user-search"
-          />
+    <div className={layout.pageStack} data-testid="mzs-system-page">
+      {noticeHolder}
+      <PageHeader
+        title={title}
+        actions={
+          canManageUsers && (
+            <Button type="primary" onClick={() => openEditor(null)} data-testid="mzs-user-create">
+              {t("system.users.create")}
+            </Button>
+          )
+        }
+      />
+      <FilterBar label={title}>
+        <Input.Search
+          allowClear
+          value={query}
+          aria-label={t("system.users.search")}
+          placeholder={t("system.users.search")}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setPage(1);
+          }}
+          data-testid="mzs-user-search"
+        />
+        <Select
+          value={enabledFilter}
+          options={[
+            { value: "", label: t("common.allStatus") },
+            { value: "true", label: t("common.enabled") },
+            { value: "false", label: t("common.disabled") },
+          ]}
+          onChange={(value) => {
+            setEnabledFilter(value);
+            setPage(1);
+          }}
+          aria-label={t("common.status")}
+          data-testid="mzs-user-status-filter"
+          style={{ minWidth: 140 }}
+        />
+        {canAssignRoles && (
           <Select
-            size="small"
-            value={enabledFilter}
-            options={[
-              { value: "", label: t("common.allStatus") },
-              { value: "true", label: t("common.enabled") },
-              { value: "false", label: t("common.disabled") },
-            ]}
-            onChange={(value: string) => {
-              setEnabledFilter(value);
-              setPage(1);
-            }}
-            dataTestid="mzs-user-status-filter"
-            aria-label={t("common.status")}
-          />
-          <Select
-            size="small"
             value={roleFilter}
             options={[
               { value: "" as const, label: t("common.allRoles") },
               ...roles.map((role) => ({ value: role.id, label: role.name })),
             ]}
-            onChange={(value: number | "") => {
+            onChange={(value) => {
               setRoleFilter(value);
               setPage(1);
             }}
-            dataTestid="mzs-user-role-filter"
             aria-label={t("system.users.column.roles")}
+            data-testid="mzs-user-role-filter"
+            style={{ minWidth: 140 }}
           />
-        </>
-      }
-      footer={
-        data ? (
-          <TableFooter
-            total={data.count}
-            page={page}
-            pageSize={pageSize}
-            onPageChange={setPage}
-            onPageSizeChange={(next) => {
-              setPageSize(next);
-              setPage(1);
+        )}
+      </FilterBar>
+      {usersQuery.isError ? (
+        <div data-testid="mzs-error-state">
+          <Alert
+            type="error"
+            showIcon
+            message={t("state.error.title")}
+            description={
+              <>
+                {errorMessage(listError)}
+                <br />
+                {t("state.error.description")}
+              </>
+            }
+            action={<Button onClick={() => usersQuery.refetch()}>{t("common.retry")}</Button>}
+          />
+        </div>
+      ) : (
+        <div data-testid={data ? "mzs-users-table" : undefined}>
+          <DataTable
+            rowKey="member_id"
+            dataSource={data?.results ?? []}
+            columns={columns}
+            loading={usersQuery.isFetching}
+            scroll={{ x: 951 }}
+            locale={{
+              emptyText: usersQuery.isLoading ? null : (
+                <EmptyState
+                  description={
+                    <Flex vertical>
+                      <Typography.Text>{t("state.empty.title")}</Typography.Text>
+                      <Typography.Text type="secondary">{t("state.empty.description")}</Typography.Text>
+                    </Flex>
+                  }
+                />
+              ),
+            }}
+            pagination={{
+              current: page,
+              pageSize,
+              total: data?.count ?? 0,
+              showTotal: (total) => t("common.total", { n: total }),
+              showSizeChanger: true,
+              pageSizeOptions: [10, 20, 30, 50, 100],
+              onChange: (nextPage, nextSize) => {
+                setPage(nextSize === pageSize ? nextPage : 1);
+                setPageSize(nextSize);
+              },
             }}
           />
-        ) : undefined
-      }
-    >
-      {usersQuery.isLoading ? (
-        <LoadingState rows={5} />
-      ) : usersQuery.isError ? (
-        <ErrorState error={usersQuery.error} onRetry={() => usersQuery.refetch()} />
-      ) : (
-        <DataTable
-          data={data?.results ?? []}
-          columns={columns}
-          enableSorting={false}
-          layoutScroll="page"
-          getRowId={(row) => String(row.member_id)}
-          emptyState={{ title: t("state.empty.title"), description: t("state.empty.description") }}
-          dataTestId="mzs-users-table"
-        />
+        </div>
       )}
 
-      <ModalWindow
-        open={form !== null}
-        onOpenChange={(open) => {
-          if (!open) setForm(null);
-        }}
-        title={form?.memberId === null ? t("system.users.createTitle") : t("system.users.editTitle")}
-        size="small"
-        dataTestId="mzs-user-modal"
-        footer={
-          <div className="flex justify-end gap-tight">
-            <Button look="outlined" variant="neutral" onClick={() => setForm(null)}>
-              {t("common.cancel")}
-            </Button>
-            <Button
-              onClick={submitForm}
-              waiting={createUser.isPending || updateUser.isPending}
-              data-testid="mzs-user-save"
+      {canManageUsers && form && (
+        <Modal
+          open
+          title={formTitle}
+          okText={t("common.save")}
+          cancelText={t("common.cancel")}
+          onOk={submitForm}
+          onCancel={saving ? undefined : () => setForm(null)}
+          confirmLoading={saving}
+          okButtonProps={saveButtonProps}
+          cancelButtonProps={{ disabled: saving }}
+          closable={!saving}
+          keyboard={!saving}
+          maskClosable={false}
+          width={480}
+        >
+          <Form layout="vertical" disabled={saving} aria-label={formTitle} data-testid="mzs-user-modal">
+            <Form.Item
+              label={t("system.users.field.email")}
+              htmlFor={`${fieldId}-email`}
+              required
+              extra={!form.original && t("system.users.emailHint")}
             >
-              {t("common.save")}
-            </Button>
-          </div>
-        }
-      >
-        {form && (
-          <div className="flex flex-col gap-wide">
-            <label className="flex flex-col gap-tightest text-sm">
-              <span>
-                {t("system.users.field.email")} <span className="text-negative-content">*</span>
-              </span>
               <Input
+                id={`${fieldId}-email`}
                 value={form.email}
-                disabled={form.memberId !== null}
-                invalid={!!formError && !form.email}
+                disabled={saving || !!form.original}
+                aria-required="true"
+                status={formError && !form.email ? "error" : undefined}
                 onChange={(event) => setForm({ ...form, email: event.target.value })}
                 data-testid="mzs-user-email"
               />
-              {form.memberId === null && (
-                <span className="text-xs text-neutral-content-subtler">{t("system.users.emailHint")}</span>
-              )}
-            </label>
-
-            <label className="flex flex-col gap-tightest text-sm">
-              <span>{t("system.users.field.displayName")}</span>
+            </Form.Item>
+            <Form.Item label={t("system.users.field.displayName")} htmlFor={`${fieldId}-name`}>
               <Input
+                id={`${fieldId}-name`}
                 value={form.displayName}
                 onChange={(event) => setForm({ ...form, displayName: event.target.value })}
                 data-testid="mzs-user-name"
               />
-            </label>
-
-            <fieldset className="flex flex-col gap-tightest text-sm">
-              <legend className="mb-tightest">{t("system.users.field.roles")}</legend>
-              {roles.length === 0 ? (
-                <span className="text-neutral-content-subtler">{t("common.none")}</span>
-              ) : (
-                roles.map((role) => (
-                  <Checkbox
-                    key={role.id}
-                    checked={form.roleIds.includes(role.id)}
-                    onChange={(event) => {
-                      const next = event.target.checked
-                        ? [...form.roleIds, role.id]
-                        : form.roleIds.filter((id) => id !== role.id);
-                      setForm({ ...form, roleIds: next });
-                    }}
-                    label={role.name}
-                    description={role.description}
-                    data-testid={`mzs-user-role-${role.key}`}
-                  />
-                ))
-              )}
-            </fieldset>
-
-            <Toggle
-              checked={form.enabled}
-              onChange={(event) => setForm({ ...form, enabled: event.target.checked })}
-              label={t("system.users.field.enabled")}
-            />
-
-            {formError && (
-              <p className="text-sm text-negative-content" role="alert" data-testid="mzs-user-form-error">
-                {formError}
-              </p>
+            </Form.Item>
+            {canAssignRoles && (
+              <Form.Item label={<span id={`${fieldId}-roles`}>{t("system.users.field.roles")}</span>}>
+                <Flex vertical gap={4} role="group" aria-labelledby={`${fieldId}-roles`}>
+                  {roles.length === 0 ? (
+                    <Typography.Text type="secondary">{t("common.none")}</Typography.Text>
+                  ) : (
+                    roles.map((role) => (
+                      <Checkbox
+                        key={role.id}
+                        checked={form.roleIds.includes(role.id)}
+                        onChange={(event) => {
+                          const roleIds = event.target.checked
+                            ? [...form.roleIds, role.id]
+                            : form.roleIds.filter((id) => id !== role.id);
+                          setForm({ ...form, roleIds });
+                        }}
+                        data-testid={`mzs-user-role-${role.key}`}
+                      >
+                        {role.name}
+                        {role.description && (
+                          <Typography.Text type="secondary" style={{ display: "block" }}>
+                            {role.description}
+                          </Typography.Text>
+                        )}
+                      </Checkbox>
+                    ))
+                  )}
+                </Flex>
+              </Form.Item>
             )}
-          </div>
-        )}
-      </ModalWindow>
+            <Form.Item label={t("system.users.field.enabled")} htmlFor={`${fieldId}-enabled`}>
+              <Switch
+                id={`${fieldId}-enabled`}
+                checked={form.enabled}
+                onChange={(enabled) => setForm({ ...form, enabled })}
+              />
+            </Form.Item>
+            {formError && (
+              <div data-testid="mzs-user-form-error">
+                <Alert type="error" showIcon message={formError} />
+              </div>
+            )}
+          </Form>
+        </Modal>
+      )}
 
-      <ConfirmDialog
-        open={deleting !== null}
-        onOpenChange={(open) => {
-          if (!open) setDeleting(null);
-        }}
-        title={t("system.users.deleteTitle")}
-        okText={t("system.users.deleteAction")}
-        cancelText={t("common.cancel")}
-        buttonLook="negative"
-        onOk={confirmDelete}
-        dataTestId="mzs-user-delete-dialog"
-      >
-        {deleting ? t("system.users.deleteConfirm", { name: deleting.display_name || deleting.email }) : ""}
-      </ConfirmDialog>
-    </SystemPageLayout>
+      {canManageUsers && deleting && (
+        <DangerConfirm
+          open
+          title={t("system.users.deleteTitle")}
+          confirmText={t("system.users.deleteAction")}
+          cancelText={t("common.cancel")}
+          loading={deleteUser.isPending}
+          onConfirm={confirmDelete}
+          onCancel={() => setDeleting(null)}
+        >
+          <span data-testid="mzs-user-delete-dialog">
+            {t("system.users.deleteConfirm", { name: deleting.display_name || deleting.email })}
+          </span>
+        </DangerConfirm>
+      )}
+    </div>
   );
 };

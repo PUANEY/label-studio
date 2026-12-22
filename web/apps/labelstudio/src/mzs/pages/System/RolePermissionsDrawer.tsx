@@ -4,13 +4,14 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
-import { Button, Checkbox, Drawer, useToast, ToastType } from "@humansignal/ui";
-import { CaretDownIcon, CaretRightIcon } from "@phosphor-icons/react";
-import { PERMISSION_CATALOG } from "../../access/catalog";
+import { CaretDownOutlined, CaretRightOutlined } from "ant-design-icons5";
+import { Alert, Button, Checkbox, Flex, Typography, notification } from "antd5";
+import { isPermissionCode, PERMISSION_CATALOG } from "../../access/catalog";
 import { useSaveRolePermissions } from "../../api/hooks";
 import { useErrorMessage } from "../../components/StateViews";
 import { useI18n } from "../../i18n";
 import type { PermissionCatalogNode, SystemRole } from "../../types";
+import { PageDrawer } from "../../ui";
 
 const ownCodes = (node: PermissionCatalogNode): string[] => [
   ...(node.code ? [node.code] : []),
@@ -27,6 +28,7 @@ const PermissionNode = ({
   onToggle,
   expanded,
   onToggleExpand,
+  disabled,
   path,
 }: {
   node: PermissionCatalogNode;
@@ -35,6 +37,7 @@ const PermissionNode = ({
   onToggle: (codes: string[], next: boolean) => void;
   expanded: ReadonlySet<string>;
   onToggleExpand: (path: string) => void;
+  disabled: boolean;
   path: string;
 }) => {
   const { locale } = useI18n();
@@ -52,14 +55,12 @@ const PermissionNode = ({
       >
         {hasChildren ? (
           <Button
-            size="smaller"
-            look="ghost"
-            variant="neutral"
-            className="w-6 h-6 px-0"
+            size="small"
+            type="text"
             aria-label={title}
             aria-expanded={isExpanded}
             onClick={() => onToggleExpand(path)}
-            leading={isExpanded ? <CaretDownIcon /> : <CaretRightIcon />}
+            icon={isExpanded ? <CaretDownOutlined /> : <CaretRightOutlined />}
           />
         ) : (
           <span className="w-6 shrink-0" aria-hidden="true" />
@@ -67,19 +68,15 @@ const PermissionNode = ({
         <Checkbox
           checked={allSelected}
           indeterminate={!allSelected && someSelected}
+          disabled={disabled}
           onChange={(event) => onToggle(codes, event.target.checked)}
-          label={
-            <span className="flex flex-wrap items-center gap-tight text-sm">
-              <span>{title}</span>
-              {node.code && (
-                <code className="rounded-small bg-neutral-surface-inset px-tightest text-xs text-neutral-content-subtle">
-                  {node.code}
-                </code>
-              )}
-            </span>
-          }
           data-testid={`mzs-perm-${node.code ?? path}`}
-        />
+        >
+          <Flex align="center" gap="small" wrap>
+            <span>{title}</span>
+            {node.code && <Typography.Text code>{node.code}</Typography.Text>}
+          </Flex>
+        </Checkbox>
       </div>
       {hasChildren &&
         isExpanded &&
@@ -92,6 +89,7 @@ const PermissionNode = ({
             onToggle={onToggle}
             expanded={expanded}
             onToggleExpand={onToggleExpand}
+            disabled={disabled}
             path={`${path}-${index}`}
           />
         ))}
@@ -109,17 +107,21 @@ export const RolePermissionsDrawer = ({
   onOpenChange: (open: boolean) => void;
 }) => {
   const { t } = useI18n();
-  const toast = useToast();
+  const [notice, noticeHolder] = notification.useNotification();
   const errorMessage = useErrorMessage();
   const save = useSaveRolePermissions();
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const editable = Boolean(role && role.key !== "admin");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<string>>(new Set(["0", "1", "1-0", "2", "2-0", "3", "3-0", "4", "5"]));
 
   useEffect(() => {
-    setSelected(new Set(role?.permission_codes ?? []));
-  }, [role]);
+    setSelected(new Set(role?.permission_codes.filter(isPermissionCode) ?? []));
+    setSaveError(null);
+  }, [role, open]);
 
   const onToggle = (codes: string[], next: boolean) => {
+    if (!editable || save.isPending) return;
     setSelected((current) => {
       const updated = new Set(current);
       for (const code of codes) {
@@ -142,54 +144,69 @@ export const RolePermissionsDrawer = ({
   const count = useMemo(() => selected.size, [selected]);
 
   const submit = async () => {
-    if (!role) return;
+    if (!role || !editable || save.isPending) return;
+    setSaveError(null);
     try {
       await save.mutateAsync({ id: role.id, version: role.version, codes: [...selected] });
-      toast?.show({ message: t("system.roles.permissionsSaved", { name: role.name }), type: ToastType.info });
+      notice.success({ message: t("system.roles.permissionsSaved", { name: role.name }) });
       onOpenChange(false);
     } catch (error) {
-      toast?.show({ message: errorMessage(error), type: ToastType.error });
+      setSaveError(errorMessage(error));
     }
   };
 
   return (
-    <Drawer
-      open={open}
-      onOpenChange={onOpenChange}
-      title={role ? t("system.roles.permissionsTitle", { name: role.name }) : ""}
-      description={t("system.roles.permissionsHint")}
-      contentClassName="w-[560px] max-w-full sm:max-w-[90vw]"
-      footer={
-        <div className="flex items-center justify-between gap-tight w-full">
-          <span className="text-sm text-neutral-content-subtle">
-            {t("system.roles.permissionsCount", { n: count })}
-          </span>
-          <div className="flex items-center gap-tight">
-            <Button look="outlined" variant="neutral" onClick={() => onOpenChange(false)}>
-              {t("common.cancel")}
-            </Button>
-            <Button onClick={submit} waiting={save.isPending} data-testid="mzs-perm-save">
-              {t("common.save")}
-            </Button>
+    <>
+      {noticeHolder}
+      <PageDrawer
+        open={open}
+        onClose={() => {
+          if (!save.isPending) onOpenChange(false);
+        }}
+        closable={!save.isPending}
+        keyboard={!save.isPending}
+        title={role ? t("system.roles.permissionsTitle", { name: role.name }) : ""}
+        width="min(560px, 100vw)"
+        footer={
+          <Flex align="center" justify="space-between" gap="small" wrap>
+            <Typography.Text type="secondary">{t("system.roles.permissionsCount", { n: count })}</Typography.Text>
+            <Flex gap="small">
+              <Button disabled={save.isPending} onClick={() => onOpenChange(false)}>
+                {t("common.cancel")}
+              </Button>
+              <Button
+                type="primary"
+                disabled={!editable}
+                onClick={submit}
+                loading={save.isPending}
+                data-testid="mzs-perm-save"
+              >
+                {t("common.save")}
+              </Button>
+            </Flex>
+          </Flex>
+        }
+      >
+        <Flex vertical gap="small" data-testid="mzs-permissions-drawer">
+          <Typography.Text type="secondary">{t("system.roles.permissionsHint")}</Typography.Text>
+          {saveError && <Alert type="error" showIcon message={saveError} />}
+          <div>
+            {PERMISSION_CATALOG.map((node, index) => (
+              <PermissionNode
+                key={String(index)}
+                node={node}
+                depth={0}
+                selected={selected}
+                onToggle={onToggle}
+                expanded={expanded}
+                onToggleExpand={onToggleExpand}
+                disabled={!editable || save.isPending}
+                path={String(index)}
+              />
+            ))}
           </div>
-        </div>
-      }
-      data-testid="mzs-permissions-drawer"
-    >
-      <div className="flex flex-col px-wide py-normal">
-        {PERMISSION_CATALOG.map((node, index) => (
-          <PermissionNode
-            key={String(index)}
-            node={node}
-            depth={0}
-            selected={selected}
-            onToggle={onToggle}
-            expanded={expanded}
-            onToggleExpand={onToggleExpand}
-            path={String(index)}
-          />
-        ))}
-      </div>
-    </Drawer>
+        </Flex>
+      </PageDrawer>
+    </>
   );
 };

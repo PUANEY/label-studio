@@ -60,7 +60,7 @@ export const jobResult = (job: Pick<Job, "result_ref" | "kind" | "project_id">) 
     case "delivery": {
       const id = typeof ref.id === "string" && uuid.test(ref.id) ? ref.id : numericId(ref.id);
       return id
-        ? { to: `/deliveries?${new URLSearchParams({ delivery_id: id })}`, label: "jobs.viewDelivery" as const }
+        ? { to: `/deliveries?${new URLSearchParams({ deliveryId: id })}`, label: "jobs.viewDelivery" as const }
         : null;
     }
     default:

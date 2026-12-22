@@ -3,23 +3,23 @@
  * 菜单只控制展示：route_key 与权限码都来自静态白名单，页面/按钮节点不加载外部链接或脚本。
  */
 
-import { useMemo, useState } from "react";
+import { CaretDownOutlined, CaretRightOutlined, MinusOutlined, SearchOutlined } from "ant-design-icons5";
 import {
-  Badge,
+  Alert,
   Button,
-  ConfirmDialog,
-  DataTable,
+  Flex,
+  Form,
   Input,
-  ModalWindow,
-  NumberInput,
-  SearchInput,
+  InputNumber,
+  message,
+  Modal,
   Select,
-  Toggle,
-  useToast,
-  ToastType,
-  type ExtendedDataTableColumnDef,
-} from "@humansignal/ui";
-import { CaretDownIcon, CaretRightIcon, MinusIcon } from "@phosphor-icons/react";
+  Skeleton,
+  Switch,
+  Tag,
+  Typography,
+} from "antd5";
+import { useMemo, useState } from "react";
 import { PERMISSION_CODES, ROUTES, ROUTE_KEYS } from "../../access/catalog";
 import {
   useCreateSystemMenu,
@@ -28,18 +28,17 @@ import {
   useSystemMenus,
   useUpdateSystemMenu,
 } from "../../api/hooks";
-import { ErrorState, LoadingState, NoPermissionState, useErrorMessage } from "../../components/StateViews";
-import { pickTitle, useI18n, type I18nKey } from "../../i18n";
+import { ErrorState, NoPermissionState, useErrorMessage } from "../../components/StateViews";
+import { pickTitle, useI18n } from "../../i18n";
 import type { MenuNode, MenuNodeType, SystemMenuInput } from "../../types";
-import { CodeChip, RowAction, SystemPageLayout, TableFooter } from "./shared";
+import { DangerConfirm, DataTable, type DataTableProps, EmptyState, FilterBar, StatusTag } from "../../ui";
+import { CodeChip, RowAction, SystemPageLayout } from "./shared";
 
-const TYPE_VARIANT: Record<MenuNodeType, "primary" | "positive" | "plum"> = {
-  directory: "primary",
-  page: "positive",
-  button: "plum",
+const TYPE_COLOR: Record<MenuNodeType, string> = {
+  directory: "blue",
+  page: "green",
+  button: "purple",
 };
-
-const DEPTH_PADDING = ["pl-0", "pl-5", "pl-10", "pl-15", "pl-20", "pl-25"];
 
 interface MenuRow extends MenuNode {
   depth: number;
@@ -94,13 +93,13 @@ const emptyForm = (parentId: number | null): MenuFormState => ({
 
 export const SystemMenusPage = () => {
   const { t, locale } = useI18n();
-  const toast = useToast();
+  const [notifications, notificationHolder] = message.useMessage();
   const errorMessage = useErrorMessage();
   const { has, isLoading: accessLoading } = usePermissions();
   const canManage = has("system.menus.manage");
 
   const [query, setQuery] = useState("");
-  const [typeFilter, setTypeFilter] = useState("");
+  const [typeFilter, setTypeFilter] = useState<MenuNodeType | "">("");
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
   const [form, setForm] = useState<MenuFormState | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -109,7 +108,7 @@ export const SystemMenusPage = () => {
   const params = useMemo(
     () => ({
       q: query.trim() || undefined,
-      type: (typeFilter || undefined) as MenuNodeType | undefined,
+      type: typeFilter || undefined,
       page: 1,
       page_size: 100,
     }),
@@ -172,10 +171,10 @@ export const SystemMenusPage = () => {
     try {
       if (form.id === null) {
         await createMenu.mutateAsync(payload);
-        toast?.show({ message: t("system.menus.created", { name: payload.title_zh }), type: ToastType.info });
+        void notifications.success(t("system.menus.created", { name: payload.title_zh }));
       } else {
         await updateMenu.mutateAsync({ id: form.id, version: form.version, patch: payload });
-        toast?.show({ message: t("system.menus.updated", { name: payload.title_zh }), type: ToastType.info });
+        void notifications.success(t("system.menus.updated", { name: payload.title_zh }));
       }
       setForm(null);
     } catch (error) {
@@ -187,10 +186,10 @@ export const SystemMenusPage = () => {
     if (!deleting) return;
     try {
       await deleteMenu.mutateAsync({ id: deleting.id, version: deleting.version ?? 1 });
-      toast?.show({ message: t("system.menus.deleted", { name: deleting.title_zh }), type: ToastType.info });
+      void notifications.success(t("system.menus.deleted", { name: deleting.title_zh }));
       setDeleting(null);
     } catch (error) {
-      toast?.show({ message: errorMessage(error), type: ToastType.error });
+      void notifications.error(errorMessage(error));
     }
   };
 
@@ -203,177 +202,168 @@ export const SystemMenusPage = () => {
     });
   };
 
-  const columns = useMemo<ExtendedDataTableColumnDef<MenuRow>[]>(
-    () => [
-      {
-        id: "name",
-        header: t("system.menus.column.name"),
-        size: 194,
-        cell: ({ row }) => {
-          const node = row.original;
-          const title = pickTitle(node, locale);
-          return (
-            <div
-              className={`flex items-center gap-tight ${DEPTH_PADDING[Math.min(node.depth, DEPTH_PADDING.length - 1)]}`}
-            >
-              {node.hasChildren ? (
-                <Button
-                  size="smaller"
-                  look="ghost"
-                  variant="neutral"
-                  className="w-6 h-6 px-0"
-                  aria-label={title}
-                  aria-expanded={!collapsed.has(node.id)}
-                  onClick={() => toggleCollapse(node.id)}
-                  leading={collapsed.has(node.id) ? <CaretRightIcon /> : <CaretDownIcon />}
-                />
-              ) : (
-                <MinusIcon className="w-6 h-6 shrink-0 text-neutral-content-subtlest" aria-hidden="true" />
-              )}
-              <span className="truncate">{title}</span>
-            </div>
-          );
-        },
-      },
-      {
-        id: "type",
-        header: t("system.menus.column.type"),
-        size: 90,
-        cell: ({ row }) => (
-          <Badge variant={TYPE_VARIANT[row.original.type]}>
-            {t(`system.menus.type.${row.original.type}` as I18nKey)}
-          </Badge>
-        ),
-      },
-      {
-        id: "route",
-        header: t("system.menus.column.route"),
-        size: 160,
-        cell: ({ row }) =>
-          row.original.route_key ? (
-            <CodeChip>{ROUTES[row.original.route_key]?.path ?? row.original.route_key}</CodeChip>
-          ) : (
-            <span>—</span>
-          ),
-      },
-      {
-        id: "permission",
-        header: t("system.menus.column.permission"),
-        size: 175,
-        cell: ({ row }) => (row.original.permission ? <CodeChip>{row.original.permission}</CodeChip> : <span>—</span>),
-      },
-      {
-        id: "order",
-        header: t("system.menus.column.order"),
-        size: 66,
-        cell: ({ row }) => <span className="tabular-nums">{row.original.order}</span>,
-      },
-      {
-        id: "enabled",
-        header: t("common.status"),
-        size: 90,
-        cell: ({ row }) => (
-          <Badge variant={row.original.enabled === false ? "neutral" : "positive"}>
-            {row.original.enabled === false ? t("common.disabled") : t("common.enabled")}
-          </Badge>
-        ),
-      },
-      {
-        id: "actions",
-        header: t("common.actions"),
-        size: 195,
-        cell: ({ row }) => (
-          <div className="flex items-center gap-tightest">
-            <RowAction onClick={() => openCreate(row.original)} testId={`mzs-menu-add-child-${row.original.key}`}>
-              {t("system.menus.addChild")}
-            </RowAction>
-            <RowAction onClick={() => openEdit(row.original)} testId={`mzs-menu-edit-${row.original.key}`}>
-              {t("common.edit")}
-            </RowAction>
-            <RowAction
-              danger
-              // 内置节点受保护（409 SYSTEM_MENU_PROTECTED）；有子项的节点服务端会以 MENU_NOT_EMPTY 拒绝。
-              disabled={row.original.system === true || row.original.hasChildren}
-              onClick={() => setDeleting(row.original)}
-              testId={`mzs-menu-delete-${row.original.key}`}
-            >
-              {t("common.delete")}
-            </RowAction>
-          </div>
-        ),
-      },
-    ],
-    [t, locale, collapsed, nodes],
-  );
+  const typeOptions = (["directory", "page", "button"] as const).map((value) => ({
+    value,
+    label: t(`system.menus.type.${value}`),
+  }));
 
-  if (accessLoading) return <LoadingState rows={6} />;
+  const columns: DataTableProps<MenuRow>["columns"] = [
+    {
+      key: "name",
+      title: t("system.menus.column.name"),
+      width: 194,
+      render: (_, node) => {
+        const title = pickTitle(node, locale);
+        const expanded = !collapsed.has(node.id);
+        return (
+          <Flex align="center" gap={8} style={{ paddingInlineStart: Math.min(node.depth, 5) * 20 }}>
+            {node.hasChildren ? (
+              <Button
+                size="small"
+                type="text"
+                aria-label={title}
+                aria-expanded={expanded}
+                onClick={() => toggleCollapse(node.id)}
+                icon={expanded ? <CaretDownOutlined /> : <CaretRightOutlined />}
+              />
+            ) : (
+              <Typography.Text type="secondary" aria-hidden="true" style={{ width: 24, textAlign: "center" }}>
+                <MinusOutlined />
+              </Typography.Text>
+            )}
+            <Typography.Text ellipsis={{ tooltip: title }}>{title}</Typography.Text>
+          </Flex>
+        );
+      },
+    },
+    {
+      key: "type",
+      title: t("system.menus.column.type"),
+      render: (_, node) => <Tag color={TYPE_COLOR[node.type]}>{t(`system.menus.type.${node.type}`)}</Tag>,
+    },
+    {
+      key: "route",
+      title: t("system.menus.column.route"),
+      render: (_, node) =>
+        node.route_key ? <CodeChip>{ROUTES[node.route_key]?.path ?? node.route_key}</CodeChip> : "—",
+    },
+    {
+      key: "permission",
+      title: t("system.menus.column.permission"),
+      render: (_, node) => (node.permission ? <CodeChip>{node.permission}</CodeChip> : "—"),
+    },
+    {
+      key: "order",
+      title: t("system.menus.column.order"),
+      dataIndex: "order",
+    },
+    {
+      key: "enabled",
+      title: t("common.status"),
+      render: (_, node) => (
+        <StatusTag tone={node.enabled === false ? "neutral" : "success"}>
+          {t(node.enabled === false ? "common.disabled" : "common.enabled")}
+        </StatusTag>
+      ),
+    },
+    {
+      key: "actions",
+      title: t("common.actions"),
+      render: (_, node) => (
+        <Flex align="center" gap={4}>
+          <RowAction onClick={() => openCreate(node)} testId={`mzs-menu-add-child-${node.key}`}>
+            {t("system.menus.addChild")}
+          </RowAction>
+          <RowAction onClick={() => openEdit(node)} testId={`mzs-menu-edit-${node.key}`}>
+            {t("common.edit")}
+          </RowAction>
+          <RowAction
+            danger
+            disabled={node.system === true || node.hasChildren}
+            onClick={() => setDeleting(node)}
+            testId={`mzs-menu-delete-${node.key}`}
+          >
+            {t("common.delete")}
+          </RowAction>
+        </Flex>
+      ),
+    },
+  ];
+
+  const saving = createMenu.isPending || updateMenu.isPending;
+  if (accessLoading) return <Skeleton active aria-label={t("common.loading")} paragraph={{ rows: 6 }} />;
   if (!canManage) return <NoPermissionState />;
 
   return (
     <SystemPageLayout
       title={t("system.menus.title")}
       actions={
-        <Button onClick={() => openCreate(null)} data-testid="mzs-menu-create">
+        <Button type="primary" onClick={() => openCreate(null)} data-testid="mzs-menu-create">
           {t("system.menus.create")}
         </Button>
       }
-      filters={
-        <>
-          <SearchInput
-            size="small"
-            value={query}
-            placeholder={t("system.menus.search")}
-            onChange={(event) => setQuery(event.target.value)}
-            data-testid="mzs-menu-search"
-          />
-          <Select
-            size="small"
-            value={typeFilter}
-            options={[
-              { value: "", label: t("common.allTypes") },
-              { value: "directory", label: t("system.menus.type.directory") },
-              { value: "page", label: t("system.menus.type.page") },
-              { value: "button", label: t("system.menus.type.button") },
-            ]}
-            onChange={(value: string) => setTypeFilter(value)}
-            dataTestid="mzs-menu-type-filter"
-            aria-label={t("system.menus.column.type")}
-          />
-        </>
-      }
       footer={
-        menusQuery.data ? (
-          <TableFooter
-            total={menusQuery.data.count}
-            page={1}
-            pageSize={100}
-            onPageChange={() => undefined}
-            onPageSizeChange={() => undefined}
-          />
-        ) : undefined
+        menusQuery.data && (
+          <Flex justify="end" data-testid="mzs-table-footer">
+            <Typography.Text type="secondary">{t("common.total", { n: menusQuery.data.count })}</Typography.Text>
+          </Flex>
+        )
       }
     >
+      {notificationHolder}
+      <FilterBar label={t("system.menus.title")}>
+        <Input
+          allowClear
+          prefix={<SearchOutlined />}
+          value={query}
+          placeholder={t("system.menus.search")}
+          aria-label={t("system.menus.search")}
+          onChange={(event) => setQuery(event.target.value)}
+          data-testid="mzs-menu-search"
+        />
+        <Select
+          value={typeFilter}
+          style={{ minWidth: 140 }}
+          options={[{ value: "", label: t("common.allTypes") }, ...typeOptions]}
+          onChange={setTypeFilter}
+          data-testid="mzs-menu-type-filter"
+          aria-label={t("system.menus.column.type")}
+        />
+      </FilterBar>
       {menusQuery.isLoading ? (
-        <LoadingState rows={6} />
+        <Skeleton active aria-label={t("common.loading")} paragraph={{ rows: 6 }} />
       ) : menusQuery.isError ? (
         <ErrorState error={menusQuery.error} onRetry={() => menusQuery.refetch()} />
       ) : (
-        <DataTable
-          data={rows}
-          columns={columns}
-          enableSorting={false}
-          layoutScroll="page"
-          getRowId={(row) => String(row.id)}
-          emptyState={{ title: t("state.empty.title"), description: t("state.empty.description") }}
-          dataTestId="mzs-menus-table"
-        />
+        <div data-testid="mzs-menus-table">
+          <DataTable
+            dataSource={rows}
+            columns={columns}
+            rowKey="id"
+            scroll={{ x: 960 }}
+            locale={{
+              emptyText: (
+                <EmptyState
+                  description={
+                    <>
+                      <Typography.Text strong>{t("state.empty.title")}</Typography.Text>
+                      <br />
+                      {t("state.empty.description")}
+                    </>
+                  }
+                />
+              ),
+            }}
+          />
+        </div>
       )}
 
-      <ModalWindow
+      <Modal
         open={form !== null}
-        onOpenChange={(open) => {
-          if (!open) setForm(null);
-        }}
+        onCancel={() => setForm(null)}
+        closable={!saving}
+        keyboard={!saving}
+        maskClosable={false}
         title={
           form?.id
             ? t("system.menus.editTitle")
@@ -383,91 +373,86 @@ export const SystemMenusPage = () => {
                 })
               : t("system.menus.createTitle")
         }
-        size="small"
-        dataTestId="mzs-menu-modal"
-        footer={
-          <div className="flex justify-end gap-tight">
-            <Button look="outlined" variant="neutral" onClick={() => setForm(null)}>
-              {t("common.cancel")}
-            </Button>
-            <Button
-              onClick={submitForm}
-              waiting={createMenu.isPending || updateMenu.isPending}
-              data-testid="mzs-menu-save"
-            >
-              {t("common.save")}
-            </Button>
-          </div>
-        }
+        width={520}
+        okText={t("common.save")}
+        cancelText={t("common.cancel")}
+        confirmLoading={saving}
+        cancelButtonProps={{ disabled: saving }}
+        okButtonProps={{
+          htmlType: "submit",
+          form: "mzs-system-menu-form",
+          disabled: saving,
+          ...{ "data-testid": "mzs-menu-save" },
+        }}
       >
         {form && (
-          <div className="flex flex-col gap-wide">
-            <label className="flex flex-col gap-tightest text-sm">
-              <span>{t("system.menus.field.type")}</span>
+          <Form
+            id="mzs-system-menu-form"
+            layout="vertical"
+            disabled={saving}
+            onFinish={submitForm}
+            data-testid="mzs-menu-modal"
+          >
+            <Form.Item label={t("system.menus.field.type")} htmlFor="mzs-menu-type">
               <Select
+                id="mzs-menu-type"
                 value={form.type}
-                options={[
-                  { value: "directory", label: t("system.menus.type.directory") },
-                  { value: "page", label: t("system.menus.type.page") },
-                  { value: "button", label: t("system.menus.type.button") },
-                ]}
+                options={typeOptions}
                 onChange={(value: MenuNodeType) =>
                   setForm({ ...form, type: value, route_key: value === "page" ? form.route_key : null })
                 }
-                dataTestid="mzs-menu-type"
+                data-testid="mzs-menu-type"
               />
-            </label>
+            </Form.Item>
 
-            <label className="flex flex-col gap-tightest text-sm">
-              <span>{t("system.menus.field.parent")}</span>
+            <Form.Item label={t("system.menus.field.parent")} htmlFor="mzs-menu-parent">
               <Select
+                id="mzs-menu-parent"
                 value={form.parent_id ?? ""}
                 options={[
                   { value: "", label: t("system.menus.parentRoot") },
                   ...parentOptions.filter((option) => option.value !== form.id),
                 ]}
                 onChange={(value: number | "") => setForm({ ...form, parent_id: value === "" ? null : Number(value) })}
-                dataTestid="mzs-menu-parent"
+                data-testid="mzs-menu-parent"
               />
-            </label>
+            </Form.Item>
 
-            <label className="flex flex-col gap-tightest text-sm">
-              <span>
-                {t("system.menus.field.titleZh")} <span className="text-negative-content">*</span>
-              </span>
+            <Form.Item label={t("system.menus.field.titleZh")} htmlFor="mzs-menu-title-zh" required>
               <Input
+                id="mzs-menu-title-zh"
                 value={form.title_zh}
                 onChange={(event) => setForm({ ...form, title_zh: event.target.value })}
                 data-testid="mzs-menu-title-zh"
               />
-            </label>
+            </Form.Item>
 
-            <label className="flex flex-col gap-tightest text-sm">
-              <span>
-                {t("system.menus.field.titleEn")} <span className="text-negative-content">*</span>
-              </span>
+            <Form.Item label={t("system.menus.field.titleEn")} htmlFor="mzs-menu-title-en" required>
               <Input
+                id="mzs-menu-title-en"
                 value={form.title_en}
                 onChange={(event) => setForm({ ...form, title_en: event.target.value })}
                 data-testid="mzs-menu-title-en"
               />
-            </label>
+            </Form.Item>
 
-            <label className="flex flex-col gap-tightest text-sm">
-              <span>
-                {t("system.menus.field.key")} <span className="text-negative-content">*</span>
-              </span>
+            <Form.Item label={t("system.menus.field.key")} htmlFor="mzs-menu-key" required>
               <Input
+                id="mzs-menu-key"
                 value={form.key}
                 onChange={(event) => setForm({ ...form, key: event.target.value })}
                 data-testid="mzs-menu-key"
               />
-            </label>
+            </Form.Item>
 
             {form.type === "page" && (
-              <label className="flex flex-col gap-tightest text-sm">
-                <span>{t("system.menus.field.route")}</span>
+              <Form.Item
+                label={t("system.menus.field.route")}
+                htmlFor="mzs-menu-route"
+                extra={t("system.menus.routeHint")}
+              >
                 <Select
+                  id="mzs-menu-route"
                   value={form.route_key ?? ""}
                   options={[
                     { value: "", label: t("system.menus.routeNone") },
@@ -477,66 +462,67 @@ export const SystemMenusPage = () => {
                     })),
                   ]}
                   onChange={(value: string) => setForm({ ...form, route_key: value || null })}
-                  dataTestid="mzs-menu-route"
+                  data-testid="mzs-menu-route"
                 />
-                <span className="text-xs text-neutral-content-subtler">{t("system.menus.routeHint")}</span>
-              </label>
+              </Form.Item>
             )}
 
-            <label className="flex flex-col gap-tightest text-sm">
-              <span>{t("system.menus.field.permission")}</span>
+            <Form.Item label={t("system.menus.field.permission")} htmlFor="mzs-menu-permission">
               <Select
+                id="mzs-menu-permission"
                 value={form.permission ?? ""}
-                searchable
+                showSearch
+                optionFilterProp="label"
                 options={[
                   { value: "", label: t("system.menus.permissionNone") },
                   ...PERMISSION_CODES.map((code) => ({ value: code, label: code })),
                 ]}
                 onChange={(value: string) => setForm({ ...form, permission: value || null })}
-                dataTestid="mzs-menu-permission"
+                data-testid="mzs-menu-permission"
               />
-            </label>
+            </Form.Item>
 
-            <label className="flex flex-col gap-tightest text-sm">
-              <span>{t("system.menus.field.order")}</span>
-              <NumberInput
+            <Form.Item label={t("system.menus.field.order")} htmlFor="mzs-menu-order">
+              <InputNumber
+                id="mzs-menu-order"
                 value={form.order ?? 0}
-                onValueChange={(value) => setForm({ ...form, order: value ?? 0 })}
+                onChange={(value) => setForm({ ...form, order: value ?? 0 })}
                 data-testid="mzs-menu-order"
               />
-            </label>
+            </Form.Item>
 
-            <Toggle
-              checked={form.enabled !== false}
-              disabled={form.system}
-              onChange={(event) => setForm({ ...form, enabled: event.target.checked })}
+            <Form.Item
               label={t("system.menus.field.enabled")}
-            />
-            {form.system && <span className="text-xs text-neutral-content-subtler">{t("system.menus.builtin")}</span>}
+              htmlFor="mzs-menu-enabled"
+              extra={form.system && t("system.menus.builtin")}
+            >
+              <Switch
+                id="mzs-menu-enabled"
+                aria-label={t("system.menus.field.enabled")}
+                checked={form.enabled !== false}
+                disabled={form.system || saving}
+                onChange={(enabled) => setForm({ ...form, enabled })}
+              />
+            </Form.Item>
 
-            {formError && (
-              <p className="text-sm text-negative-content" role="alert" data-testid="mzs-menu-form-error">
-                {formError}
-              </p>
-            )}
-          </div>
+            {formError && <Alert type="error" showIcon message={formError} data-testid="mzs-menu-form-error" />}
+          </Form>
         )}
-      </ModalWindow>
+      </Modal>
 
-      <ConfirmDialog
+      <DangerConfirm
         open={deleting !== null}
-        onOpenChange={(open) => {
-          if (!open) setDeleting(null);
-        }}
+        onCancel={() => setDeleting(null)}
         title={t("system.menus.deleteTitle")}
-        okText={t("common.delete")}
+        confirmText={t("common.delete")}
         cancelText={t("common.cancel")}
-        buttonLook="negative"
-        onOk={confirmDelete}
-        dataTestId="mzs-menu-delete-dialog"
+        loading={deleteMenu.isPending}
+        onConfirm={confirmDelete}
       >
-        {deleting ? t("system.menus.deleteConfirm", { name: pickTitle(deleting, locale) }) : ""}
-      </ConfirmDialog>
+        <div data-testid="mzs-menu-delete-dialog">
+          {deleting ? t("system.menus.deleteConfirm", { name: pickTitle(deleting, locale) }) : ""}
+        </div>
+      </DangerConfirm>
     </SystemPageLayout>
   );
 };

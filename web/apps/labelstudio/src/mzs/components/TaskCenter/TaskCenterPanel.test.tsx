@@ -63,7 +63,7 @@ it("uses server filters, exposes only allowed actions, and links to the delivery
   render(<TaskCenterPanel />, { wrapper });
 
   expect((await screen.findByTestId("mzs-job-result-DL-032")).getAttribute("href")).toBe(
-    "/deliveries?delivery_id=00000000-0000-4000-8000-000000000032",
+    "/deliveries?deliveryId=00000000-0000-4000-8000-000000000032",
   );
   expect(screen.queryByTestId("mzs-job-MT-031")).toBeNull();
   fireEvent.click(screen.getByTestId("mzs-jobs-state-paused"));

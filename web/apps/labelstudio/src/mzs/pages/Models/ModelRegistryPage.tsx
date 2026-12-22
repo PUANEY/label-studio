@@ -21,6 +21,7 @@ import {
   useModelCheck,
   useModels,
   usePermissions,
+  useProject,
   useProjectModelBinding,
   useProjects,
   useStartModelCheck,
@@ -107,6 +108,9 @@ export const ModelRegistryPage = () => {
   );
   const modelsQuery = useModels(params, { enabled: canView });
   const projectsQuery = useProjects({ page_size: 100 }, { enabled: canBind && !!bindModel });
+  const projectQuery = useProject(bindProjectId, { enabled: canBind && !!bindModel });
+  const projectVersion =
+    projectQuery.isSuccess && !projectQuery.isFetching ? projectQuery.data.project.version : undefined;
   const bindingQuery = useProjectModelBinding(bindProjectId, { enabled: canBind && !!bindModel });
   const checkReport = useModelCheck(pendingCheck?.modelId, pendingCheck?.checkId, {
     enabled: canManage && !!pendingCheck,
@@ -207,7 +211,11 @@ export const ModelRegistryPage = () => {
   const runCompatibility = async () => {
     if (!canBind || !bindModel || bindProjectId === undefined) return;
     try {
-      const result = await checkCompatibility.mutateAsync({ id: bindModel.id, projectId: bindProjectId });
+      const result = await checkCompatibility.mutateAsync({
+        id: bindModel.id,
+        projectId: bindProjectId,
+        labelMap: labelMapText.trim() ? parseLabelMap(labelMapText) : undefined,
+      });
       setCompatibility(result);
       setLabelMapText((current) =>
         current.trim()
@@ -222,20 +230,23 @@ export const ModelRegistryPage = () => {
     }
   };
 
+  const endpointRevision = compatibility?.compatible ? compatibility.endpoint_revision : undefined;
+
   const submitBinding = async (unbind: boolean) => {
-    if (!canBind || !bindModel || bindProjectId === undefined) return;
-    const labelMap = parseLabelMap(labelMapText);
+    if (!canBind || !bindModel || bindProjectId === undefined || projectVersion == null) return;
     try {
-      await updateBinding.mutateAsync(
-        unbind
-          ? { id: bindProjectId, modelId: null }
-          : {
-              id: bindProjectId,
-              modelId: bindModel.id,
-              labelMap: Object.keys(labelMap).length ? labelMap : undefined,
-              expectedEndpointRevision: compatibility?.endpoint_revision ?? bindModel.version,
-            },
-      );
+      if (unbind) {
+        await updateBinding.mutateAsync({ id: bindProjectId, projectVersion, modelId: null });
+      } else {
+        if (endpointRevision == null) return;
+        await updateBinding.mutateAsync({
+          id: bindProjectId,
+          projectVersion,
+          modelId: bindModel.id,
+          labelMap: parseLabelMap(labelMapText),
+          expectedEndpointRevision: endpointRevision,
+        });
+      }
       notice.success({ message: t(unbind ? "models.unbound" : "models.bindDone") });
       setUnbinding(false);
       setBindModel(undefined);
@@ -540,7 +551,7 @@ export const ModelRegistryPage = () => {
               <Button
                 key="unbind"
                 danger
-                disabled={bindingBusy}
+                disabled={bindingBusy || projectVersion == null}
                 onClick={() => setUnbinding(true)}
                 data-testid="mzs-model-unbind"
               >
@@ -552,12 +563,7 @@ export const ModelRegistryPage = () => {
                 type="primary"
                 onClick={() => submitBinding(false)}
                 loading={updateBinding.isLoading}
-                disabled={
-                  bindProjectId === undefined ||
-                  !bindingQuery.isSuccess ||
-                  bindingBusy ||
-                  compatibility?.compatible === false
-                }
+                disabled={projectVersion == null || !bindingQuery.isSuccess || bindingBusy || endpointRevision == null}
                 data-testid="mzs-model-bind-confirm"
               >
                 {t("models.bindConfirm")}
@@ -588,6 +594,13 @@ export const ModelRegistryPage = () => {
                 action={<Button onClick={() => projectsQuery.refetch()}>{t("common.retry")}</Button>}
               />
             )}
+            {projectQuery.isError && (
+              <Alert
+                type="error"
+                message={errorMessage(projectQuery.error)}
+                action={<Button onClick={() => projectQuery.refetch()}>{t("common.retry")}</Button>}
+              />
+            )}
             {bindingQuery.isError && (
               <Alert
                 type="error"
@@ -607,8 +620,11 @@ export const ModelRegistryPage = () => {
                 id="mzs-model-label-map"
                 rows={3}
                 value={labelMapText}
-                placeholder="车辆=car"
-                onChange={(event) => setLabelMapText(event.target.value)}
+                placeholder="car=车辆"
+                onChange={(event) => {
+                  setLabelMapText(event.target.value);
+                  setCompatibility(undefined);
+                }}
                 data-testid="mzs-model-label-map"
               />
             </Form.Item>
@@ -648,6 +664,7 @@ export const ModelRegistryPage = () => {
           confirmText={t("models.unbind")}
           cancelText={t("common.cancel")}
           loading={updateBinding.isLoading}
+          disabled={projectVersion == null}
           onConfirm={() => submitBinding(true)}
           onCancel={() => setUnbinding(false)}
         >
