@@ -108,6 +108,67 @@ elif scenario == 'old17':
         '0019_stub_menu',
         '0020_merge_gap_ledger',
     ]
+elif scenario == 'old0020':
+    # Simulate the R3 integration history: old 0020_demo_gap_ledger created the
+    # table without applying 0018_demo_gap_ledger, then the branch is upgraded
+    # to the new 0020 merge.
+    (package / '0020_demo_gap_ledger.py').write_text(
+        "from django.db import migrations, models\n"
+        "import django.db.models.deletion\n\n"
+        "class Migration(migrations.Migration):\n"
+        "    dependencies = [('mzs', '0019_stub_menu')]\n"
+        "    operations = [migrations.CreateModel(\n"
+        "        name='DemoGapLedger',\n"
+        "        fields=[\n"
+        "            ('id', models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),\n"
+        "            ('role_id', models.PositiveBigIntegerField(blank=True, null=True)),\n"
+        "            ('model_endpoint_id', models.PositiveBigIntegerField(blank=True, null=True)),\n"
+        "            ('projects', models.JSONField(default=dict)),\n"
+        "            ('approved_members', models.JSONField(default=dict)),\n"
+        "            ('assigned_members', models.JSONField(default=list)),\n"
+        "            ('created_at', models.DateTimeField(auto_now_add=True)),\n"
+        "            ('updated_at', models.DateTimeField(auto_now=True)),\n"
+        "            ('organization', models.OneToOneField(on_delete=django.db.models.deletion.CASCADE, related_name='+', to='organizations.organization')),\n"
+        "        ],\n"
+        "        options={'db_table': 'mzs_demo_gap_ledger'},\n"
+        "    )]\n"
+    )
+    apply('0020_demo_gap_ledger')
+    assert table_sql() is not None
+    assert '0018_demo_gap_ledger' not in applied_mzs()
+    schema_before = table_sql()
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "INSERT INTO organization (title, created_at, updated_at) "
+            "VALUES ('legacy-org', '2026-12-22 00:00:00', '2026-12-22 00:00:00')"
+        )
+        org_id = cursor.lastrowid
+        cursor.execute(
+            "INSERT INTO mzs_demo_gap_ledger "
+            "(organization_id, projects, approved_members, assigned_members, created_at, updated_at) "
+            "VALUES (%s, '{\"gap-red\": 42}', '{\"reviewer\": 7}', '[1]', "
+            "'2026-12-22 00:00:00', '2026-12-22 00:00:00')",
+            [org_id],
+        )
+        ledger_id = cursor.lastrowid
+    (package / '0020_demo_gap_ledger.py').unlink()
+    (package / '0020_merge_gap_ledger.py').write_text(
+        "from django.db import migrations\n\n"
+        "class Migration(migrations.Migration):\n"
+        "    dependencies = [('mzs', '0019_stub_menu'), ('mzs', '0018_demo_gap_ledger')]\n"
+        "    operations = []\n"
+    )
+    apply('0020_merge_gap_ledger')
+    assert table_sql() == schema_before
+    with connection.cursor() as cursor:
+        cursor.execute(
+            'SELECT projects, approved_members, assigned_members FROM mzs_demo_gap_ledger WHERE id = %s',
+            [ledger_id],
+        )
+        row = cursor.fetchone()
+    assert row == ('{"gap-red": 42}', '{"reviewer": 7}', '[1]')
+    assert '0018_demo_gap_ledger' in applied_mzs()
+    assert '0020_merge_gap_ledger' in applied_mzs()
 elif scenario == 'old18':
     apply('0018_demo_gap_ledger')
     schema_before = table_sql()
@@ -149,7 +210,7 @@ print(json.dumps({'scenario': scenario, 'status': 'ok'}))
 
 
 def main():
-    for scenario in ('empty', 'old17', 'old18'):
+    for scenario in ('empty', 'old17', 'old18', 'old0020'):
         tmp = Path(tempfile.mkdtemp(prefix=f'gap-migration-{scenario}-'))
         try:
             result = subprocess.run(

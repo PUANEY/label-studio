@@ -44,3 +44,14 @@ PostgreSQL 还必须传 `--expect-database-host` 和 `--expect-database-port`。
 | 合计 | 4 | 49 |
 
 核对时以三处数字一致为准：首页四卡、`GET /api/mzs/v1/overview` 的返回值、项目列表各行的数据量与已完成数之和。本命令写入的 3 个项目、46 条任务只是总量的一部分，不再单独作为验收基线。
+
+## 2026-12-22 R5 交付根与实例身份契约
+
+- **一个数据库实例独占一个交付根**：`MZS_DELIVERY_ROOT` 只能绑定一个已验证的数据库实例。gap-fill 会在交付根写入 `.root-owner`，同时在数据库 `AccessAudit(action=demo_gap_fill.root_owner)` 写入同一 `root_generation`；两者缺失、身份不符或代次不符时，填充拒绝写入，核销只保留并告警。
+- **共享根必须做实例目录隔离**：若运维上必须共用同一物理目录，必须为每个数据库实例配置独立的 `MZS_DELIVERY_ROOT` 子目录（例如 `<root>/<instance-key>/`），并保证目录属主/权限可验证；不得让两个数据库实例直接指向同一目录。
+- **普通回收不继承 gap 保护**：`mzs_collect_deliveries` 不读取 gap 运行清单，不会继承 gap 核销的实例保护；它只按自身配置根和到期/孤儿规则回收。若发现 `.root-owner` 属于其他实例或无法验证，普通回收会拒绝执行；部署上仍必须保证一个实例一个根。
+- **PostgreSQL 权限要求**：应用数据库角色必须能执行 `pg_control_system()`、`pg_control_checkpoint()` 和 `pg_is_in_recovery()`，以读取 `system_identifier`、timeline 和恢复状态。取不到证据、处于 recovery 副本或身份不完整时，填充拒绝写入，核销/提交确认只保留并告警，不把“查不到 run marker”当成回滚。
+- **SQLite 连接与内存库**：填充和核销在加锁后关闭旧连接并重新打开配置路径，避免配置路径被原子替换后仍使用旧连接核销；内存库按连接绑定，不允许跨连接自动核销。
+- **旧库诊断**：8082 既有演示数据没有 gap ledger 归属时，命令明确拒绝采用并提示需要单独批准的回填计划；R3 已有 ledger 但缺 R4 task map 时，提示 `legacy R3` 与 task-map 回填要求，不猜测任务归属。
+- **快照完整性**：未过期且未撤销的 gap 交付在数据库持久化 `snapshot.json`/`tasks.json` 内容摘要；填充复核会校验摘要，内容被篡改或摘要缺失时拒绝继续。
+- **迁移兼容**：`0018_demo_gap_ledger` 保持原名与原依赖；若数据库已通过旧集成 `0020_demo_gap_ledger` 建好同结构账本表但未应用 `0018_demo_gap_ledger`，迁移会校验表结构、唯一约束与账本行值后原地接续，不删表、不盲目 `--fake`。

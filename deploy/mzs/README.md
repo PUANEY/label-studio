@@ -43,3 +43,7 @@
 应用、dispatcher 和 worker 使用同一个 `MZS_JOB_DEPLOYMENT_EPOCH`，默认为 `1`。需要隔离旧执行代码时，停止旧 dispatcher 和 MZS worker，调高此值后再启动这些进程和应用。保留 PostgreSQL 中的 Job 与 Outbox，dispatcher 会用新 epoch 重派可恢复工作。回滚镜像时也保持 epoch 单调递增。
 
 B2/B4/B5 通过 `mzs.jobs.service.submit` 提交已校验的任务集合，使用 Django 配置 `MZS_JOB_HANDLERS` 将 Job 类型映射到 handler 的导入路径。Handler 接收 `Lease`，在工作边界调用 `checkpoint()`，通过 `publish()` 事务提交业务更新或发布引用。涉及项目或任务门闩的操作应在发布事务中遵循组织 → 项目 → Task → Job 的锁顺序。B3 使用 fixture handler 验证执行路径，生产 handler 随对应业务包接入。
+
+## 交付根与演示补齐实例隔离
+
+`MZS_DELIVERY_ROOT` 必须按数据库实例独占。演示补齐命令会在交付根写 `.root-owner`，并在数据库写同代的 `demo_gap_fill.root_owner` 标记；两者不一致、数据库处于 recovery 副本或实例身份证据不足时，填充拒绝写入，核销只保留并告警。若必须共享物理目录，必须为每个实例配置独立的 `MZS_DELIVERY_ROOT` 子目录并验证目录权限；不要让两个实例指向同一目录。普通 `mzs_collect_deliveries` 不读取 gap 清单，不构成 gap 保护；检测到其他实例的根标记时会拒绝回收。PostgreSQL 应用角色需有 `pg_control_system()`、`pg_control_checkpoint()`、`pg_is_in_recovery()` 执行权限。
