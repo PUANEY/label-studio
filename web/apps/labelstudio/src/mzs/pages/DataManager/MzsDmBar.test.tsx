@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ToastProvider } from "@humansignal/ui";
+import { mzsKeys } from "../../api/hooks";
 import { MzsDmBar } from "./MzsDmBar";
 
 const QUICK_ID = "filter:tasks:completed_at";
@@ -38,7 +39,7 @@ const makeView = (conjunction: string, others: number) => {
     }),
     save: mock(() => undefined),
     isLockedByManager: false,
-    selected: { snapshot: { all: false, included: [] } },
+    selected: { snapshot: { all: false, included: [] as (number | string)[] } },
   };
 };
 
@@ -46,7 +47,13 @@ const I18nModule = await import("../../i18n");
 /** 共享进程里跑多个测试文件：用完恢复初始 locale，避免污染原生英文断言。 */
 const initialLocale = I18nModule.getLocale();
 
-const renderBar = async (view: ReturnType<typeof makeView>, focus?: any, project = {}) => {
+const renderBar = async (
+  view: ReturnType<typeof makeView>,
+  focus?: any,
+  project = {},
+  onCreateDelivery?: (ids: number[]) => void,
+  permissions?: string[],
+) => {
   window.localStorage.setItem("mzs.api.mode", "mock");
   const { resetMock } = await import("../../api");
   resetMock();
@@ -55,11 +62,12 @@ const renderBar = async (view: ReturnType<typeof makeView>, focus?: any, project
 
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const dm = { store: { mode: "explorer", currentView: view, project, taskStore: { total: 3 } }, focus };
+  if (permissions) queryClient.setQueryData(mzsKeys.access, { permissions });
 
   const renderTree = () => (
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
-        <MzsDmBar dm={dm} projectId={45} projectTitle="测试项目" />
+        <MzsDmBar dm={dm} projectId={45} projectTitle="测试项目" onCreateDelivery={onCreateDelivery} />
       </ToastProvider>
     </QueryClientProvider>
   );
@@ -70,6 +78,52 @@ describe("MzsDmBar 快捷筛选", () => {
   afterEach(() => {
     window.localStorage.removeItem("mzs.api.mode");
     I18nModule.setLocale(initialLocale);
+  });
+
+  it("hands off a detached snapshot of explicitly selected task IDs", async () => {
+    const view = makeView("and", 0);
+    view.selected.snapshot.included.push(4, "9");
+    const create = mock(() => undefined);
+    await renderBar(view, undefined, {}, create, ["projects.view", "deliveries.create"]);
+
+    await userEvent.click(await screen.findByTestId("mzs-dm-create-delivery"));
+    view.selected.snapshot.included.push(12);
+    expect(create).toHaveBeenCalledWith([4, 9]);
+  });
+
+  it("offers delivery only for a permitted explicit selection of at most 10000 tasks", async () => {
+    const view = makeView("and", 0);
+    const create = mock(() => undefined);
+    const { rerender, renderTree } = await renderBar(view, undefined, {}, create, [
+      "projects.view",
+      "deliveries.create",
+    ]);
+    expect(screen.queryByTestId("mzs-dm-create-delivery")).toBeNull();
+
+    view.selected.snapshot = { all: true, included: [1] };
+    rerender(renderTree());
+    expect(screen.queryByTestId("mzs-dm-create-delivery")).toBeNull();
+
+    view.selected.snapshot = { all: false, included: Array.from({ length: 10000 }, (_, i) => i + 1) };
+    const allowed = await renderBar(view, undefined, {}, create, ["projects.view", "deliveries.create"]);
+    expect(await screen.findByTestId("mzs-dm-create-delivery")).toBeTruthy();
+    view.selected.snapshot.included.push(10001);
+    allowed.unmount();
+    await renderBar(view, undefined, {}, create, ["projects.view", "deliveries.create"]);
+    expect(screen.queryByTestId("mzs-dm-create-delivery")).toBeNull();
+  });
+
+  it("hides delivery without the capability", async () => {
+    const view = makeView("and", 0);
+    view.selected.snapshot.included.push(4);
+    await renderBar(
+      view,
+      undefined,
+      {},
+      mock(() => undefined),
+      ["tasks.view"],
+    );
+    expect(screen.queryByTestId("mzs-dm-create-delivery")).toBeNull();
   });
 
   it("shows project-wide progress even when the user's queue is empty and the view is filtered", async () => {

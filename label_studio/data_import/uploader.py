@@ -49,15 +49,21 @@ def check_tasks_max_file_size(value):
         )
 
 
+def iter_request_files(files):
+    # Multipart requests can contain several files under the same field name.
+    for _, uploads in files.lists():
+        yield from uploads
+
+
 def check_extensions(files):
-    for filename, file_obj in files.items():
+    for file_obj in iter_request_files(files):
         _, ext = os.path.splitext(file_obj.name)
         if ext.lower() not in settings.SUPPORTED_EXTENSIONS:
             raise ValidationError(f'{ext} extension is not supported')
 
 
 def check_request_files_size(files):
-    total = sum([file.size for _, file in files.items()])
+    total = sum(file.size for file in iter_request_files(files))
 
     check_tasks_max_file_size(total)
 
@@ -197,7 +203,7 @@ def create_file_uploads(user, project, FILES):
     file_upload_ids = []
     check_request_files_size(FILES)
     check_extensions(FILES)
-    for _, file in FILES.items():
+    for file in iter_request_files(FILES):
         file_upload = create_file_upload(user, project, file)
         if file_upload.format_could_be_tasks_list:
             could_be_tasks_list = True
@@ -362,7 +368,7 @@ def load_tasks(request, project, *, staged_uploads=None):
     if len(request.FILES) > 0:
         check_request_files_size(request.FILES)
         check_extensions(request.FILES)
-        for filename, file in request.FILES.items():
+        for file in iter_request_files(request.FILES):
             file_upload = create_file_upload(request.user, project, file, staged_uploads=staged_uploads)
             if file_upload.format_could_be_tasks_list:
                 could_be_tasks_list = True

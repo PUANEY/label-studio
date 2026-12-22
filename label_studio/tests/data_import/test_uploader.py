@@ -4,11 +4,22 @@ from unittest.mock import Mock
 
 import pytest
 from core.utils.io import validate_url_for_ssrf
-from data_import.uploader import check_tasks_max_file_size, load_tasks, tasks_from_url
+from data_import.models import FileUpload
+from data_import.uploader import (
+    check_request_files_size,
+    check_tasks_max_file_size,
+    create_file_uploads,
+    load_tasks,
+    stage_file_uploads,
+    tasks_from_url,
+)
 from django.conf import settings
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.utils.datastructures import MultiValueDict
 from organizations.tests.factories import OrganizationFactory
 from projects.tests.factories import ProjectFactory
 from rest_framework.exceptions import ValidationError
+from rest_framework.test import APIRequestFactory
 from users.tests.factories import UserFactory
 
 pytestmark = pytest.mark.django_db
@@ -113,6 +124,46 @@ class TestUploader:
             message = self._load_with_resolved_ip(project, '198.51.100.0')
             assert 'URL resolves to a reserved network address' not in message
             assert len(message) > 0
+
+
+@pytest.mark.parametrize('async_import', [False, True])
+def test_same_filename_multipart_preserves_both_files(settings, tmp_path, async_import):
+    settings.MEDIA_ROOT = tmp_path
+    organization = OrganizationFactory()
+    project = ProjectFactory(organization=organization)
+    user = organization.created_by
+    request = APIRequestFactory().post(
+        '/import',
+        {
+            'tasks.json': [
+                SimpleUploadedFile('tasks.json', b'[{"data": {"text": "first"}}]'),
+                SimpleUploadedFile('tasks.json', b'[{"data": {"text": "second"}}]'),
+            ],
+        },
+        format='multipart',
+    )
+    request.user = user
+
+    if async_import:
+        upload_ids, _ = create_file_uploads(user, project, request.FILES)
+        tasks, _, _ = FileUpload.load_tasks_from_uploaded_files(project, upload_ids)
+        uploads = list(FileUpload.objects.filter(id__in=upload_ids, project=project))
+    else:
+        with stage_file_uploads() as uploads:
+            tasks, _, _, _, _ = load_tasks(request, project, staged_uploads=uploads)
+
+    assert {task['data']['text'] for task in tasks} == {'first', 'second'}
+    assert len(uploads) == 2
+    assert len({upload.file.name for upload in uploads}) == 2
+    assert all(upload.file.storage.exists(upload.file.name) for upload in uploads)
+
+
+def test_request_size_counts_all_repeated_multipart_parts(settings):
+    settings.TASKS_MAX_FILE_SIZE = 5
+    files = MultiValueDict({'same.txt': [SimpleUploadedFile('same.txt', b'123')] * 2})
+
+    with pytest.raises(ValidationError, match='current size is 6 bytes'):
+        check_request_files_size(files)
 
 
 class TestTasksFileChecks:

@@ -296,12 +296,12 @@ export const ImportPage = ({
       files = [...files]; // they can be array-like object
       const fd = new FormData();
 
-      for (const f of files) {
-        if (!allSupportedExtensions.includes(getFileExtension(f.name))) {
-          onError(new Error(t("native_import.unsupported", { name: f.name })));
+      for (const [index, file] of files.entries()) {
+        if (!allSupportedExtensions.includes(getFileExtension(file.name))) {
+          onError(new Error(t("native_import.unsupported", { name: file.name })));
           return;
         }
-        fd.append(f.name, f);
+        fd.append(`file-${index}`, file);
       }
       return importFilesImmediately(files, fd);
     },

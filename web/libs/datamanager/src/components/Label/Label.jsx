@@ -50,6 +50,7 @@ export const Labeling = injector(
   observer(({ store, loading }) => {
     const lsfRef = useRef();
     const SDK = store?.SDK;
+    const FocusBarView = SDK.appUI?.FocusBar ?? FocusBar;
     const view = store?.currentView;
     const { isExplorerMode } = store;
 
@@ -141,7 +142,7 @@ export const Labeling = injector(
     return (
       <div className={cn("label-view").mod({ loading }).toClassName()}>
         {SDK.focus ? (
-          <FocusBar store={store} />
+          <FocusBarView store={store} />
         ) : (
           SDK.interfaceEnabled("labelingHeader") && (
             <LabelingHeader SDK={SDK} onClick={closeLabeling} isExplorerMode={isExplorerMode} />

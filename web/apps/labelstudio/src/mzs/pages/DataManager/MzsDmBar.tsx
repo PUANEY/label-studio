@@ -9,8 +9,9 @@
 
 import { useEffect, useReducer, useRef, useState } from "react";
 import { observer } from "mobx-react";
-import { Button, useToast, ToastType } from "@humansignal/ui";
-import { PlayIcon, SparkleIcon } from "@phosphor-icons/react";
+import { ToastType, useToast } from "@humansignal/ui";
+import { Button, Tag } from "antd5";
+import { PackageIcon, PlayIcon, SparkleIcon } from "@phosphor-icons/react";
 import { useJob, usePermissions, usePrelabelPolicy } from "../../api/hooks";
 import { mzsRequest } from "../../api";
 import type { Job } from "../../types";
@@ -43,7 +44,7 @@ interface DmView {
   createFilter: () => void;
   save: (options?: { reload?: boolean; interaction?: string }) => unknown;
   isLockedByManager?: boolean;
-  selected?: { snapshot?: { all?: boolean; included?: number[] } };
+  selected?: { snapshot?: { all?: boolean; included?: (number | string)[] } };
 }
 
 /** DM store 里的项目与任务计数（原生 DM 接口返回的精简字段）。 */
@@ -85,12 +86,22 @@ interface MzsDmBarProps {
   dm: DmInstance;
   projectId: number;
   projectTitle: string;
+  onCreateDelivery?: (taskIds: number[]) => void;
 }
 
-export const MzsDmBar = observer(({ dm, projectId, projectTitle }: MzsDmBarProps) => {
-  const { t } = useI18n();
+const getExplicitSelection = (view?: DmView) => {
+  const snapshot = view?.selected?.snapshot;
+  const ids = snapshot && !snapshot.all ? snapshot.included?.map(Number) : undefined;
+  return ids?.every((id) => Number.isSafeInteger(id) && id > 0) ? ids : undefined;
+};
+
+const canDeliverSelection = (ids?: number[]): ids is number[] => !!ids?.length && ids.length <= 10_000;
+
+export const MzsDmBar = observer(({ dm, projectId, projectTitle, onCreateDelivery }: MzsDmBarProps) => {
+  const { t, isZh } = useI18n();
   const toast = useToast();
-  const { has } = usePermissions();
+  const { has, isError } = usePermissions();
+  const canCreateDelivery = !isError && has("projects.view") && has("deliveries.create");
   const canRunPrelabel = has("prelabel.run");
   const [prelabelOpen, setPrelabelOpen] = useState(false);
   const focus = dm.focus;
@@ -239,7 +250,11 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle }: MzsDmBarProps
 
   if (mode !== "explorer") return null;
 
-  const selectedIds = view?.selected?.snapshot?.all ? undefined : view?.selected?.snapshot?.included;
+  const selectedIds = getExplicitSelection(view);
+  const createDelivery = () => {
+    const ids = getExplicitSelection(dm.store?.currentView);
+    if (canCreateDelivery && canDeliverSelection(ids)) onCreateDelivery?.(ids);
+  };
 
   return (
     <>
@@ -249,8 +264,7 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle }: MzsDmBarProps
             <Button
               key={key}
               size="small"
-              look={quick === key ? "filled" : "outlined"}
-              variant={quick === key ? "primary" : "neutral"}
+              type={quick === key ? "primary" : "default"}
               onClick={() => applyQuickFilter(key)}
               aria-pressed={quick === key}
               data-testid={`mzs-dm-filter-${key}`}
@@ -263,34 +277,39 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle }: MzsDmBarProps
         <div className="mzs-dm-bar__actions">
           <Button
             size="small"
+            type="primary"
             onClick={() => store?.startLabelStream?.()}
-            leading={<PlayIcon />}
+            icon={<PlayIcon />}
             data-testid="mzs-dm-start"
           >
             {t("dm.startLabeling")}
           </Button>
           {canRunPrelabel && (
-            <Button
-              size="small"
-              look="outlined"
-              variant="neutral"
-              onClick={openPrelabel}
-              leading={<SparkleIcon />}
-              data-testid="mzs-dm-prelabel"
-            >
+            <Button size="small" onClick={openPrelabel} icon={<SparkleIcon />} data-testid="mzs-dm-prelabel">
               {t("dm.prelabel")}
+            </Button>
+          )}
+          {onCreateDelivery && canCreateDelivery && canDeliverSelection(selectedIds) && (
+            <Button size="small" icon={<PackageIcon />} onClick={createDelivery} data-testid="mzs-dm-create-delivery">
+              {t("deliveries.create")}
             </Button>
           )}
         </div>
 
-        <span className="mzs-dm-bar__stats" data-testid="mzs-dm-stats">
+        {onCreateDelivery && canCreateDelivery && view?.selected?.snapshot?.all && (
+          <Tag>{isZh ? "请逐项勾选要交付的任务" : "Select individual tasks to create a delivery"}</Tag>
+        )}
+        {onCreateDelivery && canCreateDelivery && (selectedIds?.length ?? 0) > 10_000 && (
+          <Tag color="warning">{isZh ? "每次最多交付 10,000 个任务" : "Select at most 10,000 tasks per delivery"}</Tag>
+        )}
+        <Tag className="mzs-dm-bar__stats" data-testid="mzs-dm-stats">
           {t("dm.stats", {
             total: project?.task_count ?? total,
             finished: project?.finished_task_number ?? 0,
             annotations: store?.taskStore?.totalAnnotations ?? project?.annotation_count ?? 0,
             predictions: store?.taskStore?.totalPredictions ?? 0,
           })}
-        </span>
+        </Tag>
       </div>
 
       <PrelabelTriggerModal

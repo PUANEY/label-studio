@@ -6,16 +6,42 @@
  * - 删除前在单元格内二次确认，失败用 DM 的 toast 提示，不阻塞列表。
  */
 
-import { useState } from "react";
+import { useState, type ComponentType, type ReactNode } from "react";
 import { Button, Tooltip } from "@humansignal/ui";
 import { useI18n } from "../../../i18n";
+
+type ActionButtonProps = {
+  action: "label" | "delete" | "confirm" | "cancel";
+  busy?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  "data-testid": string;
+  children: ReactNode;
+};
+
+const DefaultActionButton = ({ action, busy, ...props }: ActionButtonProps) => (
+  <Button
+    {...props}
+    size="smaller"
+    look={action === "confirm" ? "filled" : action === "cancel" ? "outlined" : "ghost"}
+    variant={action === "label" ? "primary" : action === "cancel" ? "neutral" : "negative"}
+    waiting={busy}
+  />
+);
 
 interface RowActionsProps {
   taskId: number | string;
   view: {
     root?: {
       startLabeling?: (item: { id: number | string }, options?: { pushState?: boolean }) => void;
-      SDK?: { hasInterface?: (name: string) => boolean; invoke?: (name: string, params?: unknown) => void };
+      SDK?: {
+        hasInterface?: (name: string) => boolean;
+        invoke?: (name: string, params?: unknown) => void;
+        appUI?: {
+          RowActionButton?: ComponentType<ActionButtonProps>;
+          RowActionTooltip?: ComponentType<{ title: string; children: ReactNode }>;
+        };
+      };
     };
     reload?: (options?: { interaction?: string }) => unknown;
   };
@@ -28,6 +54,8 @@ export const RowActions = ({ taskId, view, api }: RowActionsProps) => {
   const [busy, setBusy] = useState(false);
 
   const root = view.root;
+  const ActionButton = root?.SDK?.appUI?.RowActionButton ?? DefaultActionButton;
+  const ActionTooltip = root?.SDK?.appUI?.RowActionTooltip ?? Tooltip;
   const canLabel = root?.SDK?.hasInterface?.("mzsRowLabel") !== false;
   const canDelete = root?.SDK?.hasInterface?.("mzsRowDelete") === true;
 
@@ -36,10 +64,13 @@ export const RowActions = ({ taskId, view, api }: RowActionsProps) => {
   };
 
   const onDelete = async () => {
-    if (!api.deleteTask) return;
+    if (!api.deleteTask || busy) return;
     setBusy(true);
     try {
-      await api.deleteTask({ taskID: taskId });
+      const result = (await api.deleteTask({ taskID: taskId })) as { error?: string; status?: number } | null;
+      if (result?.error || (result?.status && result.status >= 400)) {
+        throw new Error(result.error ?? String(result.status));
+      }
       setConfirming(false);
       await view.reload?.({ interaction: "filter" });
     } catch (error) {
@@ -55,27 +86,26 @@ export const RowActions = ({ taskId, view, api }: RowActionsProps) => {
   if (confirming) {
     return (
       <div className="flex items-center gap-tightest" data-testid={`mzs-row-confirm-${taskId}`}>
-        <Tooltip title={t("dm.row_actions.delete_hint")}>
-          <Button
-            size="smaller"
-            variant="negative"
-            waiting={busy}
-            onClick={onDelete}
-            data-testid={`mzs-row-delete-confirm-${taskId}`}
-          >
-            {t("dm.row_actions.delete_confirm")}
-          </Button>
-        </Tooltip>
-        <Button
-          size="smaller"
-          look="outlined"
-          variant="neutral"
+        <ActionTooltip title={t("dm.row_actions.delete_hint")}>
+          <span>
+            <ActionButton
+              action="confirm"
+              busy={busy}
+              onClick={onDelete}
+              data-testid={`mzs-row-delete-confirm-${taskId}`}
+            >
+              {t("dm.row_actions.delete_confirm")}
+            </ActionButton>
+          </span>
+        </ActionTooltip>
+        <ActionButton
+          action="cancel"
           disabled={busy}
           onClick={() => setConfirming(false)}
           data-testid={`mzs-row-delete-cancel-${taskId}`}
         >
           {t("dm.row_actions.delete_cancel")}
-        </Button>
+        </ActionButton>
       </div>
     );
   }
@@ -83,20 +113,14 @@ export const RowActions = ({ taskId, view, api }: RowActionsProps) => {
   return (
     <div className="flex items-center gap-tightest" data-testid={`mzs-row-actions-${taskId}`}>
       {canLabel && (
-        <Button size="smaller" look="ghost" variant="primary" onClick={onLabel} data-testid={`mzs-row-label-${taskId}`}>
+        <ActionButton action="label" onClick={onLabel} data-testid={`mzs-row-label-${taskId}`}>
           {t("dm.row_actions.label")}
-        </Button>
+        </ActionButton>
       )}
       {canDelete && (
-        <Button
-          size="smaller"
-          look="ghost"
-          variant="negative"
-          onClick={() => setConfirming(true)}
-          data-testid={`mzs-row-delete-${taskId}`}
-        >
+        <ActionButton action="delete" onClick={() => setConfirming(true)} data-testid={`mzs-row-delete-${taskId}`}>
           {t("dm.row_actions.delete")}
-        </Button>
+        </ActionButton>
       )}
     </div>
   );
