@@ -18,6 +18,14 @@ describe("System Roles permissions drawer", () => {
       if (action === "save") cy.get('[data-testid="mzs-perm-save"]').click();
 
       cy.get(drawer).should("not.be.visible");
+      if (action === "save") {
+        const notice = ".mzs-ant-notification-notice-wrapper";
+        cy.get(notice).should("be.visible");
+        cy.get('[data-testid="mzs-role-create"]').click({ timeout: 1200 });
+        cy.get('[data-testid="mzs-role-modal"]').should("be.visible");
+        cy.get(notice).should("be.visible");
+        cy.get(".mzs-ant-modal-close").click();
+      }
       cy.get(search).click().should("be.focused");
     }
 

@@ -148,7 +148,10 @@ export const RolePermissionsDrawer = ({
     setSaveError(null);
     try {
       await save.mutateAsync({ id: role.id, version: role.version, codes: [...selected] });
-      notice.success({ message: t("system.roles.permissionsSaved", { name: role.name }) });
+      notice.success({
+        message: t("system.roles.permissionsSaved", { name: role.name }),
+        placement: "bottomRight",
+      });
       onOpenChange(false);
     } catch (error) {
       setSaveError(errorMessage(error));
