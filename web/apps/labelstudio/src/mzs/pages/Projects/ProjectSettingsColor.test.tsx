@@ -19,7 +19,8 @@ const I18nModule = await import("../../i18n");
 const ApiProviderModule = await import("../../../providers/ApiProvider");
 const { mzsKeys } = await import("../../api/hooks");
 const { scopeMzsKey } = await import("../../api/keys");
-const { setMode } = await import("../../api");
+const { setMode, resetMock } = await import("../../api");
+const { mockServer } = await import("../../api/mock/store");
 const { ProjectSettingsModal } = await import("./ProjectSettingsModal");
 
 const authState = {
@@ -98,6 +99,8 @@ const installFetch = (state: ProjectState) => {
 const installApi = (state: ProjectState, options?: { deferUpdate?: boolean }) => {
   const calls: NativeCall[] = [];
   let resolveUpdate: (() => void) | undefined;
+  let resolveNative: (() => void) | undefined;
+  let deferNative = false;
   const callApi = mock(async (target: string, targetOptions?: NativeCall["options"]) => {
     calls.push({ target, options: targetOptions });
     if (target === "project") {
@@ -110,7 +113,7 @@ const installApi = (state: ProjectState, options?: { deferUpdate?: boolean }) =>
           response: { code: "SERVICE_UNAVAILABLE", detail: "native detail unavailable" },
         };
       }
-      return {
+      const response = {
         $meta: { ok: true },
         label_config: "<View></View>",
         sampling: "Sequential sampling",
@@ -119,6 +122,13 @@ const installApi = (state: ProjectState, options?: { deferUpdate?: boolean }) =>
         show_collab_predictions: false,
         color: state.color,
       };
+      if (deferNative) {
+        deferNative = false;
+        await new Promise<void>((resolve) => {
+          resolveNative = resolve;
+        });
+      }
+      return response;
     }
     if (target === "updateProject") {
       const body = targetOptions?.body ?? {};
@@ -140,16 +150,26 @@ const installApi = (state: ProjectState, options?: { deferUpdate?: boolean }) =>
     resolveUpdate: () => {
       resolveUpdate?.();
     },
+    resolveNative: () => {
+      resolveNative?.();
+    },
+    setDeferNative: (value: boolean) => {
+      deferNative = value;
+    },
   });
 };
 
 const projectSettingsNativeKey = (projectId: number) =>
   scopeMzsKey([...mzsKeys.project(projectId), "settings"], { organization_id: 1, user_id: 3 });
 
-const renderModal = async (projectId: number, options?: { onClose?: () => void }) => {
-  setMode("real");
+const renderModal = async (
+  projectId: number,
+  options?: { onClose?: () => void; queryClient?: QueryClient; mode?: "real" | "mock" },
+) => {
+  if (options?.mode === "mock") setMode("mock");
+  else setMode("real");
   I18nModule.setLocale("zh-CN");
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = options?.queryClient ?? new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(mzsKeys.access, {
     organization_id: 1,
     user_id: 3,
@@ -170,6 +190,27 @@ const renderModal = async (projectId: number, options?: { onClose?: () => void }
   return { ...view, queryClient };
 };
 
+const renderMockModal = async (projectId: number, options?: { onClose?: () => void; queryClient?: QueryClient }) => {
+  return renderModal(projectId, { ...options, mode: "mock" });
+};
+
+const waitForSaveReady = async () => {
+  await waitFor(() => expect(screen.getByRole("radio", { name: "绿色" })).not.toBeDisabled());
+  await waitFor(() =>
+    expect(screen.getByTestId("mzs-settings-general-save").className).not.toContain("mzs-ant-btn-loading"),
+  );
+};
+
+const expectClearedState = () => {
+  expect(screen.getByTestId("mzs-project-color-custom").getAttribute("data-color")).toBeNull();
+  expect(screen.getByTestId("mzs-project-color-custom").getAttribute("data-checked")).toBeNull();
+  expect(screen.getByTestId("mzs-settings-color-clear")).toBeDisabled();
+  const colorRadios = Array.from(
+    screen.getByTestId("mzs-project-color-picker").querySelectorAll('input[type="radio"]'),
+  );
+  expect(colorRadios.every((radio) => !(radio as HTMLInputElement).checked)).toBe(true);
+};
+
 describe("mzs project settings color real PATCH", () => {
   beforeEach(() => {
     spyOn(AuthProviderModule, "useAuth").mockReturnValue(authState as never);
@@ -180,26 +221,9 @@ describe("mzs project settings color real PATCH", () => {
     window.sessionStorage.clear();
   });
 
-  const waitForSaveReady = async () => {
-    await waitFor(() => expect(screen.getByRole("radio", { name: "绿色" })).not.toBeDisabled());
-    await waitFor(() =>
-      expect(screen.getByTestId("mzs-settings-general-save").className).not.toContain("mzs-ant-btn-loading"),
-    );
-  };
-
   const expectSavedPrompt = async () => {
     expect(await screen.findByText("已保存设置")).toBeTruthy();
     expect(screen.queryByText("请继续编辑")).toBeNull();
-  };
-
-  const expectClearedState = () => {
-    expect(screen.getByTestId("mzs-project-color-custom").getAttribute("data-color")).toBeNull();
-    expect(screen.getByTestId("mzs-project-color-custom").getAttribute("data-checked")).toBeNull();
-    expect(screen.getByTestId("mzs-settings-color-clear")).toBeDisabled();
-    const colorRadios = Array.from(
-      screen.getByTestId("mzs-project-color-picker").querySelectorAll('input[type="radio"]'),
-    );
-    expect(colorRadios.every((radio) => !(radio as HTMLInputElement).checked)).toBe(true);
   };
 
   const expectClearSurvivesRefreshFailure = async (failures: { mzs?: boolean; native?: boolean }) => {
@@ -561,6 +585,170 @@ describe("mzs project settings color real PATCH", () => {
       state.hangMzsDetailGet = false;
       state.hangNativeGet = false;
       globalThis.fetch = fetchControl.original;
+    }
+  });
+});
+
+describe("mzs project settings color request generations", () => {
+  it("ignores a slow native response from an earlier round after a later MZS refresh returns 503", async () => {
+    const state: ProjectState = { color: "#FF750F80", version: 7 };
+    const fetchControl = installFetch(state);
+    const calls = installApi(state);
+    try {
+      const view = await renderModal(44);
+      await screen.findByTestId("mzs-settings-general");
+      await waitForSaveReady();
+
+      // Start a slow native request A while the server still has the legacy colour.
+      calls.setDeferNative(true);
+      let pendingNativeRefresh: Promise<unknown> | undefined;
+      await act(async () => {
+        pendingNativeRefresh = view.queryClient
+          .invalidateQueries({ queryKey: projectSettingsNativeKey(44) })
+          .catch(() => undefined);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(calls.filter((call) => call.target === "project").length).toBeGreaterThanOrEqual(2));
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // The next MZS detail read sees a newer colour and succeeds.
+      state.color = "#9AC422";
+      await act(async () => {
+        await view.queryClient.invalidateQueries({ queryKey: mzsKeys.project(44) });
+      });
+      await waitFor(() => expect(screen.getByRole("radio", { name: "绿色" })).toBeChecked());
+
+      // A later MZS detail refresh fails; then the old native response arrives.
+      state.failMzsDetailGet = 1;
+      await act(async () => {
+        await view.queryClient.invalidateQueries({ queryKey: mzsKeys.project(44) }).catch(() => undefined);
+      });
+      await waitFor(() => expect(state.failMzsDetailGet).toBe(0));
+      await act(async () => {
+        calls.resolveNative();
+        await pendingNativeRefresh;
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(screen.getByTestId("mzs-project-color-custom").getAttribute("data-color")).toBeNull();
+      expect(screen.getByRole("radio", { name: "绿色" })).toBeChecked();
+      expect(screen.getByRole("radio", { name: "橙色" })).not.toBeChecked();
+    } finally {
+      globalThis.fetch = fetchControl.original;
+    }
+  });
+
+  const expectClearSurvivesReopenWithContinuedFailure = async (failure: "native" | "mzs" | "both") => {
+    const state: ProjectState = { color: "#FF750F80", version: 7 };
+    const fetchControl = installFetch(state);
+    const calls = installApi(state);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      const first = await renderModal(44, { queryClient });
+      await screen.findByTestId("mzs-settings-general");
+      await waitForSaveReady();
+
+      if (failure === "native" || failure === "both") state.failNativeGet = 1;
+      if (failure === "mzs" || failure === "both") state.failMzsDetailGet = 1;
+      await userEvent.click(screen.getByTestId("mzs-settings-color-clear"));
+      await userEvent.click(screen.getByTestId("mzs-settings-general-save"));
+      await waitFor(() => expect(calls.filter((call) => call.target === "updateProject")).toHaveLength(1));
+      await waitForSaveReady();
+      await expectClearedState();
+      first.unmount();
+
+      // Reopen with the same QueryClient while the failed GET continues to return 503.
+      if (failure === "native" || failure === "both") state.failNativeGet = 1;
+      if (failure === "mzs" || failure === "both") state.failMzsDetailGet = 1;
+      const second = await renderModal(44, { queryClient });
+      await screen.findByTestId("mzs-settings-general");
+      if (failure === "native" || failure === "both") {
+        await waitFor(() => expect(state.failNativeGet).toBe(0));
+      }
+      if (failure === "mzs" || failure === "both") {
+        await waitFor(() => expect(state.failMzsDetailGet).toBe(0));
+      }
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await waitForSaveReady();
+      await expectClearedState();
+      const cached = queryClient.getQueryData<ProjectDetail>(mzsKeys.project(44));
+      expect(cached?.project.color).toBeNull();
+      expect(cached?.project.version).toBe(8);
+      second.unmount();
+    } finally {
+      globalThis.fetch = fetchControl.original;
+    }
+  };
+
+  it("keeps the cleared colour across reopen on the same QueryClient when native GET keeps returning 503", async () => {
+    await expectClearSurvivesReopenWithContinuedFailure("native");
+  });
+
+  it("keeps the cleared colour across reopen on the same QueryClient when MZS detail GET keeps returning 503", async () => {
+    await expectClearSurvivesReopenWithContinuedFailure("mzs");
+  });
+
+  it("keeps the cleared colour across reopen on the same QueryClient when both GETs keep returning 503", async () => {
+    await expectClearSurvivesReopenWithContinuedFailure("both");
+  });
+});
+
+describe("mzs project settings color mock saves", () => {
+  it("commits the PATCH result before background refresh so consecutive saves use the new version", async () => {
+    resetMock();
+    installApi({ color: null, version: 3 });
+    const originalHandle = mockServer.handle.bind(mockServer);
+    const patchVersions: Array<string | number | undefined> = [];
+    let hangDetail = false;
+    let releaseHang: (() => void) | undefined;
+    const handleSpy = spyOn(mockServer, "handle").mockImplementation((async (
+      method: string,
+      path: string,
+      options?: { ifMatch?: number | string },
+    ) => {
+      if (method === "PATCH" && path === "/projects/44") patchVersions.push(options?.ifMatch);
+      if (hangDetail && method === "GET" && path === "/projects/44") {
+        await new Promise<void>((resolve) => {
+          releaseHang = resolve;
+        });
+      }
+      return originalHandle(method, path, options);
+    }) as typeof mockServer.handle);
+    let view: Awaited<ReturnType<typeof renderMockModal>> | undefined;
+    try {
+      view = await renderMockModal(44);
+      await screen.findByTestId("mzs-settings-general");
+      await waitForSaveReady();
+
+      hangDetail = true;
+      await userEvent.click(screen.getByRole("radio", { name: "绿色" }));
+      await userEvent.click(screen.getByTestId("mzs-settings-general-save"));
+      await waitFor(() => expect(patchVersions).toHaveLength(1));
+      await waitForSaveReady();
+      expect(screen.getByRole("radio", { name: "绿色" })).toBeChecked();
+      expect(screen.getByTestId("mzs-project-color-custom").getAttribute("data-color")).toBeNull();
+
+      // The detail GET is still hung; a second save must use version 4, not 3.
+      await userEvent.click(screen.getByRole("radio", { name: "蓝色" }));
+      await userEvent.click(screen.getByTestId("mzs-settings-general-save"));
+      await waitFor(() => expect(patchVersions).toHaveLength(2));
+      await waitForSaveReady();
+      expect(patchVersions).toEqual([3, 4]);
+      expect(screen.getByRole("radio", { name: "蓝色" })).toBeChecked();
+      expect(screen.getByRole("radio", { name: "绿色" })).not.toBeChecked();
+      expect(view?.queryByText("版本冲突，请刷新后重试")).toBeNull();
+    } finally {
+      hangDetail = false;
+      releaseHang?.();
+      handleSpy.mockRestore();
+      view?.unmount();
     }
   });
 });

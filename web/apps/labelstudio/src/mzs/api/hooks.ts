@@ -3,7 +3,7 @@
  * 写操作成功后失效对应列表；影响权限的写操作同时失效 access（组织级 access_version 变化即重新拉取）。
  */
 
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
 import { getResolvedMode, mzsRequest, resolveMode, subscribeMode } from "./index";
 import { mzsKeys } from "./keys";
@@ -304,16 +304,34 @@ export const useProjects = (params: ProjectListParams, options: { enabled?: bool
     retry: false,
   });
 
-export const useProject = (id: number | undefined, options: { enabled?: boolean; onQueryStart?: () => void } = {}) =>
-  useQuery({
+export const useProject = (
+  id: number | undefined,
+  options: {
+    enabled?: boolean;
+    onQueryStart?: (requestId: number) => void;
+    onQuerySuccess?: (requestId: number) => void;
+    onQueryError?: (requestId: number) => void;
+  } = {},
+) => {
+  const requestSeq = useRef(0);
+  return useQuery({
     queryKey: mzsKeys.project(id ?? 0),
     queryFn: async () => {
-      options.onQueryStart?.();
-      return request<ProjectDetail>("GET", `/projects/${id}`);
+      const requestId = ++requestSeq.current;
+      options.onQueryStart?.(requestId);
+      try {
+        const data = await request<ProjectDetail>("GET", `/projects/${id}`);
+        options.onQuerySuccess?.(requestId);
+        return data;
+      } catch (error) {
+        options.onQueryError?.(requestId);
+        throw error;
+      }
     },
     enabled: (options.enabled ?? true) && id !== undefined,
     retry: false,
   });
+};
 
 /**
  * 创建项目。幂等键由调用方按「提交草稿」持有：同一份内容重试必须复用同一个键，
@@ -351,6 +369,10 @@ export const useUpdateProject = () => {
       }>;
     }) => request<ProjectDetail>("PATCH", `/projects/${id}`, { body: patch, ifMatch: version }),
     onSuccess: (data) => {
+      // Commit the successful PATCH response before refreshing. If a background
+      // GET hangs, the form still keeps the new colour/version and a second save
+      // uses the new version instead of the stale If-Match value.
+      queryClient.setQueryData(mzsKeys.project(data.project.id), data);
       // Do not make mutation completion wait on list/overview/detail refetches;
       // a hung GET must not leave the project form saving forever.
       void invalidateProject(queryClient, data.project.id).catch(() => undefined);
