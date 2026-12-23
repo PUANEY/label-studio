@@ -6,8 +6,8 @@
 import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
 import { getResolvedMode, mzsRequest, resolveMode, subscribeMode } from "./index";
-import { mzsKeys } from "./keys";
-import { applyProjectMutationResult, getProjectColorState } from "./projectColorState";
+import { deriveMzsScope, mzsKeys, projectDetailKey } from "./keys";
+import { applyProjectMutationResult, getProjectColorState, mirrorProjectDetailCache } from "./projectColorState";
 import type {
   AccessInfo,
   Compatibility,
@@ -288,12 +288,19 @@ export const useDeleteSystemMenu = () => {
 
 /* ------------------------------------------------------------------ 项目 */
 
-export const invalidateProject = (queryClient: ReturnType<typeof useQueryClient>, id?: number) => {
+export const invalidateProject = (
+  queryClient: ReturnType<typeof useQueryClient>,
+  id?: number,
+  scope?: { organization_id: number; user_id: number } | null,
+) => {
   const requests = [
     queryClient.invalidateQueries({ queryKey: ["mzs", "projects"] }),
     queryClient.invalidateQueries({ queryKey: mzsKeys.overview }),
   ];
-  if (id !== undefined) requests.push(queryClient.invalidateQueries({ queryKey: mzsKeys.project(id) }));
+  if (id !== undefined) {
+    const effectiveScope = scope ?? deriveMzsScope(queryClient.getQueryData<AccessInfo>(mzsKeys.access)) ?? undefined;
+    requests.push(queryClient.invalidateQueries({ queryKey: projectDetailKey(id, effectiveScope), exact: true }));
+  }
   return Promise.all(requests);
 };
 
@@ -314,14 +321,19 @@ export const useProject = (
     onQueryError?: (requestId: number) => void;
   } = {},
 ) => {
+  const access = useAccess();
+  const scope = deriveMzsScope(access.data);
+  const detailKey = projectDetailKey(id ?? 0, scope);
   const requestSeq = useRef(0);
+  const queryClient = useQueryClient();
   return useQuery({
-    queryKey: mzsKeys.project(id ?? 0),
-    queryFn: async () => {
+    queryKey: detailKey,
+    queryFn: async ({ signal }) => {
       const requestId = ++requestSeq.current;
       options.onQueryStart?.(requestId);
       try {
-        const data = await request<ProjectDetail>("GET", `/projects/${id}`);
+        const data = await request<ProjectDetail>("GET", `/projects/${id}`, { signal });
+        if (id !== undefined) mirrorProjectDetailCache(queryClient, id, scope, data);
         options.onQuerySuccess?.(requestId, data);
         return data;
       } catch (error) {
@@ -369,28 +381,37 @@ export const useUpdateProject = () => {
         sampling: string;
       }>;
       colorStateKey?: string;
-      baseColorRevision?: number;
+      detailKey?: readonly unknown[];
+      scope?: { organization_id: number; user_id: number } | null;
       nativeKey?: readonly unknown[];
     }) => request<ProjectDetail>("PATCH", `/projects/${id}`, { body: patch, ifMatch: version }),
     onSuccess: (data, variables) => {
       // Commit the successful PATCH response before refreshing. If a background
       // GET hangs, the form still keeps the new colour/version and a second save
-      // uses the new version instead of the stale If-Match value. A late PATCH
-      // must not overwrite a colour read or accepted while it was in flight.
-      if (variables.colorStateKey !== undefined && variables.baseColorRevision !== undefined) {
+      // uses the new version instead of the stale If-Match value. Mock responses
+      // carry the server version, so a newer read is never overwritten by an old PATCH.
+      const detailKey =
+        variables.detailKey ??
+        projectDetailKey(
+          data.project.id,
+          variables.scope ?? deriveMzsScope(queryClient.getQueryData<AccessInfo>(mzsKeys.access)),
+        );
+      if (variables.colorStateKey !== undefined) {
         const colorState = getProjectColorState(queryClient, variables.colorStateKey);
         applyProjectMutationResult(queryClient, colorState, {
           projectId: data.project.id,
+          detailKey,
+          scope: variables.scope,
           ...(variables.nativeKey !== undefined ? { nativeKey: variables.nativeKey } : {}),
           data,
-          baseRevision: variables.baseColorRevision,
         });
       } else {
-        queryClient.setQueryData(mzsKeys.project(data.project.id), data);
+        queryClient.setQueryData<ProjectDetail>(detailKey, data);
+        mirrorProjectDetailCache(queryClient, data.project.id, variables.scope, data);
       }
       // Do not make mutation completion wait on list/overview/detail refetches;
       // a hung GET must not leave the project form saving forever.
-      void invalidateProject(queryClient, data.project.id).catch(() => undefined);
+      void invalidateProject(queryClient, data.project.id, variables.scope).catch(() => undefined);
     },
   });
 };
@@ -445,12 +466,14 @@ export const usePrelabelPolicy = (id: number | undefined, options: { enabled?: b
 
 export const useUpdatePrelabelPolicy = () => {
   const queryClient = useQueryClient();
+  const access = useAccess();
+  const scope = deriveMzsScope(access.data);
   return useMutation({
     mutationFn: ({ id, version, policy }: { id: number; version: number; policy: PrelabelPolicyWrite }) =>
       request<PrelabelPolicy>("PUT", `/projects/${id}/prelabel-policy`, { body: policy, ifMatch: version }),
     onSuccess: (_policy, variables) => {
       queryClient.invalidateQueries({ queryKey: mzsKeys.policy(variables.id) });
-      queryClient.invalidateQueries({ queryKey: mzsKeys.project(variables.id) });
+      void invalidateProject(queryClient, variables.id, scope).catch(() => undefined);
     },
   });
 };
@@ -617,6 +640,8 @@ export const useProjectModelBinding = (id: number | undefined, options: { enable
 
 export const useUpdateModelBinding = () => {
   const queryClient = useQueryClient();
+  const access = useAccess();
+  const scope = deriveMzsScope(access.data);
   return useMutation({
     mutationFn: (
       variables: { id: number; projectVersion: number } & (
@@ -637,7 +662,7 @@ export const useUpdateModelBinding = () => {
       }),
     onSuccess: (_binding, variables) => {
       queryClient.invalidateQueries({ queryKey: mzsKeys.binding(variables.id) });
-      queryClient.invalidateQueries({ queryKey: mzsKeys.project(variables.id) });
+      void invalidateProject(queryClient, variables.id, scope).catch(() => undefined);
       queryClient.invalidateQueries({ queryKey: ["mzs", "models"] });
     },
   });
