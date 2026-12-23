@@ -312,6 +312,53 @@ EXPLICIT_PERMISSION_ACTIONS = (
 )
 
 
+def _is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_optional_int(value):
+    return value is None or _is_int(value)
+
+
+def _is_optional_str(value):
+    return value is None or isinstance(value, str)
+
+
+def _is_valid_menu_snapshot(value, *, menu_id=None):
+    """Return True only for a complete menu snapshot with valid field types."""
+    if not isinstance(value, dict):
+        return False
+    if any(field not in value for field in SNAPSHOT_FIELDS):
+        return False
+    if not _is_int(value.get('id')) or value.get('id') <= 0:
+        return False
+    if menu_id is not None and value.get('id') != menu_id:
+        return False
+    if value.get('type') not in ('page', 'directory'):
+        return False
+    if not isinstance(value.get('key'), str) or not value.get('key'):
+        return False
+    if not _is_optional_int(value.get('parent_id')):
+        return False
+    if not isinstance(value.get('title_zh'), str):
+        return False
+    if not isinstance(value.get('title_en'), str):
+        return False
+    if not _is_optional_str(value.get('route_key')):
+        return False
+    if not _is_optional_str(value.get('permission')):
+        return False
+    if not _is_int(value.get('order')):
+        return False
+    if not isinstance(value.get('enabled'), bool):
+        return False
+    if not isinstance(value.get('system'), bool):
+        return False
+    if not _is_int(value.get('version')) or value.get('version') <= 0:
+        return False
+    return True
+
+
 def _model_permission_source_at(AccessAudit, organization_id, menu_id, using, *, at_time=None):
     """Return (source, permission, audit) for the authoritative permission event.
 
@@ -355,17 +402,28 @@ def _model_permission_source_at(AccessAudit, organization_id, menu_id, using, *,
                 latest = ('auto_migration', after.get('permission'), audit)
             continue
         if action in ('menu.create',):
-            if 'permission' in after:
+            if (
+                'permission' in after
+                and _is_valid_menu_snapshot(after, menu_id=menu_id)
+            ):
                 latest = ('explicit', after.get('permission'), audit)
             continue
         if action == 'menu.update':
-            if 'permission' in before and 'permission' in after:
+            if (
+                _is_valid_menu_snapshot(before, menu_id=menu_id)
+                and _is_valid_menu_snapshot(after, menu_id=menu_id)
+            ):
                 if before.get('permission') != after.get('permission'):
                     latest = ('explicit', after.get('permission'), audit)
-            elif not before and 'permission' in after:
+            elif (
+                audit.before is None
+                and 'permission' in after
+                and _is_valid_menu_snapshot(after, menu_id=menu_id)
+            ):
                 # A full pre-migration snapshot recorded as menu.update with no
                 # prior value is authoritative permission evidence, not an
-                # unknown source.
+                # unknown source.  Incomplete records are never authorization
+                # evidence.
                 latest = ('explicit', after.get('permission'), audit)
             continue
         if action == 'menu.migration_review':

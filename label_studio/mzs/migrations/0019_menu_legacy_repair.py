@@ -36,16 +36,6 @@ def repair_legacy_0017_damage(
     else:
         organization_ids = sorted(organization_ids)
 
-    preserve_order_row_ids = set()
-    for organization_id in organization_ids:
-        evaluation = m0018.evaluate_legacy_restore_candidates(
-            apps,
-            schema_editor,
-            organization_id,
-            legacy_applied_at=legacy_applied_at,
-        )
-        preserve_order_row_ids.update(evaluation['trusted_pre_row_ids'])
-
     result = m0018.repair_existing_builtin_menus(
         apps,
         schema_editor,
@@ -53,7 +43,6 @@ def repair_legacy_0017_damage(
         confirmed_model_permission_row_ids=confirmed_model_permission_row_ids,
         organization_ids=organization_ids,
         journal_action='menu.migration_0019_repair',
-        preserve_order_row_ids=preserve_order_row_ids,
         cleanup_resolved_model_permission_reasons=ORIGINAL_REVIEW_REASONS,
     )
 
