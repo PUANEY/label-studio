@@ -29,8 +29,6 @@ def repair_legacy_0017_damage(
     """
     using = schema_editor.connection.alias
     Organization = apps.get_model('organizations', 'Organization')
-    Menu = apps.get_model('mzs', 'Menu')
-    AccessAudit = apps.get_model('mzs', 'AccessAudit')
     if organization_ids is None:
         organization_ids = list(
             Organization.objects.using(using).values_list('pk', flat=True).order_by('pk')
@@ -39,8 +37,6 @@ def repair_legacy_0017_damage(
         organization_ids = sorted(organization_ids)
 
     preserve_order_row_ids = set()
-    pending_review_row_ids = set()
-    restored_row_ids = set()
     for organization_id in organization_ids:
         evaluation = m0018.evaluate_legacy_restore_candidates(
             apps,
@@ -49,11 +45,6 @@ def repair_legacy_0017_damage(
             legacy_applied_at=legacy_applied_at,
         )
         preserve_order_row_ids.update(evaluation['trusted_pre_row_ids'])
-        restored_row_ids.update(evaluation['targets'].keys())
-        restored_row_ids.update(evaluation['prior_auto_row_ids'])
-        pending_review_row_ids.update(
-            item['row_id'] for item in evaluation['reviews']
-        )
 
     result = m0018.repair_existing_builtin_menus(
         apps,
@@ -63,18 +54,12 @@ def repair_legacy_0017_damage(
         organization_ids=organization_ids,
         journal_action='menu.migration_0019_repair',
         preserve_order_row_ids=preserve_order_row_ids,
+        cleanup_resolved_model_permission_reasons=ORIGINAL_REVIEW_REASONS,
     )
 
-    # Clean up stale reviews only for rows that are no longer pending under the
-    # shared determination.  Repeated runs therefore converge without deleting
-    # review records for genuinely unresolved rows.
-    stale = AccessAudit.objects.using(using).filter(
-        organization_id__in=organization_ids,
-        action='menu.migration_review',
-        object_id__in=list(restored_row_ids - pending_review_row_ids),
-        after__reason__in=ORIGINAL_REVIEW_REASONS,
-    )
-    stale.delete()
+    # Stale review cleanup happens inside the per-organization lock in
+    # repair_existing_builtin_menus, only for rows whose model permission was
+    # actually resolved there.
     return result
 
 

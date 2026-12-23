@@ -348,7 +348,10 @@ def _model_permission_source_at(AccessAudit, organization_id, menu_id, using, *,
                 latest = ('explicit', after.get('permission'), audit)
             continue
         if action in AUTO_MIGRATION_ACTIONS:
-            if 'permission' in after:
+            if (
+                'permission' in after
+                and before.get('permission') != after.get('permission')
+            ):
                 latest = ('auto_migration', after.get('permission'), audit)
             continue
         if action in ('menu.create',):
@@ -356,11 +359,13 @@ def _model_permission_source_at(AccessAudit, organization_id, menu_id, using, *,
                 latest = ('explicit', after.get('permission'), audit)
             continue
         if action == 'menu.update':
-            if (
-                'permission' in before
-                and 'permission' in after
-                and before.get('permission') != after.get('permission')
-            ):
+            if 'permission' in before and 'permission' in after:
+                if before.get('permission') != after.get('permission'):
+                    latest = ('explicit', after.get('permission'), audit)
+            elif not before and 'permission' in after:
+                # A full pre-migration snapshot recorded as menu.update with no
+                # prior value is authoritative permission evidence, not an
+                # unknown source.
                 latest = ('explicit', after.get('permission'), audit)
             continue
         if action == 'menu.migration_review':
@@ -491,6 +496,7 @@ def _apply_builtin_upgrade_for_org(
     skip_model_permission_audit_row_ids = set(skip_model_permission_audit_row_ids or [])
     nodes = dict(mapping)
     handled_target_ids = set()
+    resolved_model_permission_row_ids = set()
 
     def apply_target(node, target):
         for field in RESTORABLE_FIELDS:
@@ -562,12 +568,7 @@ def _apply_builtin_upgrade_for_org(
             node.parent_id = expected_parent_id
         if node.pk not in preserve_order_row_ids and node.order != spec['order']:
             node.order = spec['order']
-        if (
-            model_permission_repair == 'audit'
-            and key == 'models'
-            and node.permission == LEGACY_MODEL_PERMISSION
-            and node.pk not in skip_model_permission_audit_row_ids
-        ):
+        if model_permission_repair == 'audit' and key == 'models':
             source, permission = _model_permission_source(
                 AccessAudit, organization_id, node.pk, using
             )
@@ -575,21 +576,27 @@ def _apply_builtin_upgrade_for_org(
                 node.pk in confirmed_model_permission_row_ids
                 or (source == 'default_seed' and permission == LEGACY_MODEL_PERMISSION)
             )
-            if proven_default:
-                node.permission = MODEL_PERMISSION
-            else:
-                reason = (
-                    'model permission has explicit edit/confirmation/rollback history; manual confirmation required'
-                    if source == 'explicit'
-                    else 'model permission source unconfirmed; manual confirmation required'
-                )
-                _record_migration_review(
-                    AccessAudit,
-                    organization_id,
-                    node,
-                    using,
-                    reason,
-                )
+            if node.permission == LEGACY_MODEL_PERMISSION:
+                if node.pk in skip_model_permission_audit_row_ids:
+                    resolved_model_permission_row_ids.add(node.pk)
+                elif proven_default:
+                    node.permission = MODEL_PERMISSION
+                    resolved_model_permission_row_ids.add(node.pk)
+                else:
+                    reason = (
+                        'model permission has explicit edit/confirmation/rollback history; manual confirmation required'
+                        if source == 'explicit'
+                        else 'model permission source unconfirmed; manual confirmation required'
+                    )
+                    _record_migration_review(
+                        AccessAudit,
+                        organization_id,
+                        node,
+                        using,
+                        reason,
+                    )
+            elif node.permission == MODEL_PERMISSION and proven_default:
+                resolved_model_permission_row_ids.add(node.pk)
         changed_fields = [
             field for field in MUTABLE_SNAPSHOT_FIELDS
             if before.get(field) != snapshot_menu(node).get(field)
@@ -640,6 +647,7 @@ def _apply_builtin_upgrade_for_org(
 
     rows = list(Menu.objects.using(using).filter(organization_id=organization_id))
     validate_menu_graph(organization_id, rows)
+    return resolved_model_permission_row_ids
 
 
 def upgrade_builtin_menus(
