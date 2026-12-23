@@ -22,6 +22,7 @@ from mzs.demo_gap_corpus import GAP_CORPORA
 from mzs.demo_gap_manifest import (
     GapFillManifest,
     database_instance_identity,
+    discard_manifest,
     ensure_db_root_owner,
     instance_identity_matches,
     mark_root_owner_committed,
@@ -2416,3 +2417,304 @@ def test_ordinary_collection_preserves_committed_gap_deliveries(instance, settin
     assert delivery_dir.exists()
     for row in delivery_files:
         assert artifact_path(row.storage_key).exists()
+
+
+def test_reconcile_and_collect_keep_foreign_root_owner_without_manifests(instance, settings):
+    from django.core.management.base import CommandError
+    from mzs.demo_gap_manifest import reconcile_manifests
+
+    org, _, _ = instance
+    root = Path(settings.MZS_DELIVERY_ROOT)
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (root / '.mzs-gap-fill-runs').mkdir(mode=0o700, exist_ok=True)
+    current = manifest_database_instance()
+    foreign = dict(current)
+    if current.get('memory'):
+        foreign['connection_token'] = 'foreign-database'
+    elif current.get('vendor') == 'sqlite':
+        foreign['file_id'] = '999:999'
+    else:
+        foreign['database_oid'] = int(current.get('database_oid') or 1) + 1
+        foreign['recovery_generation'] = (
+            f"{current.get('system_id')}:{int(current.get('timeline_id') or 1)}:{foreign['database_oid']}"
+        )
+    write_root_owner(root, identity=foreign, generation='foreign-generation', state='committed')
+
+    result = reconcile_manifests(
+        organization_id=org.pk,
+        database_name=manifest_database_name(),
+        database_vendor=connection.vendor,
+        database_instance=current,
+        connection_refreshed=True,
+    )
+    assert result['scanned'] == 0
+    assert result['warnings']
+    assert read_root_owner(root) is not None
+    assert (root / '.mzs-gap-fill-runs').exists()
+
+    with pytest.raises(CommandError):
+        call_command('mzs_collect_deliveries')
+    assert read_root_owner(root) is not None
+
+
+def test_reconcile_keeps_prepared_root_marker_without_manifest_or_db_owner(instance, settings):
+    from mzs.demo_gap_manifest import reconcile_manifests
+
+    org, _, _ = instance
+    root = Path(settings.MZS_DELIVERY_ROOT)
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    identity = manifest_database_instance()
+    write_root_owner(root, identity=identity, generation='gen-no-manifest', state='prepared')
+    result = reconcile_manifests(
+        organization_id=org.pk,
+        database_name=manifest_database_name(),
+        database_vendor=connection.vendor,
+        database_instance=identity,
+        connection_refreshed=True,
+    )
+    assert result['scanned'] == 0
+    marker = read_root_owner(root)
+    assert marker is not None
+    assert marker['transaction_state'] == 'prepared'
+
+
+def test_discard_on_committed_root_keeps_committed_owner_markers(instance, settings):
+    from mzs.demo_gap_manifest import load_db_root_owner
+
+    org, _, _ = instance
+    fill(org)
+    root = Path(settings.MZS_DELIVERY_ROOT)
+    marker = read_root_owner(root)
+    assert marker is not None and marker['transaction_state'] == 'committed'
+    identity = manifest_database_instance()
+    manifest = GapFillManifest.start(
+        organization_id=org.pk,
+        database_name=manifest_database_name(),
+        database_vendor=connection.vendor,
+        database_instance=identity,
+        root_generation=marker['root_generation'],
+    )
+    key = f'{uuid.uuid4().hex}/snapshot-{uuid.uuid4().hex}/snapshot.json'
+    path = artifact_path(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = b'{"new-run": true}\n'
+    path.write_bytes(content)
+    manifest.register({key: hashlib.sha256(content).hexdigest()})
+
+    result = discard_manifest(
+        org.pk,
+        manifest.data['run_id'],
+        database_instance=identity,
+    )
+    assert result['discarded'] == manifest.data['run_id']
+    assert not path.exists()
+    assert not manifest.path.exists()
+    kept = read_root_owner(root)
+    assert kept is not None and kept['transaction_state'] == 'committed'
+    assert load_db_root_owner(org.pk) is not None
+
+
+def test_sqlite_identity_first_capture_after_atomic_swap_back(instance, tmp_path):
+    import os
+    import sqlite3
+
+    from mzs.demo_gap_manifest import database_instance_identity
+
+    root = tmp_path / 'swap-first-root'
+    root.mkdir(mode=0o700)
+    path = tmp_path / 'db.sqlite3'
+
+    class FakeConnection:
+        vendor = 'sqlite'
+        in_atomic_block = False
+
+        def __init__(self, name):
+            self.settings_dict = {'NAME': str(name)}
+            self.connection = None
+
+        def ensure_connection(self):
+            if self.connection is None:
+                self.connection = sqlite3.connect(str(self.settings_dict['NAME']))
+
+        def cursor(self):
+            self.ensure_connection()
+            return self.connection.cursor()
+
+    def make_db(target):
+        db = sqlite3.connect(str(target))
+        db.execute('CREATE TABLE t (x INTEGER)')
+        db.execute('INSERT INTO t VALUES (1)')
+        db.commit()
+        db.close()
+
+    make_db(path)
+    old_stat = os.stat(path)
+    conn = FakeConnection(path)
+    conn.ensure_connection()
+
+    backup_a = tmp_path / 'db-a.sqlite3'
+    os.rename(path, backup_a)
+    make_db(path)  # B occupies the same path before the first identity read.
+    new_stat = os.stat(path)
+
+    identity = database_instance_identity(conn)
+    assert identity['file_id'] == f'{old_stat.st_dev}:{old_stat.st_ino}'
+    assert identity['file_id'] != f'{new_stat.st_dev}:{new_stat.st_ino}'
+    conn.connection.close()
+
+
+def test_snapshot_replacement_between_conversion_and_digest_is_rejected(instance, monkeypatch):
+    import mzs.demo_gap_builder as builder_module
+
+    org, _, _ = instance
+    baseline = state_snapshot()
+    original_convert = builder_module.artifacts.convert
+
+    def convert_then_replace(delivery, snapshot, work):
+        result = original_convert(delivery, snapshot, work)
+        original_snapshot = Path(work) / 'snapshot'
+        (original_snapshot / 'tasks.json').write_bytes(
+            b'[{"id": 999999, "annotations": []}]'
+        )
+        return result
+
+    monkeypatch.setattr(builder_module.artifacts, 'convert', convert_then_replace)
+    with pytest.raises(Exception, match='snapshot content changed during publish'):
+        fill(org)
+    assert state_snapshot() == baseline
+
+
+def test_0018_rejects_int_primary_key_and_partial_unique_org_index(tmp_path):
+    import importlib.util
+
+    from django.apps import apps as global_apps
+    from django.db import connections
+    from django.db.backends.sqlite3.base import DatabaseWrapper
+    from django.db.migrations.state import ProjectState
+
+    migration_path = Path(__file__).with_name('migrations') / '0018_demo_gap_ledger.py'
+    spec = importlib.util.spec_from_file_location('gap_0018_pk_variants', migration_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    operation = module.Migration.operations[0].database_operations[0]
+
+    db_file = tmp_path / 'pk-variants.sqlite3'
+    settings_dict = dict(connections.databases['default'])
+    settings_dict.update(
+        {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': str(db_file),
+            'OPTIONS': {},
+        }
+    )
+    wrapper = DatabaseWrapper(settings_dict)
+    wrapper.ensure_connection()
+    state = ProjectState.from_apps(global_apps)
+
+    def expect_reject(match):
+        with pytest.raises(ValueError, match=match):
+            with wrapper.schema_editor() as editor:
+                operation.database_forwards('mzs', editor, state, state)
+
+    try:
+        with wrapper.cursor() as cursor:
+            cursor.execute(
+                'CREATE TABLE organization '
+                '(id integer PRIMARY KEY AUTOINCREMENT, title varchar(1000) NOT NULL)'
+            )
+            cursor.execute("INSERT INTO organization (title) VALUES ('legacy-org')")
+            cursor.execute(
+                'CREATE TABLE mzs_demo_gap_ledger ('
+                'id INT NOT NULL PRIMARY KEY, '
+                'organization_id integer NOT NULL REFERENCES organization(id), '
+                'role_id bigint, model_endpoint_id bigint, '
+                "projects text NOT NULL, approved_members text NOT NULL, "
+                "assigned_members text NOT NULL, created_at datetime NOT NULL, "
+                'updated_at datetime NOT NULL, '
+                'CONSTRAINT mzs_demo_gap_ledger_org_uniq UNIQUE (organization_id))'
+            )
+        expect_reject('auto-generate|rowid')
+
+        with wrapper.cursor() as cursor:
+            cursor.execute('DROP TABLE mzs_demo_gap_ledger')
+            cursor.execute(
+                'CREATE TABLE mzs_demo_gap_ledger ('
+                'id integer PRIMARY KEY AUTOINCREMENT NOT NULL, '
+                'organization_id integer NOT NULL REFERENCES organization(id), '
+                'role_id bigint, model_endpoint_id bigint, '
+                "projects text NOT NULL, approved_members text NOT NULL, "
+                "assigned_members text NOT NULL, created_at datetime NOT NULL, "
+                'updated_at datetime NOT NULL)'
+            )
+            cursor.execute(
+                'CREATE UNIQUE INDEX mzs_demo_gap_ledger_org_partial '
+                'ON mzs_demo_gap_ledger (organization_id) '
+                'WHERE organization_id IS NOT NULL'
+            )
+        expect_reject('partial unique')
+    finally:
+        wrapper.close()
+
+
+def test_0018_pg_rejects_no_serial_default_and_partial_unique_org_index(instance):
+    if connection.vendor != 'postgresql':
+        pytest.skip('PostgreSQL-only ledger schema probe')
+
+    import importlib.util
+    from types import SimpleNamespace
+
+    from django.apps import apps as global_apps
+
+    migration_path = Path(__file__).with_name('migrations') / '0018_demo_gap_ledger.py'
+    spec = importlib.util.spec_from_file_location('gap_0018_pg_variants', migration_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    ensure = module.ensure_demo_gap_ledger_table
+
+    probe = 'mzs_demo_gap_ledger_probe'
+    org_table = Organization._meta.db_table
+    q_probe = connection.ops.quote_name(probe)
+    q_org = connection.ops.quote_name(org_table)
+    q_uniq = connection.ops.quote_name('mzs_demo_gap_ledger_probe_org_uniq')
+
+    def create_table(*, unique=True):
+        with connection.cursor() as cursor:
+            cursor.execute(f'DROP TABLE IF EXISTS {q_probe}')
+            unique_sql = f', CONSTRAINT {q_uniq} UNIQUE (organization_id)' if unique else ''
+            cursor.execute(
+                f'CREATE TABLE {q_probe} ('
+                'id serial PRIMARY KEY, '
+                f'organization_id bigint NOT NULL REFERENCES {q_org} (id), '
+                'role_id bigint NULL, model_endpoint_id bigint NULL, '
+                'projects jsonb NOT NULL, approved_members jsonb NOT NULL, '
+                'assigned_members jsonb NOT NULL, '
+                'created_at timestamp with time zone NOT NULL, '
+                'updated_at timestamp with time zone NOT NULL'
+                f'{unique_sql})'
+            )
+
+    def check():
+        ensure(
+            global_apps,
+            SimpleNamespace(connection=connection),
+            table=probe,
+        )
+
+    try:
+        create_table()
+        with connection.cursor() as cursor:
+            cursor.execute(f'ALTER TABLE {q_probe} ALTER COLUMN id DROP DEFAULT')
+        with pytest.raises(ValueError, match='auto-generated'):
+            check()
+
+        create_table(unique=False)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f'CREATE UNIQUE INDEX mzs_demo_gap_ledger_probe_org_partial '
+                f'ON {q_probe} (organization_id) WHERE organization_id IS NOT NULL'
+            )
+        with pytest.raises(ValueError, match='partial unique'):
+            check()
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute(f'DROP TABLE IF EXISTS {q_probe}')

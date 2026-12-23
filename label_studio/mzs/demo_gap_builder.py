@@ -9,6 +9,7 @@ later run never claims a pre-existing row by title, name or key.
 import hashlib
 import json
 import logging
+import shutil
 from datetime import datetime, timedelta, timezone as dt_timezone
 from pathlib import Path
 
@@ -1062,12 +1063,17 @@ class DemoGapBuilder:
                     annotation.pop('prediction', None)
             with (snapshot / 'tasks.json').open('wb') as stream:
                 write_json_array(iter(rows), stream)
-            meta, converted = artifacts.convert(delivery, snapshot, work)
+            # Freeze the exact input consumed by conversion.  A concurrent
+            # replacement of the staging directory between conversion and the
+            # digest calculation must not change what the digest covers; the
+            # post-publish check below still rejects any divergence.
+            frozen_snapshot = work / 'snapshot-frozen'
+            shutil.copytree(snapshot, frozen_snapshot)
+            meta, converted = artifacts.convert(delivery, frozen_snapshot, work)
             files = artifacts.package(delivery, meta, converted, output)
-            # Bind the digest to the exact staging input before publish; a
-            # concurrent restore/replacement after publish must not change the
-            # digest that gets recorded for this delivery.
-            snapshot_digest = snapshot_content_digest(snapshot)
+            # Digest the same frozen input that conversion read, not a later
+            # mutation of the staging directory.
+            snapshot_digest = snapshot_content_digest(frozen_snapshot)
             snapshot_files = self._remember_files(snapshot)
             key = stage_immutable(
                 delivery,

@@ -23,6 +23,12 @@ import shutil
 import sys
 from pathlib import Path
 
+
+def require(condition, detail=''):
+    if not condition:
+        raise AssertionError(detail or 'migration history check failed')
+
+
 worktree = Path(sys.argv[1])
 tmp = Path(sys.argv[2])
 scenario = sys.argv[3]
@@ -83,15 +89,15 @@ from django.db.migrations.executor import MigrationExecutor
 
 connection = connections['default']
 expected_db = (tmp / 'db.sqlite3').resolve()
-assert connection.vendor == 'sqlite', connection.vendor
-assert connection.settings_dict['ENGINE'] == 'django.db.backends.sqlite3', connection.settings_dict
-assert Path(connection.settings_dict['NAME']).resolve() == expected_db, connection.settings_dict
-assert Path(settings.BASE_DATA_DIR).resolve() == data_dir.resolve(), settings.BASE_DATA_DIR
+require(connection.vendor == 'sqlite', connection.vendor)
+require(connection.settings_dict['ENGINE'] == 'django.db.backends.sqlite3', connection.settings_dict)
+require(Path(connection.settings_dict['NAME']).resolve() == expected_db, connection.settings_dict)
+require(Path(settings.BASE_DATA_DIR).resolve() == data_dir.resolve(), settings.BASE_DATA_DIR)
 connection.ensure_connection()
 with connection.cursor() as cursor:
     cursor.execute('PRAGMA database_list')
     main_files = [row[2] for row in cursor.fetchall() if row[1] == 'main']
-assert main_files and Path(main_files[0]).resolve() == expected_db, main_files
+require(main_files and Path(main_files[0]).resolve() == expected_db, main_files)
 
 
 def apply(target):
@@ -115,20 +121,20 @@ def applied_mzs():
 
 if scenario == 'empty':
     apply('0020_merge_gap_ledger')
-    assert table_sql() is not None
-    assert '0018_demo_gap_ledger' in applied_mzs()
-    assert '0020_merge_gap_ledger' in applied_mzs()
+    require(table_sql() is not None, 'ledger table was not created')
+    require('0018_demo_gap_ledger' in applied_mzs(), '0018 was not recorded')
+    require('0020_merge_gap_ledger' in applied_mzs(), '0020 merge was not recorded')
 elif scenario == 'old17':
     apply('0017_menu_directories')
-    assert table_sql() is None
+    require(table_sql() is None, 'ledger table existed before 0018')
     apply('0020_merge_gap_ledger')
-    assert table_sql() is not None
-    assert applied_mzs() == [
+    require(table_sql() is not None, 'ledger table was not created')
+    require(applied_mzs() == [
         '0017_menu_directories',
         '0018_demo_gap_ledger',
         '0019_stub_menu',
         '0020_merge_gap_ledger',
-    ]
+    ], applied_mzs())
 elif scenario == 'old0020':
     # Simulate the R3 integration history: old 0020_demo_gap_ledger created the
     # table without applying 0018_demo_gap_ledger, then the branch is upgraded
@@ -155,8 +161,8 @@ elif scenario == 'old0020':
         "    )]\n"
     )
     apply('0020_demo_gap_ledger')
-    assert table_sql() is not None
-    assert '0018_demo_gap_ledger' not in applied_mzs()
+    require(table_sql() is not None, 'legacy 0020 ledger table missing')
+    require('0018_demo_gap_ledger' not in applied_mzs(), '0018 unexpectedly recorded')
     schema_before = table_sql()
     with connection.cursor() as cursor:
         cursor.execute(
@@ -180,16 +186,16 @@ elif scenario == 'old0020':
         "    operations = []\n"
     )
     apply('0020_merge_gap_ledger')
-    assert table_sql() == schema_before
+    require(table_sql() == schema_before, 'table schema changed unexpectedly')
     with connection.cursor() as cursor:
         cursor.execute(
             'SELECT projects, approved_members, assigned_members FROM mzs_demo_gap_ledger WHERE id = %s',
             [ledger_id],
         )
         row = cursor.fetchone()
-    assert row == ('{"gap-red": 42}', '{"reviewer": 7}', '[1]')
-    assert '0018_demo_gap_ledger' in applied_mzs()
-    assert '0020_merge_gap_ledger' in applied_mzs()
+    require(row == ('{"gap-red": 42}', '{"reviewer": 7}', '[1]'), row)
+    require('0018_demo_gap_ledger' in applied_mzs(), '0018 was not recorded')
+    require('0020_merge_gap_ledger' in applied_mzs(), '0020 merge was not recorded')
 elif scenario == 'old0020_nopk':
     # A deformed legacy table created with CREATE TABLE AS SELECT only gets
     # back its organization unique index.  It has no primary key, no foreign
@@ -223,23 +229,23 @@ elif scenario == 'old0020_nopk':
     try:
         apply('0020_merge_gap_ledger')
     except ValueError as exc:
-        assert 'primary key' in str(exc).lower(), exc
+        require('primary key' in str(exc).lower(), exc)
     else:
         raise AssertionError('incompatible CTAS ledger table was accepted')
-    assert table_sql() == schema_before
+    require(table_sql() == schema_before, 'table schema changed unexpectedly')
     with connection.cursor() as cursor:
         cursor.execute(
             'SELECT id, organization_id, projects, approved_members, assigned_members '
             'FROM mzs_demo_gap_ledger'
         )
         row_after = cursor.fetchone()
-    assert row_after == row_before
-    assert '0018_demo_gap_ledger' not in applied_mzs()
-    assert '0020_merge_gap_ledger' not in applied_mzs()
+    require(row_after == row_before, 'deformed table rows changed')
+    require('0018_demo_gap_ledger' not in applied_mzs(), '0018 was recorded after rejection')
+    require('0020_merge_gap_ledger' not in applied_mzs(), '0020 was recorded after rejection')
 elif scenario == 'old18':
     apply('0018_demo_gap_ledger')
     schema_before = table_sql()
-    assert schema_before is not None
+    require(schema_before is not None, '0018 table missing')
     with connection.cursor() as cursor:
         cursor.execute(
             "INSERT INTO organization (title, created_at, updated_at) "
@@ -255,20 +261,20 @@ elif scenario == 'old18':
         )
         ledger_id = cursor.lastrowid
     apply('0020_merge_gap_ledger')
-    assert table_sql() == schema_before
+    require(table_sql() == schema_before, 'table schema changed unexpectedly')
     with connection.cursor() as cursor:
         cursor.execute(
             'SELECT projects, approved_members, assigned_members FROM mzs_demo_gap_ledger WHERE id = %s',
             [ledger_id],
         )
         row = cursor.fetchone()
-    assert row == (
+    require(row == (
         '{"1": {"inner_ids": [1, 2, 3]}}',
         '{"reviewer": 7}',
         '[1]',
-    )
-    assert '0018_demo_gap_ledger' in applied_mzs()
-    assert '0020_merge_gap_ledger' in applied_mzs()
+    ), row)
+    require('0018_demo_gap_ledger' in applied_mzs(), '0018 was not recorded')
+    require('0020_merge_gap_ledger' in applied_mzs(), '0020 merge was not recorded')
 else:
     raise SystemExit(f'unknown scenario {scenario}')
 connection.close()
@@ -280,12 +286,17 @@ def main():
     for scenario in ('empty', 'old17', 'old18', 'old0020', 'old0020_nopk'):
         tmp = Path(tempfile.mkdtemp(prefix=f'gap-migration-{scenario}-'))
         try:
+            child_env = os.environ.copy()
+            # Do not inherit -O / PYTHONOPTIMIZE: every child check must run.
+            child_env.pop('PYTHONOPTIMIZE', None)
+            child_env.pop('PYTHONOPTIMIZE_', None)
             result = subprocess.run(
                 [sys.executable, '-c', CHILD, str(WORKTREE), str(tmp), scenario],
                 capture_output=True,
                 text=True,
                 timeout=120,
                 check=False,
+                env=child_env,
             )
             if result.returncode != 0:
                 sys.stderr.write(result.stdout)
