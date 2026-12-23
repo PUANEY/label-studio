@@ -1,0 +1,61 @@
+from django.db import migrations
+
+import importlib
+
+m0018 = importlib.import_module('mzs.migrations.0018_model_menu_permission')
+
+
+ORIGINAL_REVIEW_REASONS = (
+    'model permission source unconfirmed; manual confirmation required',
+    'model permission has audit history; manual confirmation required',
+    'model permission has explicit edit/confirmation/rollback history; manual confirmation required',
+)
+
+
+def repair_legacy_0017_damage(
+    apps,
+    schema_editor,
+    *,
+    legacy_applied_at=None,
+    confirmed_mappings=None,
+    confirmed_model_permission_row_ids=None,
+    organization_ids=None,
+):
+    """Idempotent forward repair for databases that already applied old 0018.
+
+    Uses the same evidence/cutoff/restoration determination as 0018 so a
+    repeated run shares the exact same eligibility decision and never replays
+    a restoration over a later edit, manual confirmation, or rollback.
+    """
+    using = schema_editor.connection.alias
+    Organization = apps.get_model('organizations', 'Organization')
+    if organization_ids is None:
+        organization_ids = list(
+            Organization.objects.using(using).values_list('pk', flat=True).order_by('pk')
+        )
+    else:
+        organization_ids = sorted(organization_ids)
+
+    result = m0018.repair_existing_builtin_menus(
+        apps,
+        schema_editor,
+        legacy_applied_at=legacy_applied_at,
+        confirmed_model_permission_row_ids=confirmed_model_permission_row_ids,
+        organization_ids=organization_ids,
+        journal_action='menu.migration_0019_repair',
+        cleanup_resolved_model_permission_reasons=ORIGINAL_REVIEW_REASONS,
+    )
+
+    # Stale review cleanup happens inside the per-organization lock in
+    # repair_existing_builtin_menus, only for rows whose model permission was
+    # actually resolved there.
+    return result
+
+
+class Migration(migrations.Migration):
+    # Deliberately unchanged: independent leaf structure for 三金's integration
+    # merge with the data-completion branch.
+    dependencies = [('mzs', '0018_model_menu_permission')]
+    operations = [
+        migrations.RunPython(repair_legacy_0017_damage, migrations.RunPython.noop),
+    ]

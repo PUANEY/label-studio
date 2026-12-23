@@ -43,3 +43,11 @@ export const scopeMzsKey = <Tail extends readonly unknown[]>(key: readonly ["mzs
   if (!scope) return key;
   return ["mzs", "scope", scope.organization_id, scope.user_id, ...key.slice(1)] as const;
 };
+
+/**
+ * Project detail key scoped by the account/organization that initiated the read.
+ * The legacy `["mzs", "project", id]` prefix is kept so broad invalidations still
+ * reach the active detail query, while the scope suffix prevents cross-scope reads.
+ */
+export const projectDetailKey = (id: number, scope?: MzsScope | null) =>
+  scope ? (["mzs", "project", id, "scope", scope.organization_id, scope.user_id] as const) : mzsKeys.project(id);

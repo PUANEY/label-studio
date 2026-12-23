@@ -110,6 +110,7 @@ export interface ProjectNativeFields {
   show_instruction?: boolean;
   expert_instruction?: string;
   show_collab_predictions?: boolean;
+  color?: string | null;
 }
 
 export type PrelabelTrigger = "import_sync" | "manual" | "on_open";

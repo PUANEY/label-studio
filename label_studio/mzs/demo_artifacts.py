@@ -39,15 +39,38 @@ def read_file(name, *, parent):
         return digest, identity
 
 
-def remember_files(registered, source):
-    # Capture the exact staged files before rename, but register them only after rename succeeds.
-    with directory(source) as fd:
-        digests = {name: read_file(name, parent=fd)[0] for name in os.listdir(fd)}
+class RememberedFiles:
+    """Capture staged file digests before publish and persist them in both phases."""
 
-    def renamed(key):
-        registered.update({f'{key}/{name}': digest for name, digest in digests.items()})
+    def __init__(self, registered, source, *, on_registered=None, on_prepublish=None):
+        with directory(source) as fd:
+            self.digests = {name: read_file(name, parent=fd)[0] for name in os.listdir(fd)}
+        self.registered = registered
+        self.on_registered = on_registered
+        self.on_prepublish = on_prepublish
 
-    return renamed
+    def _values(self, key):
+        return {f'{key}/{name}': digest for name, digest in self.digests.items()}
+
+    def prepublish(self, key):
+        values = self._values(key)
+        if self.on_prepublish is not None:
+            self.on_prepublish(values)
+
+    def __call__(self, key):
+        values = self._values(key)
+        self.registered.update(values)
+        if self.on_registered is not None:
+            self.on_registered(values)
+
+
+def remember_files(registered, source, *, on_registered=None, on_prepublish=None):
+    return RememberedFiles(
+        registered,
+        source,
+        on_registered=on_registered,
+        on_prepublish=on_prepublish,
+    )
 
 
 def _group_files(files):

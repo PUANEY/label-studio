@@ -30,12 +30,16 @@ def staging():
     return tempfile.TemporaryDirectory(prefix="staging-", dir=root())
 
 
-def stage_immutable(delivery, name, directory, *, on_renamed=None):
+def stage_immutable(delivery, name, directory, *, on_renamed=None, on_prepublish=None):
     key = f"{delivery.id.hex}/{name}-{uuid4().hex}"
     target = artifact_path(key)
     for path in directory.iterdir():
         with path.open("rb") as stream:
             os.fsync(stream.fileno())
+    if on_prepublish is not None:
+        # Write-ahead registration: a hard interrupt after rename but before
+        # on_renamed still leaves a durable key/digest record for reconciliation.
+        on_prepublish(key)
     created_parent = False
     try:
         target.parent.mkdir(mode=0o700)

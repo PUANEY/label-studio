@@ -4,6 +4,7 @@
  */
 
 import { DEFAULT_MENU_TREE, DEFAULT_ROLE_PERMISSIONS, PERMISSION_CODES } from "../../access/catalog";
+import { PROJECT_COLOR_PRESETS } from "../../components/ProjectColor/project-color-presets";
 import type {
   AccessInfo,
   Delivery,
@@ -22,16 +23,7 @@ import type {
 export const MOCK_TODAY = "2026-12-15";
 export const MOCK_TIMEZONE = "Asia/Shanghai";
 export const MOCK_ORG_ID = 1;
-const MOCK_PROJECT_COLORS = [
-  "#FDFDFC",
-  "#FF4C25",
-  "#FF750F",
-  "#ECB800",
-  "#9AC422",
-  "#34988D",
-  "#617ADA",
-  "#CC6FBE",
-] as const;
+const MOCK_PROJECT_COLORS = PROJECT_COLOR_PRESETS.map((preset) => preset.value);
 
 export const MOCK_PROJECTS: ProjectSummary[] = [
   {

@@ -260,6 +260,76 @@ class TestProjectOrganizationIsReadOnly(APITestCase):
         assert response.json()['organization'] == self.own_organization.id
 
 
+class TestProjectColorAPI(APITestCase):
+    """Native project PATCH accepts clear, six-digit and legacy eight-digit colours."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.project = ProjectFactory(color='#FF750F80')
+        cls.user = cls.project.created_by
+
+    def setUp(self):
+        self.client.force_authenticate(user=self.user)
+
+    def test_rename_without_color_preserves_existing_eight_digit_hex(self):
+        response = self.client.patch(
+            f'/api/projects/{self.project.id}/', {'title': 'Renamed project'}, format='json'
+        )
+
+        assert response.status_code == 200, response.content
+        assert response.json()['color'] == '#FF750F80'
+        self.project.refresh_from_db()
+        assert self.project.color == '#FF750F80'
+
+        reread = self.client.get(f'/api/projects/{self.project.id}/')
+        assert reread.status_code == 200
+        assert reread.json()['color'] == '#FF750F80'
+
+    def test_patch_accepts_six_and_eight_digit_hex(self):
+        for color in ('#0A1b2C', '#ff750f80'):
+            with self.subTest(color=color):
+                response = self.client.patch(
+                    f'/api/projects/{self.project.id}/', {'color': color}, format='json'
+                )
+
+                assert response.status_code == 200, response.content
+                assert response.json()['color'] == color
+                self.project.refresh_from_db()
+                assert self.project.color == color
+
+    def test_clear_color_accepts_null_and_reread_remains_clear(self):
+        response = self.client.patch(
+            f'/api/projects/{self.project.id}/', {'color': None}, format='json'
+        )
+
+        assert response.status_code == 200, response.content
+        assert response.json()['color'] is None
+        self.project.refresh_from_db()
+        assert self.project.color is None
+
+        reread = self.client.get(f'/api/projects/{self.project.id}/')
+        assert reread.status_code == 200
+        assert reread.json()['color'] is None
+
+        renamed = self.client.patch(
+            f'/api/projects/{self.project.id}/', {'title': 'After clear'}, format='json'
+        )
+        assert renamed.status_code == 200, renamed.content
+        self.project.refresh_from_db()
+        assert self.project.color is None
+
+    def test_rejects_invalid_color_formats_without_changing_stored_color(self):
+        for color in ('#FFF', '#FF750F8', '#GG750F', '#+1234567', '#1234_567', '#１２３４５６７８', 'red', ''):
+            with self.subTest(color=color):
+                response = self.client.patch(
+                    f'/api/projects/{self.project.id}/', {'color': color}, format='json'
+                )
+
+                assert response.status_code == 400
+                self.project.refresh_from_db()
+                assert self.project.color == '#FF750F80'
+
+
 class TestProjectTitleLength(APITestCase):
     """UTC-1785: project titles can be up to PROJECT_TITLE_MAX_LEN (100) characters"""
 

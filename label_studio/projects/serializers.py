@@ -1,5 +1,6 @@
 """This file and its contents are licensed under the Apache License 2.0. Please see the included NOTICE for copyright information and LICENSE for a copy of the license."""
 
+import re
 from decimal import Decimal
 
 import bleach
@@ -293,14 +294,12 @@ class ProjectSerializer(FlexFieldsModelSerializer):
         return cache[organization_id]
 
     def validate_color(self, value):
-        # color : "#FF4C25"
-        if value.startswith('#') and len(value) == 7:
-            try:
-                int(value[1:], 16)
-                return value
-            except ValueError:
-                pass
-        raise serializers.ValidationError('Color must be in "#RRGGBB" format')
+        # color: "#FF4C25" or "#FF750F80" (6/8 ASCII hex digits); None clears the colour.
+        if value is None:
+            return None
+        if isinstance(value, str) and re.fullmatch(r'#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?', value):
+            return value
+        raise serializers.ValidationError('Color must be in "#RRGGBB" or "#RRGGBBAA" format')
 
     def validate_control_weights(self, value):
         if not value:
@@ -318,6 +317,7 @@ class ProjectSerializer(FlexFieldsModelSerializer):
             'memberships': {'required': False},
             'title': {'required': False},
             'created_by': {'required': False},
+            'color': {'required': False, 'allow_null': True, 'allow_blank': True},
         }
         fields = [
             'id',
