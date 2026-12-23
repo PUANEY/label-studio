@@ -4,10 +4,17 @@ The journal lets the outer management command compensate every file staged by a 
 and leaves a reconcilable manifest if the process is interrupted before cleanup.
 """
 
+import ctypes
+import ctypes.util
 import json
 import logging
 import os
+import sqlite3
+import struct
+import sys
 import secrets
+import stat
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -15,10 +22,11 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from django.core.management.base import CommandError
-from django.db import connection
+from django.db import connection, DatabaseError, transaction
 from mzs.demo_artifacts import remove_artifacts
 from mzs.delivery.storage import root
 from mzs.demo_gap_lock import (
+    acquire_pg_transaction_lock,
     gap_advisory_key,
     gap_fill_lock,
     acquire_pg_session_lock,
@@ -165,13 +173,197 @@ def _postgres_identity(db_connection):
     return identity
 
 
+def _sqlite_open_file_descriptors():
+    """Return [(fd, 'dev:inode')] for open SQLite database files in this process."""
+    fd_dir = Path('/proc/self/fd') if os.path.exists('/proc/self/fd') else Path('/dev/fd')
+    try:
+        names = os.listdir(fd_dir)
+    except OSError:
+        return []
+    candidates = []
+    for name in names:
+        try:
+            fd = int(name)
+        except ValueError:
+            continue
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            header = os.pread(fd, 16, 0)
+        except OSError:
+            continue
+        if header != b'SQLite format 3\x00':
+            continue
+        candidates.append((fd, f'{st.st_dev}:{st.st_ino}'))
+    return candidates
+
+
+def _macho_main_symbol_address(symbol_name):
+    """Resolve a static symbol from the main Mach-O executable (cached by caller)."""
+    if sys.platform != 'darwin':
+        return None
+    try:
+        libc = ctypes.CDLL(None)
+        libc._dyld_get_image_header.argtypes = [ctypes.c_uint32]
+        libc._dyld_get_image_header.restype = ctypes.c_void_p
+        header = libc._dyld_get_image_header(0)
+        data = open(os.path.realpath(sys.executable), 'rb').read()
+        (magic, _cputype, _cpusubtype, _filetype, ncmds,
+         _sizeofcmds, _flags, _reserved) = struct.unpack_from('<IIIIIIII', data, 0)
+        if magic != 0xFEEDFACF:
+            return None
+        offset = 32
+        symtab = None
+        text_vmaddr = None
+        for _ in range(ncmds):
+            cmd, cmdsize = struct.unpack_from('<II', data, offset)
+            if cmd == 0x19:  # LC_SEGMENT_64
+                segname = data[offset + 8:offset + 24].split(b'\x00', 1)[0].decode('ascii', 'replace')
+                vmaddr = struct.unpack_from('<Q', data, offset + 24)[0]
+                if segname == '__TEXT':
+                    text_vmaddr = vmaddr
+            elif cmd == 0x2:  # LC_SYMTAB
+                symtab = struct.unpack_from('<IIII', data, offset + 8)
+            offset += cmdsize
+        if not symtab or text_vmaddr is None:
+            return None
+        symoff, nsyms, stroff, _strsize = symtab
+        for index in range(nsyms):
+            n_strx, _n_type, _n_sect, _n_desc, n_value = struct.unpack_from(
+                '<IBBHQ', data, symoff + index * 16
+            )
+            if not n_strx:
+                continue
+            end = data.find(b'\x00', stroff + n_strx)
+            if end < 0:
+                continue
+            name = data[stroff + n_strx:end].decode('ascii', 'replace')
+            if name == symbol_name:
+                return header - text_vmaddr + n_value
+    except Exception:
+        return None
+    return None
+
+
+_SQLITE_FILE_CONTROL = None
+_SQLITE_FILE_CONTROL_LOOKED_UP = False
+
+
+def _sqlite_file_control_function():
+    """Return a callable sqlite3_file_control with the matching runtime library."""
+    global _SQLITE_FILE_CONTROL, _SQLITE_FILE_CONTROL_LOOKED_UP
+    if _SQLITE_FILE_CONTROL_LOOKED_UP:
+        return _SQLITE_FILE_CONTROL
+    _SQLITE_FILE_CONTROL_LOOKED_UP = True
+    for loader in (
+        lambda: ctypes.CDLL(None),
+        lambda: ctypes.CDLL(ctypes.util.find_library('sqlite3')),
+    ):
+        try:
+            library = loader()
+            if not hasattr(library, 'sqlite3_file_control'):
+                continue
+            if hasattr(library, 'sqlite3_libversion'):
+                library.sqlite3_libversion.restype = ctypes.c_char_p
+                runtime = library.sqlite3_libversion()
+                expected = getattr(sqlite3, 'sqlite_version', None)
+                if expected and runtime and runtime.decode('ascii', 'replace') != expected:
+                    # A different libsqlite3 instance than the one backing the
+                    # sqlite3 module; passing a sqlite3* to it is unsafe.
+                    continue
+            function = library.sqlite3_file_control
+            function.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_char_p,
+                ctypes.c_int,
+                ctypes.c_void_p,
+            ]
+            function.restype = ctypes.c_int
+            _SQLITE_FILE_CONTROL = function
+            return _SQLITE_FILE_CONTROL
+        except Exception:
+            continue
+    if sys.platform == 'darwin':
+        address = _macho_main_symbol_address('_sqlite3_file_control')
+        if address:
+            try:
+                _SQLITE_FILE_CONTROL = ctypes.CFUNCTYPE(
+                    ctypes.c_int,
+                    ctypes.c_void_p,
+                    ctypes.c_char_p,
+                    ctypes.c_int,
+                    ctypes.c_void_p,
+                )(address)
+            except Exception:
+                _SQLITE_FILE_CONTROL = None
+    return _SQLITE_FILE_CONTROL
+
+
+def _sqlite_handle_file_id(raw_connection):
+    """Read the SQLite file descriptor bound to a live sqlite3 connection.
+
+    Python does not expose the sqlite3 connection's fd publicly.  Use the
+    connection's sqlite3 handle and SQLITE_FCNTL_FILE_POINTER to locate the
+    actual Unix fd, then bind identity to fstat(dev:inode) of that fd.  This
+    distinguishes two live handles to different database files even when both
+    have the same configured path after an atomic swap.
+    """
+    if sys.implementation.name != 'cpython' or ctypes is None:
+        return None
+    if not isinstance(raw_connection, sqlite3.Connection):
+        return None
+    try:
+        candidates = _sqlite_open_file_descriptors()
+        if not candidates:
+            return None
+        by_fd = {fd: file_id for fd, file_id in candidates}
+        if len(by_fd) == 1:
+            # The only open SQLite file in the process must be this connection's
+            # file (ensure_connection has already run).
+            return next(iter(by_fd.values()))
+        ptr_size = ctypes.sizeof(ctypes.c_void_p)
+        object_addr = id(raw_connection)
+        db_ptr = ctypes.c_void_p.from_address(object_addr + 2 * ptr_size).value
+        if not db_ptr:
+            return None
+        function = _sqlite_file_control_function()
+        if function is None:
+            return None
+        file_ptr = ctypes.c_void_p()
+        rc = function(
+            db_ptr,
+            b'main',
+            7,  # SQLITE_FCNTL_FILE_POINTER
+            ctypes.cast(ctypes.byref(file_ptr), ctypes.c_void_p),
+        )
+        if rc != 0 or not file_ptr.value:
+            return None
+        # unixFile stores the integer fd in the first 64 bytes of sqlite3_file.
+        # Find the value that matches a live SQLite fd in this process.
+        matches = set()
+        for offset in range(0, 64, 4):
+            try:
+                value = ctypes.c_int32.from_address(file_ptr.value + offset).value
+            except Exception:
+                break
+            if value in by_fd:
+                matches.add(value)
+        if len(matches) == 1:
+            return by_fd[next(iter(matches))]
+    except Exception:
+        return None
+    return None
+
+
 def _sqlite_database_instance_identity(db_connection):
     """Bind SQLite identity to the open connection handle, not just the path.
 
     ``stat(path)`` alone is wrong after an atomic swap: an already-open handle
-    still points at the old inode while the path points at the new file.  Cache
-    the identity on the Django wrapper together with the live sqlite3 handle;
-    a handle swap (or explicit reconnect) forces a fresh stat.
+    still points at the old inode while the path points at the new file.  Read
+    the identity from the actual open SQLite file descriptor and cache it on
+    the Django wrapper together with the live sqlite3 handle; a handle swap
+    (or explicit reconnect) forces a fresh lookup.
     """
     db_connection.ensure_connection()
     raw = getattr(db_connection, 'connection', None)
@@ -181,9 +373,9 @@ def _sqlite_database_instance_identity(db_connection):
     name = str(db_connection.settings_dict['NAME'])
     live_path = _sqlite_connection_path(db_connection)
     if live_path:
-        path, file_id = _sqlite_target(live_path)
+        path, path_file_id = _sqlite_target(live_path)
     else:
-        path, file_id = _sqlite_target(name)
+        path, path_file_id = _sqlite_target(name)
     if path is None:
         token = getattr(db_connection, '_mzs_gap_connection_token', None)
         if token is None:
@@ -200,13 +392,29 @@ def _sqlite_database_instance_identity(db_connection):
             'connection_token': token,
         }
     else:
-        identity = {'vendor': 'sqlite', 'database': path, 'complete': bool(file_id)}
+        file_id = _sqlite_handle_file_id(raw)
         if file_id:
-            identity['file_id'] = file_id
-    try:
-        setattr(db_connection, '_mzs_gap_sqlite_identity', {'raw': raw, 'identity': dict(identity)})
-    except Exception:
-        pass
+            identity = {
+                'vendor': 'sqlite',
+                'database': path,
+                'complete': True,
+                'file_id': file_id,
+            }
+        else:
+            # Keep the path evidence for diagnostics/unit callers, but mark the
+            # identity incomplete so no destructive path can rely on it.
+            identity = {'vendor': 'sqlite', 'database': path, 'complete': False}
+            if path_file_id:
+                identity['file_id'] = path_file_id
+            identity['identity_error'] = (
+                'Could not bind the SQLite identity to the actual open connection handle; '
+                'refusing destructive cleanup based on path stat alone.'
+            )
+    if identity.get('complete') is not False:
+        try:
+            setattr(db_connection, '_mzs_gap_sqlite_identity', {'raw': raw, 'identity': dict(identity)})
+        except Exception:
+            pass
     return identity
 
 
@@ -586,6 +794,137 @@ def ensure_db_root_owner(organization_id, identity, generation):
     )
 
 
+def _legacy_pg_owner_identity_matches(stored, current):
+    """Match an R5 PG owner identity to the current independently verified one.
+
+    R5 recorded system_id/timeline/recovery_generation without database_oid.  It
+    is safe to upgrade only when every field it did record agrees with the
+    current writer identity; this never treats a same-name rebuild as equal.
+    """
+    if not isinstance(stored, dict) or not isinstance(current, dict):
+        return False
+    if stored.get('vendor') != 'postgresql' or current.get('vendor') != 'postgresql':
+        return False
+    if stored.get('database_oid') is not None:
+        return False
+    if not stored.get('system_id') or stored.get('system_id') != current.get('system_id'):
+        return False
+    if not current.get('database_oid') or not current.get('recovery_generation'):
+        return False
+    if stored.get('database') != current.get('database'):
+        return False
+    if (stored.get('host') or '') != (current.get('host') or ''):
+        return False
+    try:
+        if int(stored.get('port') or 0) != int(current.get('port') or 0):
+            return False
+    except (TypeError, ValueError):
+        return False
+    if stored.get('in_recovery') is True or current.get('in_recovery') is True:
+        return False
+    current_timeline = current.get('timeline_id')
+    stored_timeline = stored.get('timeline_id')
+    if stored_timeline is not None:
+        try:
+            if int(stored_timeline) != int(current_timeline or 0):
+                return False
+        except (TypeError, ValueError):
+            return False
+    stored_generation = stored.get('recovery_generation')
+    if stored_generation:
+        parts = str(stored_generation).split(':')
+        if len(parts) != 2:
+            return False
+        if parts[0] != str(current.get('system_id')) or parts[1] != str(current_timeline):
+            return False
+    elif stored_timeline is None:
+        return False
+    return True
+
+
+def _migrate_legacy_pg_root_owner(organization_id, root_path, identity):
+    from mzs.access.models import AccessAudit
+
+    if not instance_reconcile_ready(identity) or identity.get('vendor') != 'postgresql':
+        return False
+    try:
+        root_marker = read_root_owner(root_path)
+    except CommandError:
+        return False
+    db_marker = load_db_root_owner(organization_id)
+    if not isinstance(root_marker, dict) or not isinstance(db_marker, dict):
+        return False
+    generation = root_marker.get('root_generation')
+    if not generation or db_marker.get('root_generation') != generation:
+        return False
+    root_identity = root_marker.get('database_instance')
+    db_identity = db_marker.get('database_instance')
+    root_legacy = _legacy_pg_owner_identity_matches(root_identity, identity)
+    db_legacy = _legacy_pg_owner_identity_matches(db_identity, identity)
+    root_current = instance_identity_matches(root_identity, identity)
+    db_current = instance_identity_matches(db_identity, identity)
+    if not ((root_legacy and db_legacy) or (root_current and db_legacy) or (root_legacy and db_current)):
+        return False
+    row = (
+        AccessAudit.objects.select_for_update()
+        .filter(organization_id=organization_id, action=ROOT_OWNER_ACTION, object_id=0)
+        .order_by('pk')
+        .first()
+    )
+    if row is None or not isinstance(row.after, dict):
+        return False
+    if row.after.get('root_generation') != generation:
+        return False
+    row_identity = row.after.get('database_instance')
+    row_legacy = _legacy_pg_owner_identity_matches(row_identity, identity)
+    row_current = instance_identity_matches(row_identity, identity)
+    if not (row_legacy or row_current):
+        return False
+    old_root = dict(root_marker)
+    new_root = dict(root_marker)
+    new_root['database_instance'] = dict(identity)
+    new_after = dict(row.after)
+    new_after['database_instance'] = dict(identity)
+    new_after['root_generation'] = generation
+    root_changed = not root_current
+    db_changed = not row_current
+    try:
+        if root_changed:
+            _atomic_write(root_owner_path(root_path), new_root)
+        if db_changed:
+            row.after = new_after
+            row.save(update_fields=['after'])
+    except Exception:
+        try:
+            if root_changed:
+                _atomic_write(root_owner_path(root_path), old_root)
+        except Exception:
+            pass
+        raise
+    if root_changed or db_changed:
+        logger.warning(
+            'Migrated legacy R5 PostgreSQL delivery-root owner pair to database_oid identity '
+            'for organization %s generation %s.',
+            organization_id,
+            generation,
+        )
+    return True
+
+
+def migrate_legacy_pg_root_owner(organization_id, root_path, identity):
+    """Explicitly upgrade a matching R5 PG disk+DB owner pair to the R6 identity.
+
+    Both markers must exist, carry the same root generation, and independently
+    match the current verified writer on every field R5 recorded.  The pair is
+    rewritten with the current OID/recovery-generation identity while preserving
+    root generation and root ownership state.  A half-migrated pair left by a
+    rolled-back transaction is completed on the next explicit migration.
+    """
+    if connection.in_atomic_block:
+        return _migrate_legacy_pg_root_owner(organization_id, root_path, identity)
+    with transaction.atomic():
+        return _migrate_legacy_pg_root_owner(organization_id, root_path, identity)
+
 def _manifest_statuses(root_path):
     directory = Path(root_path) / MANIFEST_DIR_NAME
     if not directory.exists():
@@ -865,10 +1204,40 @@ def verified_delivery_root(organization_id, root_path, *, timeout=None):
         }
 
 
-def cleanup_root_owner_if_unowned(root_path, organization_id):
+def cleanup_root_owner_if_unowned(root_path, organization_id, *, identity=None, generation=None):
+    """Remove root ownership only when this database provably owns a non-committed root.
+
+    A root marker belonging to another database instance is never removed here,
+    even when there are no manifests.  A committed root marker is also kept when
+    its DB marker is missing; only a matching prepared/rolled-back first run may
+    be cleaned after the DB owner is gone.
+    """
     directory = Path(root_path) / MANIFEST_DIR_NAME
-    if load_db_root_owner(organization_id) is None and not any(directory.glob('*.json')):
-        remove_root_owner(root_path)
+    if any(directory.glob('*.json')):
+        return
+    if load_db_root_owner(organization_id) is not None:
+        return
+    try:
+        marker = read_root_owner(root_path)
+    except CommandError:
+        return
+    if marker is None:
+        _remove_dir_if_empty(directory)
+        return
+    if identity is None:
+        try:
+            identity = database_instance_identity(connection)
+        except Exception:
+            return
+    if not instance_identity_matches(marker.get('database_instance'), identity):
+        # Wrong database (for example B reconciling A's root with no manifests):
+        # do not touch the marker or even remove the manifest directory.
+        return
+    if generation is not None and marker.get('root_generation') != generation:
+        return
+    if marker.get('transaction_state') == 'committed':
+        return
+    remove_root_owner(root_path)
     _remove_dir_if_empty(directory)
 
 
@@ -1078,7 +1447,12 @@ class GapFillManifest:
         try:
             self.path.unlink(missing_ok=True)
         finally:
-            cleanup_root_owner_if_unowned(root(), self.data.get('organization_id'))
+            cleanup_root_owner_if_unowned(
+                root(),
+                self.data.get('organization_id'),
+                identity=self.data.get('database_instance'),
+                generation=self.data.get('root_generation'),
+            )
 
     def cleanup(self, *, keep_manifest=False):
         try:
@@ -1092,7 +1466,12 @@ class GapFillManifest:
             self._write()
         else:
             self.remove()
-            cleanup_root_owner_if_unowned(root(), self.data.get('organization_id'))
+            cleanup_root_owner_if_unowned(
+                root(),
+                self.data.get('organization_id'),
+                identity=self.data.get('database_instance'),
+                generation=self.data.get('root_generation'),
+            )
 
 
 def probe_manifest_commit(manifest, expected_instance, *, timeout=None):
@@ -1270,6 +1649,10 @@ def archive_legacy_manifests(organization_id, database_instance, *, timeout=None
         )
         return {'archived': archived, 'kept': kept, 'warnings': warnings}
     with gap_fill_lock(root_path, timeout=timeout):
+        try:
+            migrate_legacy_pg_root_owner(organization_id, root_path, database_instance)
+        except Exception as exc:
+            warnings.append(f'Could not migrate legacy PostgreSQL delivery-root owner markers: {exc}.')
         directory = root_path / MANIFEST_DIR_NAME
         paths = sorted(directory.glob('*.json')) if directory.exists() else []
         for path in paths:
@@ -1301,19 +1684,68 @@ def archive_legacy_manifests(organization_id, database_instance, *, timeout=None
     return {'archived': archived, 'kept': kept, 'warnings': warnings}
 
 
+def _lock_pg_organization_and_advisory(organization_id, identity, timeout):
+    """Take the same PG row/advisory locks as fill, bounded by ``timeout``."""
+    from django.db import DatabaseError
+    from organizations.models import Organization
+
+    deadline = time.monotonic() + timeout
+    remaining = max(0.001, deadline - time.monotonic())
+    with connection.cursor() as cursor:
+        cursor.execute('SET LOCAL lock_timeout = %s', [f'{max(1, int(remaining * 1000))}ms'])
+    try:
+        Organization.objects.select_for_update().get(pk=organization_id)
+    except Organization.DoesNotExist as exc:
+        raise CommandError('The demo organization does not exist.') from exc
+    except DatabaseError as exc:
+        message = str(exc).lower()
+        if 'lock timeout' in message or 'canceling statement due to lock timeout' in message:
+            raise GapLockTimeout(
+                'Could not acquire gap-fill organization row lock within the configured timeout.'
+            ) from exc
+        raise
+    remaining = max(0.001, deadline - time.monotonic())
+    acquire_pg_transaction_lock(
+        connection, gap_advisory_key(identity, organization_id), timeout=remaining
+    )
+
+
+def _remove_db_root_owner(organization_id, identity, generation):
+    from mzs.access.models import AccessAudit
+
+    rows = (
+        AccessAudit.objects.select_for_update()
+        .filter(organization_id=organization_id, action=ROOT_OWNER_ACTION, object_id=0)
+        .order_by('pk')
+    )
+    removed = 0
+    for row in rows:
+        after = row.after if isinstance(row.after, dict) else {}
+        if after.get('root_generation') != generation:
+            continue
+        if not instance_identity_matches(after.get('database_instance'), identity):
+            continue
+        row.delete()
+        removed += 1
+    return removed
+
+
 def discard_manifest(organization_id, run_id, *, database_instance=None, timeout=None):
     """Controlled operator disposal for a manifest proven not to have committed.
 
     This never deletes artifacts when a persistent run marker or delivery
-    reference proves a commit.  It is intended for a manifest left in a
-    pre-commit/unknown phase after the operator has independently verified the
-    database and root ownership state.
+    reference proves a commit.  On PostgreSQL it first waits for any in-flight
+    fill transaction holding the organization row/advisory lock to settle, then
+    re-reads owner/run/artifact evidence on the same connection before deciding.
     """
     from django.conf import settings
 
     timeout = timeout if timeout is not None else getattr(settings, 'MZS_DEMO_GAP_LOCK_TIMEOUT_SECONDS', 5)
+    deadline = time.monotonic() + timeout
     root_path = root()
-    with gap_fill_lock(root_path, timeout=timeout):
+    remaining = max(0.001, deadline - time.monotonic())
+    with gap_fill_lock(root_path, timeout=remaining):
+        remaining = max(0.001, deadline - time.monotonic())
         identity = database_instance
         if identity is None:
             identity, refresh_error = refresh_connection_identity(connection)
@@ -1326,108 +1758,142 @@ def discard_manifest(organization_id, run_id, *, database_instance=None, timeout
             }
         directory = root_path / MANIFEST_DIR_NAME
         path = directory / f'{run_id}.json'
-        try:
-            data = json.loads(path.read_text(encoding='utf-8'))
-        except FileNotFoundError:
-            return {'discarded': None, 'warnings': [f'Manifest {run_id} was not found.']}
-        except (OSError, ValueError) as exc:
-            return {'discarded': None, 'warnings': [f'Manifest {run_id} is unreadable: {exc}.']}
-        if data.get('organization_id') != organization_id:
-            return {'discarded': None, 'warnings': ['Manifest belongs to another organization.']}
-        if not data.get('root_generation'):
-            return {
-                'discarded': None,
-                'warnings': [
-                    'Refusing to discard manifest: root generation is missing; automatic artifact '
-                    'deletion is not allowed for legacy manifests.'
-                ],
-            }
-        status = data.get('status')
-        phase = data.get('phase')
-        if (
-            status == 'committed'
-            or phase in ('committed', 'commit_unknown')
-            or status == 'commit_unknown'
-        ):
-            return {
-                'discarded': None,
-                'warnings': ['Refusing to discard a committed or commit-unknown manifest.'],
-            }
-        stored = _manifest_instance(data)
-        if not instance_identity_matches(stored, identity):
-            return {
-                'discarded': None,
-                'warnings': ['Manifest database identity does not match the verified writer.'],
-            }
-        keys = _manifest_keys(data)
-        if run_marker_exists(organization_id, run_id) or _keys_referenced(keys):
-            return {
-                'discarded': None,
-                'warnings': [
-                    'Refusing to discard manifest: persistent commit evidence exists; '
-                    'run reconcile to retire the manifest while keeping artifacts.'
-                ],
-            }
-        root_marker = read_root_owner(root_path)
-        db_marker = load_db_root_owner(organization_id)
-        if root_marker is None and db_marker is None:
-            return {
-                'discarded': None,
-                'warnings': [
-                    'Refusing to discard manifest: no delivery-root ownership evidence exists.'
-                ],
-            }
-        if db_marker is not None:
-            if not instance_identity_matches(db_marker.get('database_instance'), identity):
-                return {
-                    'discarded': None,
-                    'warnings': ['Database delivery-root owner marker does not match the verified writer.'],
-                }
-            if db_marker.get('root_generation') != data.get('root_generation'):
-                return {
-                    'discarded': None,
-                    'warnings': ['Database delivery-root owner generation does not match the manifest.'],
-                }
-        if root_marker is not None:
-            if not instance_identity_matches(root_marker.get('database_instance'), identity):
-                return {
-                    'discarded': None,
-                    'warnings': ['Delivery-root owner marker does not match the verified writer.'],
-                }
-            if root_marker.get('root_generation') != data.get('root_generation'):
-                return {
-                    'discarded': None,
-                    'warnings': ['Delivery-root owner generation does not match the manifest.'],
-                }
-        elif db_marker is not None:
-            return {
-                'discarded': None,
-                'warnings': [
-                    'Delivery-root owner marker is missing while the database owner marker exists.'
-                ],
-            }
-        try:
-            remove_artifacts(keys)
-        except (OSError, ValueError) as exc:
-            return {
-                'discarded': None,
-                'warnings': [f'Could not remove manifest artifacts: {exc}.'],
-            }
-        path.unlink(missing_ok=True)
-        if db_marker is not None:
+
+        def _discard_locked():
             try:
-                mark_root_owner_rolled_back(root_path)
-            except Exception as exc:
+                data = json.loads(path.read_text(encoding='utf-8'))
+            except FileNotFoundError:
+                return {'discarded': None, 'warnings': [f'Manifest {run_id} was not found.']}
+            except (OSError, ValueError) as exc:
+                return {'discarded': None, 'warnings': [f'Manifest {run_id} is unreadable: {exc}.']}
+            if data.get('organization_id') != organization_id:
+                return {'discarded': None, 'warnings': ['Manifest belongs to another organization.']}
+            if not data.get('root_generation'):
                 return {
-                    'discarded': run_id,
+                    'discarded': None,
                     'warnings': [
-                        f'Manifest discarded but delivery-root owner marker could not be marked rolled_back: {exc}.'
+                        'Refusing to discard manifest: root generation is missing; automatic artifact '
+                        'deletion is not allowed for legacy manifests.'
                     ],
                 }
-        else:
-            cleanup_root_owner_if_unowned(root_path, organization_id)
-        return {'discarded': run_id, 'warnings': []}
+            status = data.get('status')
+            phase = data.get('phase')
+            if (
+                status == 'committed'
+                or phase in ('committed', 'commit_unknown')
+                or status == 'commit_unknown'
+            ):
+                return {
+                    'discarded': None,
+                    'warnings': ['Refusing to discard a committed or commit-unknown manifest.'],
+                }
+            stored = _manifest_instance(data)
+            if not instance_identity_matches(stored, identity):
+                return {
+                    'discarded': None,
+                    'warnings': ['Manifest database identity does not match the verified writer.'],
+                }
+            keys = _manifest_keys(data)
+            if run_marker_exists(organization_id, run_id) or _keys_referenced(keys):
+                return {
+                    'discarded': None,
+                    'warnings': [
+                        'Refusing to discard manifest: persistent commit evidence exists; '
+                        'run reconcile to retire the manifest while keeping artifacts.'
+                    ],
+                }
+            root_marker = read_root_owner(root_path)
+            db_marker = load_db_root_owner(organization_id)
+            if root_marker is None and db_marker is None:
+                return {
+                    'discarded': None,
+                    'warnings': [
+                        'Refusing to discard manifest: no delivery-root ownership evidence exists.'
+                    ],
+                }
+            if db_marker is not None:
+                if not instance_identity_matches(db_marker.get('database_instance'), identity):
+                    return {
+                        'discarded': None,
+                        'warnings': ['Database delivery-root owner marker does not match the verified writer.'],
+                    }
+                if db_marker.get('root_generation') != data.get('root_generation'):
+                    return {
+                        'discarded': None,
+                        'warnings': ['Database delivery-root owner generation does not match the manifest.'],
+                    }
+            if root_marker is not None:
+                if not instance_identity_matches(root_marker.get('database_instance'), identity):
+                    return {
+                        'discarded': None,
+                        'warnings': ['Delivery-root owner marker does not match the verified writer.'],
+                    }
+                if root_marker.get('root_generation') != data.get('root_generation'):
+                    return {
+                        'discarded': None,
+                        'warnings': ['Delivery-root owner generation does not match the manifest.'],
+                    }
+                if root_marker.get('transaction_state') == 'committed' and db_marker is None:
+                    return {
+                        'discarded': None,
+                        'warnings': [
+                            'Delivery-root owner marker is committed but the database owner marker is missing; '
+                            'refusing to discard artifacts without both ownership proofs.'
+                        ],
+                    }
+            elif db_marker is not None:
+                return {
+                    'discarded': None,
+                    'warnings': [
+                        'Delivery-root owner marker is missing while the database owner marker exists.'
+                    ],
+                }
+            try:
+                remove_artifacts(keys)
+            except (OSError, ValueError) as exc:
+                return {
+                    'discarded': None,
+                    'warnings': [f'Could not remove manifest artifacts: {exc}.'],
+                }
+            path.unlink(missing_ok=True)
+            if root_marker is not None and root_marker.get('transaction_state') == 'committed':
+                # A new run on an already committed root must not downgrade the
+                # root ownership marker; only this run's manifest/artifacts go.
+                return {'discarded': run_id, 'warnings': []}
+            # First-run/prepared root disposal: remove both halves of the owner
+            # pair so ordinary collection is not left permanently blocked.
+            _remove_db_root_owner(organization_id, identity, data.get('root_generation'))
+            remove_root_owner(root_path)
+            _remove_dir_if_empty(directory)
+            return {'discarded': run_id, 'warnings': []}
 
+        if connection.vendor == 'postgresql':
+            if connection.in_atomic_block:
+                return {
+                    'discarded': None,
+                    'warnings': [
+                        'Cannot discard manifest inside an existing database transaction; '
+                        'a fresh locked connection is required.'
+                    ],
+                }
+            try:
+                with transaction.atomic():
+                    _lock_pg_organization_and_advisory(organization_id, identity, remaining)
+                    return _discard_locked()
+            except GapLockTimeout as exc:
+                return {'discarded': None, 'warnings': [str(exc)]}
+            except DatabaseError as exc:
+                message = str(exc).lower()
+                if 'lock timeout' in message or 'canceling statement due to lock timeout' in message:
+                    return {
+                        'discarded': None,
+                        'warnings': [
+                            'Could not acquire gap-fill locks to discard manifest within the configured timeout; '
+                            'artifacts were kept.'
+                        ],
+                    }
+                raise
+        return _discard_locked()
 
 def reconcile_manifests(
     *, organization_id, database_name=None, database_vendor=None, database_instance=None,
@@ -1504,14 +1970,21 @@ def _reconcile_manifests(
         warnings.append(reason)
         kept = _kept_runs()
         return {'cleaned': [], 'kept': kept, 'archived': [], 'scanned': len(paths), 'warnings': warnings}
-    if not directory.exists():
-        return {'cleaned': [], 'kept': [], 'archived': [], 'scanned': 0, 'warnings': warnings}
+    if not read_only:
+        try:
+            migrate_legacy_pg_root_owner(organization_id, root(), database_instance)
+        except Exception as exc:
+            warnings.append(f'Could not migrate legacy PostgreSQL delivery-root owner markers: {exc}.')
     ownership = validate_root_ownership(
         organization_id, root(), database_instance, for_write=False
     )
     ownership_reason = None if ownership['ok'] else (
         ownership.get('reason') or 'Delivery root ownership could not be verified.'
     )
+    if not directory.exists():
+        if ownership_reason and ownership_reason not in warnings:
+            warnings.append(ownership_reason)
+        return {'cleaned': [], 'kept': [], 'archived': [], 'scanned': 0, 'warnings': warnings}
     cleaned = []
     kept = []
     archived = []
@@ -1772,7 +2245,12 @@ def _reconcile_manifests(
                         f'committed delivery-root owner marker: {exc}.'
                     )
             else:
-                cleanup_root_owner_if_unowned(root(), organization_id)
+                cleanup_root_owner_if_unowned(
+                    root(),
+                    organization_id,
+                    identity=database_instance,
+                    generation=manifest_generation,
+                )
             continue
         warning = (
             f'Keeping gap-fill manifest {run_id}: unrecognized status/phase '
@@ -1781,9 +2259,7 @@ def _reconcile_manifests(
         logger.warning(warning)
         warnings.append(warning)
         kept.append(run_id)
-    if not read_only:
-        cleanup_root_owner_if_unowned(root(), organization_id)
-    if ownership_reason and kept and not cleaned and not archived:
+    if ownership_reason and (kept or (not cleaned and not archived)):
         if ownership_reason not in warnings:
             warnings.append(ownership_reason)
     return {

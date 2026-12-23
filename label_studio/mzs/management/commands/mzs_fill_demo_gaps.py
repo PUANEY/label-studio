@@ -25,6 +25,7 @@ from mzs.demo_gap_manifest import (
     instance_reconcile_ready,
     mark_root_owner_committed,
     mark_root_owner_prepared,
+    migrate_legacy_pg_root_owner,
     read_root_owner,
     restore_root_owner,
     probe_manifest_commit,
@@ -343,6 +344,18 @@ class Command(BaseCommand):
                                 'Gap-fill refused: existing gap-fill manifests require attention '
                                 'before writing: ' + '; '.join(reconciled['warnings'])
                             )
+                        try:
+                            if migrate_legacy_pg_root_owner(
+                                org.pk, root_path, target['database_instance']
+                            ):
+                                result_warnings.append(
+                                    'Migrated legacy R5 PostgreSQL delivery-root owner markers to the current '
+                                    'database OID/recovery generation while preserving root generation.'
+                                )
+                        except Exception as exc:
+                            result_warnings.append(
+                                f'Could not migrate legacy PostgreSQL delivery-root owner markers: {exc}.'
+                            )
                         ownership = validate_root_ownership(
                             org.pk, root_path, target['database_instance'], for_write=True
                         )
@@ -360,7 +373,10 @@ class Command(BaseCommand):
                                 generation=root_generation,
                             )
                             root_marker_touched = True
-                        else:
+                        elif previous_root_owner is None or previous_root_owner.get('transaction_state') != 'committed':
+                            # A new first run on an existing prepared/rolled-back
+                            # root needs a fresh prepared state, but a committed
+                            # root must never be downgraded by a later run.
                             mark_root_owner_prepared(root_path)
                             root_marker_touched = True
                         ensure_db_root_owner(
@@ -504,7 +520,12 @@ class Command(BaseCommand):
                         # Failure occurred after touching the root marker but before a
                         # manifest existed; restore prior ownership evidence.
                         restore_root_owner(root_path, previous_root_owner)
-                        cleanup_root_owner_if_unowned(root_path, options['organization'])
+                        cleanup_root_owner_if_unowned(
+                            root_path,
+                            org.pk,
+                            identity=target['database_instance'],
+                            generation=root_generation,
+                        )
                     if caught is not None and (committed or probe_state == 'committed'):
                         message = (
                             'Gap-fill transaction committed but its receipt/manifest step failed; '

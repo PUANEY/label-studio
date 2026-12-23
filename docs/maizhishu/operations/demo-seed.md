@@ -63,3 +63,15 @@ PostgreSQL 还必须传 `--expect-database-host` 和 `--expect-database-port`。
 - **提交阶段 journal**：填充在离开事务、准备 COMMIT 前写入 `phase=commit_prepared`。核销仅在身份可证、互斥有效且阶段能证明未进入提交路径时自动清理；`commit_prepared` 或结果未知时保留，人工确认无提交后使用 `--discard-manifest <run_id>` 受控处置。提交响应丢失且探针确认已提交时，在锁内先原子恢复同代 committed 磁盘 marker，再退役 manifest，不删除产物。
 - **数据库身份与旧 manifest**：PostgreSQL 身份包含 `system_identifier`、timeline、`database_oid`，`recovery_generation` 绑定 OID；同库名新 OID、恢复重放或身份不符一律拒绝。已提交根的数据库 owner marker 丢失时拒绝自动重建所有权；旧 manifest 缺 `root_generation` 时只保留，或仅在有独立提交证据时仅退役 manifest 且不自动删文件。旧 PG manifest 可用 `--archive-legacy-manifests` 仅归档（不删产物）；只读副本分支不执行 `SELECT FOR UPDATE`，按绝对截止时间重算并只做归档/保留。
 - **快照摘要**：填充在 staging 阶段固定 `snapshot.json`/`tasks.json` 摘要，发布后立即用同一固定摘要校验；过期/撤销语义不变。
+
+## 2026-12-23 R7 异库保护、处置锁与账本审计
+
+- **异库不碰产物和 owner marker**：当前数据库不是交付根的已验证 owner 时，`--reconcile` 与普通 `mzs_collect_deliveries` 都只报告身份冲突并保留 `.root-owner`、数据库 owner marker、manifest 和全部产物。只有同时证明同一实例、同一 `root_generation`，且同一首次未提交运行已确认回滚时，才允许移除 `.root-owner`；没有 manifest 目录时不再把异库根误判为“无主”而删标记。
+- **受控处置共用互斥并等待在途事务**：`--discard-manifest` 与 fill 使用同一把根锁；PostgreSQL 在根锁内用新连接重读 owner/run/artifact 证据，并在事务内按组织行锁 + advisory 锁等待前序事务结束。等待超时、run marker 或 artifact 引用仍可读时一律保留；读不到未提交记录不能作为“已回滚”证据。处置成功后根 owner 为 `committed` 时保留根 marker，只退役 manifest/产物。
+- **SQLite 身份绑定实际打开句柄**：通过 SQLite 文件控制句柄取得当前打开文件的 `dev:inode`，不再只依赖路径 `stat`；首次取值前发生原子换库也能识别。若平台无法提供句柄文件身份，身份标记为不完整，破坏性回收拒绝执行；在线替换数据库文件必须先取得同一根锁或与回收进程互斥。
+- **旧 PG owner 显式成对迁移**：旧 R5 owner marker 缺 `database_oid`/recovery generation 时，只有磁盘 marker 与数据库 marker 同时存在、`root_generation` 一致，且 `system_identifier`、timeline、库名、host/port 全部独立匹配当前可写实例，才成对迁移到当前 OID/recovery generation 身份并保留原 `root_generation` 与 committed 状态；只做归档旧 manifest 不构成迁移所有权。已提交根 marker 不被新一次运行降级为 `prepared`，普通回收也不删除持久的 committed `.root-owner`。
+- **快照固定输入**：格式转换与摘要计算都读取同一份 staging 内冻结副本，发布后再校验固定摘要；转换读取与摘要之间替换源文件会被拒绝。
+- **0018 账本身份与 R5 已入账库审计/处置计划**：`0018_demo_gap_ledger` 现在要求 `id` 真正自动赋值（SQLite 必须为 `INTEGER PRIMARY KEY` rowid 别名；PostgreSQL 必须存在有效 identity/默认值，不能只“关联了 sequence”），并拒绝 `organization_id` 上的部分唯一索引。对已经由 R5 入账的数据库，升级前先做只读审计：
+  - PostgreSQL：检查 `mzs_demo_gap_ledger.id` 的 `is_identity`、`identity_generation`、`column_default`，以及 `pg_indexes` 中带 `WHERE` 的 `organization_id` 唯一索引；
+  - SQLite：检查 `PRAGMA table_info('mzs_demo_gap_ledger')` 中 `id` 是否为 `INTEGER PRIMARY KEY`，并用 `PRAGMA index_list('mzs_demo_gap_ledger')` / `PRAGMA index_info(...)` 排查部分唯一索引。
+  - 处置：审计通过再继续升级；任一不符即冻结该库 gap-fill，保留既有账本行与 root owner 证据，备份后由单独批准的修复计划修正列身份/默认值或清理不合适的唯一索引，不自动删表、不自动改写历史账本行、不把“有 sequence”当作可安全升级。
