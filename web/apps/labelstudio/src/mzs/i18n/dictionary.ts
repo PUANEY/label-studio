@@ -244,6 +244,7 @@ export const zhCN = {
   "create.prelabel.title": "智能预标注配置",
   "create.prelabel.enable": "开启智能预标注",
   "create.prelabel.enableHint": "关闭后保留当前配置，但不会自动或手动执行预标注。",
+  "create.prelabel.m1Unavailable": "M1 阶段暂不可用",
   "create.prelabel.model": "绑定模型",
   "create.prelabel.modelPlaceholder": "选择已连接的模型",
   "create.prelabel.modelHint": "仅展示已连接的组织模型仓库项。",
@@ -867,6 +868,7 @@ export const enUS: Record<I18nKey, string> = {
   "create.prelabel.enable": "Enable smart prelabeling",
   "create.prelabel.enableHint":
     "When off, the configuration is kept but no prelabeling runs automatically or manually.",
+  "create.prelabel.m1Unavailable": "Unavailable during M1.",
   "create.prelabel.model": "Bound model",
   "create.prelabel.modelPlaceholder": "Select a connected model",
   "create.prelabel.modelHint": "Only connected organization model registry entries are listed.",

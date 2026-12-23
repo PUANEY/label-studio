@@ -3,7 +3,11 @@ import { useHistory, useParams } from "react-router-dom";
 import { t as translate, useI18n } from "../../i18n";
 import { useAccess } from "../../api/hooks";
 import { ErrorState, LoadingState, NoPermissionState } from "../../components/StateViews";
-import { ProjectSettingsModal } from "./ProjectSettingsModal";
+import { Button } from "../../ui/antd";
+import layout from "../../ui/layout.module.css";
+import { PageHeader } from "../../ui";
+import { ProjectSettingsContent, ProjectSettingsUnsavedDialog } from "./ProjectSettingsModal";
+import { useProjectSettingsController } from "./useProjectSettingsController";
 
 export const ProjectSettingsAccess = ({
   children,
@@ -19,27 +23,51 @@ export const ProjectSettingsAccess = ({
   return <>{children}</>;
 };
 
-// The exact legacy URL is still a valid entry point to the shared modal.
 export const ProjectSettingsPage = () => {
   const { id } = useParams<{ id: string }>();
   const history = useHistory();
   const { t } = useI18n();
-  useUpdatePageTitle(t("projects.settings"));
-
   const close = () => {
-    const navigation = (window as Window & { navigation?: { canGoBack: boolean } }).navigation;
-    // Unlike history.length, these APIs distinguish back entries from forward-only entries.
-    const canGoBack =
-      "canGo" in history && typeof history.canGo === "function"
-        ? history.canGo(-1)
-        : (navigation?.canGoBack ?? Boolean(history.location.key));
-    if (canGoBack) history.goBack();
+    if (history.length > 1) history.goBack();
     else history.replace("/projects");
   };
+  const controller = useProjectSettingsController({
+    projectId: Number(id),
+    onClose: close,
+  });
+  const { detail, tab, save, saving, pending, requestClose } = controller;
+  useUpdatePageTitle(detail ? t("settings.title", { name: detail.project.title }) : t("projects.settings"));
+  const canClose = !saving && !pending;
 
   return (
     <ProjectSettingsAccess>
-      <ProjectSettingsModal projectId={Number(id)} onClose={close} />
+      <div className={`${layout.pageStack} mx-auto w-full max-w-[1024px]`} data-testid="mzs-project-settings-page">
+        <PageHeader
+          title={detail ? t("settings.title", { name: detail.project.title }) : t("projects.settings")}
+          actions={
+            <>
+              {detail && tab !== "danger" && (
+                <Button
+                  type="primary"
+                  onClick={() => void save()}
+                  loading={saving}
+                  disabled={!!pending}
+                  data-testid={`mzs-settings-${tab}-save`}
+                >
+                  {t("common.save")}
+                </Button>
+              )}
+              <Button onClick={requestClose} disabled={!canClose} data-testid="mzs-settings-close">
+                {t("common.back")}
+              </Button>
+            </>
+          }
+        />
+        <div data-testid="mzs-project-settings">
+          <ProjectSettingsContent controller={controller} />
+        </div>
+      </div>
+      <ProjectSettingsUnsavedDialog controller={controller} />
     </ProjectSettingsAccess>
   );
 };

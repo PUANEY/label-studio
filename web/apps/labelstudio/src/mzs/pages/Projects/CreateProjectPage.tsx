@@ -59,6 +59,8 @@ export const CreateProjectPage = () => {
   const canConfigure = mode === "real" && hasAll(["projects.create", "models.view", "models.bind", "prelabel.manage"]);
   const canAutoAccept = canConfigure && has("prelabel.auto_accept");
   const modelsQuery = useModels({ page_size: 100 }, { enabled: canConfigure });
+  const prelabelUnavailable =
+    mode !== "real" || (!modelsQuery.isLoading && (modelsQuery.data?.results.length ?? 0) === 0);
   const createProject = useCreateProject();
   const checkCompatibility = useCheckCompatibility();
   const submitting = createProject.isLoading || checkCompatibility.isLoading;
@@ -75,7 +77,7 @@ export const CreateProjectPage = () => {
   const resolveNavigation = useRef<(allow: boolean) => void>();
   const dirty = JSON.stringify(draft) !== JSON.stringify(initialDraft);
   const policy: PrelabelPolicyDraft = {
-    enabled: canConfigure && draft.prelabelEnabled,
+    enabled: !prelabelUnavailable && canConfigure && draft.prelabelEnabled,
     model_id: canConfigure ? draft.modelId : null,
     trigger: draft.trigger,
     display_threshold: draft.displayThreshold,
@@ -285,7 +287,8 @@ export const CreateProjectPage = () => {
                 }
                 models={canConfigure ? (modelsQuery.data?.results ?? []) : []}
                 loading={canConfigure && modelsQuery.isLoading}
-                disabled={!canConfigure || submitting}
+                disabled={prelabelUnavailable || modelsQuery.isLoading || !canConfigure || submitting}
+                enableBlockedReason={prelabelUnavailable ? t("create.prelabel.m1Unavailable") : undefined}
                 canAutoAccept={canAutoAccept && policy.enabled}
               />
             </Card>

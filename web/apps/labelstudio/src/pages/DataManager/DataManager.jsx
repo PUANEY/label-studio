@@ -22,7 +22,7 @@ import { MzsDmBar } from "../../mzs/pages/DataManager/MzsDmBar";
 import { DmDeliveryAction } from "../../mzs/pages/Deliveries/DmDeliveryAction";
 import { getThemePreference, resolveTheme, subscribeTheme } from "../../mzs/theme";
 import { MzsAntProvider } from "../../mzs/ui/theme";
-import { ProjectSettingsModal } from "../../mzs/pages/Projects/ProjectSettingsModal";
+import { mzsRoutes } from "../../mzs/routes";
 import { usePermissions } from "../../mzs/api/hooks";
 import { useI18n } from "../../mzs/i18n";
 import { useReloadDataManagerOnProjectChange } from "./useReloadDataManagerOnProjectChange";
@@ -159,7 +159,7 @@ export const DataManagerPage = ({ ...props }) => {
   const params = useParams();
   const history = useHistory();
   const api = useAPI();
-  const { project, fetchProject } = useProject();
+  const { project } = useProject();
   const { has, hasAll, isLoading: accessLoading, isError: accessError } = usePermissions();
   const canChangeSettings = !accessError && has("projects.change");
   // Discovery needs models.view, and the capabilities probe itself calls interactive-annotating.
@@ -176,15 +176,15 @@ export const DataManagerPage = ({ ...props }) => {
   useUpdatePageTitle(
     createTitleFromSegments([project?.title, t(dmMode === "explorer" ? "dm.dataTitle" : "dm.labeling")]),
   );
-  const [settingsProjectId, setSettingsProjectId] = useState(null);
   const [loading, setLoading] = useState(!window.DataManager || !window.LabelStudio);
   const dataManagerRef = useRef();
   /** Bumped in destroyDM so in-flight init after unmount cannot construct a detached DM. */
   const initGenerationRef = useRef(0);
   const projectId = project?.id;
   const openSettings = useCallback(() => {
-    if (projectId != null && settingsAccess.current.canChangeSettings) setSettingsProjectId(projectId);
-  }, [projectId]);
+    if (projectId != null && settingsAccess.current.canChangeSettings)
+      history.push(mzsRoutes.projectSettings(projectId));
+  }, [history, projectId]);
 
   useEffect(() => {
     setContextProps({ dmRef: dmInstance, openSettings });
@@ -410,14 +410,6 @@ export const DataManagerPage = ({ ...props }) => {
           projectTitle={project?.title ?? ""}
           selectedTaskIds={deliverySelection.taskIds}
           onClose={() => setDeliverySelection(null)}
-        />
-      )}
-
-      {canChangeSettings && settingsProjectId != null && settingsProjectId === projectId && (
-        <ProjectSettingsModal
-          projectId={projectId}
-          onProjectSaved={() => fetchProject(projectId, true)}
-          onClose={() => setSettingsProjectId(null)}
         />
       )}
     </>

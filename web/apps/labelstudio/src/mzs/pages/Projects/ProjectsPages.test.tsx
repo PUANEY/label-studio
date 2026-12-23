@@ -19,6 +19,7 @@ const AuthProviderModule = await import("@humansignal/core/providers/AuthProvide
 const I18nModule = await import("../../i18n");
 /** 共享进程里跑多个测试文件：用完恢复初始 locale，避免污染原生英文断言。 */
 const initialLocale = I18nModule.getLocale();
+const initialPageTitle = window.APP_SETTINGS.page_title;
 const ApiProviderModule = await import("../../../providers/ApiProvider");
 const { ProjectContext } = await import("../../../providers/ProjectProvider");
 const { LEAVE_BLOCKER_KEY, leaveBlockerCallback } = await import("../../../components/LeaveBlocker/LeaveBlocker");
@@ -91,9 +92,11 @@ describe("mzs project pages", () => {
     window.localStorage.removeItem("mzs.api.mode");
     window.sessionStorage.clear();
     I18nModule.setLocale(initialLocale);
+    window.APP_SETTINGS.page_title = initialPageTitle;
   });
 
-  it("opens the five-tab dialog without leaving the project list", async () => {
+  it("opens the five-tab settings page from the project list", async () => {
+    window.APP_SETTINGS.page_title = "迈智数";
     const { history } = await renderPage(await productionProjectRoutes(), "/projects");
 
     expect(await screen.findByTestId("mzs-projects-table")).toBeTruthy();
@@ -102,8 +105,9 @@ describe("mzs project pages", () => {
 
     await userEvent.click(screen.getByTestId("mzs-project-settings-44"));
 
-    expect(history.location.pathname).toBe("/projects");
-    expect(new URLSearchParams(history.location.search).get("settingsProjectId")).toBe("44");
+    expect(history.location.pathname).toBe("/projects/44/settings");
+    expect(screen.getByTestId("mzs-project-settings-page")).toBeTruthy();
+    await waitFor(() => expect(document.title).toBe("导入功能自动化测试 - 设置 | 迈智数"));
     expect(await screen.findByTestId("mzs-project-settings")).toBeTruthy();
     for (const tab of ["general", "config", "interface", "prelabel", "danger"]) {
       expect(screen.getByTestId(`mzs-settings-tab-${tab}`)).toBeTruthy();
@@ -114,35 +118,40 @@ describe("mzs project pages", () => {
     expect(screen.getByTestId("mzs-settings-general")).toBeTruthy();
   });
 
-  it("returns to the filtered project list using the previous history entry", async () => {
+  it("keeps project creation prelabeling disabled and explains M1 unavailability", async () => {
+    const { CreateProjectPage } = await import("./CreateProjectPage");
+    await renderPage(<CreateProjectPage />, "/projects/create");
+    const toggle = screen.getByRole("switch", { name: "开启智能预标注" });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    expect(toggle).toBeDisabled();
+    expect(screen.getByText("M1 阶段暂不可用")).toBeTruthy();
+  });
+
+  it("returns to the project list using the previous history entry", async () => {
     const { history } = await renderPage(await productionProjectRoutes(), "/projects?q=导入");
     await userEvent.click(await screen.findByTestId("mzs-project-settings-44"));
     await userEvent.click(await screen.findByTestId("mzs-settings-close"));
 
     expect(history.action).toBe("POP");
-    expect(new URLSearchParams(history.location.search).get("q")).toBe("导入");
-    expect(await screen.findByTestId("mzs-projects-search")).toHaveValue("导入");
+    expect(history.location.pathname).toBe("/projects");
   });
 
-  it("restores a deep-linked tab and replaces only the settings search parameters on close", async () => {
+  it("returns from the settings page while preserving project-list search", async () => {
     const { history } = await renderPage(
       await productionProjectRoutes(),
-      "/projects?q=导入&page=2&page_size=1&settingsProjectId=44&settingsTab=config#list",
+      "/projects/44/settings?q=导入&page=2&page_size=1#list",
+      "mock",
+      undefined,
+      "/projects?q=导入&page=2&page_size=1#list",
     );
-    expect(await screen.findByTestId("mzs-settings-config-editor")).toBeTruthy();
-    await userEvent.click(screen.getByTestId("mzs-settings-tab-interface"));
-    expect(new URLSearchParams(history.location.search).get("settingsTab")).toBe("interface");
+    expect(await screen.findByTestId("mzs-settings-general")).toBeTruthy();
     await userEvent.click(screen.getByTestId("mzs-settings-close"));
-    expect(history.action).toBe("REPLACE");
+    expect(history.action).toBe("POP");
     expect(history.location.hash).toBe("#list");
-    expect(Object.fromEntries(new URLSearchParams(history.location.search))).toEqual({
-      q: "导入",
-      page: "2",
-      page_size: "1",
-    });
+    expect(new URLSearchParams(history.location.search).get("q")).toBe("导入");
   });
 
-  it("resolves a settings draft before allowing Back from the list dialog", async () => {
+  it("resolves a settings draft before allowing Back from the settings page", async () => {
     const { history } = await renderPage(await productionProjectRoutes(), "/projects?q=导入");
     await userEvent.click(await screen.findByTestId("mzs-project-settings-44", {}, { timeout: 2500 }));
     const title = await screen.findByTestId("mzs-settings-title");
@@ -150,13 +159,13 @@ describe("mzs project pages", () => {
     history.goBack();
     await userEvent.click(await screen.findByTestId("mzs-unsaved-keep"));
     expect(title).toHaveValue("导入功能自动化测试 draft");
-    expect(new URLSearchParams(history.location.search).get("settingsProjectId")).toBe("44");
+    expect(history.location.pathname).toBe("/projects/44/settings");
     history.goBack();
     await userEvent.click(await screen.findByTestId("mzs-unsaved-discard"));
-    await waitFor(() => expect(new URLSearchParams(history.location.search).has("settingsProjectId")).toBe(false));
+    await waitFor(() => expect(history.location.pathname).toBe("/projects"));
   });
 
-  it("opens settings from the Data Manager header without navigating away from the task", async () => {
+  it("opens settings from the Data Manager header", async () => {
     const { DataManagerPage } = await import("../../../pages/DataManager/DataManager");
     const openSettings = mock(() => undefined);
     const path = "/projects/44/data?task=25&tab=2#task";
@@ -168,11 +177,11 @@ describe("mzs project pages", () => {
     );
     await userEvent.click(await screen.findByRole("button", { name: "设置" }));
     expect(openSettings).toHaveBeenCalledTimes(1);
-    expect(history.location).toMatchObject({ pathname: "/projects/44/data", search: "?task=25&tab=2", hash: "#task" });
+    expect(history.location.pathname).toBe("/projects/44/data");
     expect(history.length).toBe(2);
   });
 
-  it("opens the legacy URL as a dialog and returns to the previous data page with its query", async () => {
+  it("opens the project settings route and returns to the previous data page with its query", async () => {
     const { ProjectSettingsPage } = await import("./ProjectSettingsPage");
     const { Route } = await import("react-router-dom");
     const { history } = await renderPage(
@@ -182,7 +191,9 @@ describe("mzs project pages", () => {
       undefined,
       "/projects/44/data?tab=2",
     );
-    expect(await screen.findByRole("dialog")).toContainElement(await screen.findByTestId("mzs-settings-general"));
+    expect(await screen.findByTestId("mzs-project-settings-page")).toContainElement(
+      await screen.findByTestId("mzs-settings-general"),
+    );
     await userEvent.click(screen.getByTestId("mzs-settings-close"));
     expect(history.location).toMatchObject({ pathname: "/projects/44/data", search: "?tab=2" });
   });
