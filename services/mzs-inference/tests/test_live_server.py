@@ -104,3 +104,16 @@ def test_live_process_health_auth_version_and_predict(server):
     status, headers, data = request(port, "POST", "/v1/predict", body=oversized, headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json", "Content-Length": str(len(oversized))})
     assert status == 413 and json.loads(data)["error"]["code"] == "PAYLOAD_TOO_LARGE"
     assert headers["connection"].lower() == "close"
+
+
+def test_live_process_rejects_empty_and_incomplete_predict_requests(server):
+    """Request-level schema errors must stay errors over real HTTP."""
+    port, _process = server
+    headers = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
+
+    for body in (b'{"items": []}', b"{}"):
+        status, _response_headers, data = request(port, "POST", "/v1/predict", body=body, headers=headers)
+        assert status == 400, data
+        error = json.loads(data)["error"]
+        assert error["code"] == "INVALID_PARAMETER", data
+        assert error["message"] and error["request_id"]
