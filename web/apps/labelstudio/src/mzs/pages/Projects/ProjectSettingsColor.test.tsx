@@ -3,11 +3,12 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Router } from "react-router-dom";
 import { createMemoryHistory } from "history";
 import { MzsAntProvider } from "../../ui/theme";
+import type { ProjectDetail } from "../../types";
 
 globalThis.location ??= window.location;
 globalThis.ShadowRoot ??= window.ShadowRoot;
@@ -32,13 +33,14 @@ const authState = {
 };
 
 type ProjectState = {
+  id?: number;
   color: string | null;
   version: number;
   failMzsDetailGet?: number;
   failNativeGet?: number;
   hangMzsDetailGet?: boolean;
   hangNativeGet?: boolean;
-  sameVersionOnPatch?: boolean;
+  updateConflict?: number;
 };
 type NativeCall = {
   target: string;
@@ -49,13 +51,26 @@ type NativeCall = {
   };
 };
 
-const installFetch = (state: ProjectState) => {
+type ProjectStateMap = Record<string, ProjectState>;
+
+const normalizeProjectStates = (input: ProjectState | ProjectStateMap): ProjectStateMap => {
+  if ("color" in input) {
+    const state = input as ProjectState;
+    return { [String(state.id ?? 44)]: state };
+  }
+  return input as ProjectStateMap;
+};
+
+const installFetch = (input: ProjectState | ProjectStateMap) => {
+  const states = normalizeProjectStates(input);
   const original = globalThis.fetch;
   const requests: string[] = [];
   globalThis.fetch = (async (input) => {
     const path = String(input);
     requests.push(path);
-    if (path.includes("/api/mzs/v1/projects/44")) {
+    const projectId = path.match(/\/api\/mzs\/v1\/projects\/(\d+)/)?.[1];
+    const state = projectId ? states[projectId] : undefined;
+    if (state) {
       if (state.hangMzsDetailGet) return new Promise<Response>(() => {});
       if ((state.failMzsDetailGet ?? 0) > 0) {
         state.failMzsDetailGet = (state.failMzsDetailGet ?? 0) - 1;
@@ -66,7 +81,7 @@ const installFetch = (state: ProjectState) => {
       }
       return Response.json({
         project: {
-          id: 44,
+          id: Number(projectId),
           title: "导入功能自动化测试",
           description: "",
           color: state.color,
@@ -96,13 +111,17 @@ const installFetch = (state: ProjectState) => {
   return { original, requests };
 };
 
-const installApi = (state: ProjectState, options?: { deferUpdate?: boolean }) => {
+const installApi = (input: ProjectState | ProjectStateMap, options?: { deferUpdate?: boolean }) => {
+  const states = normalizeProjectStates(input);
   const calls: NativeCall[] = [];
   let resolveUpdate: (() => void) | undefined;
   let resolveNative: (() => void) | undefined;
   let deferNative = false;
   const callApi = mock(async (target: string, targetOptions?: NativeCall["options"]) => {
     calls.push({ target, options: targetOptions });
+    const projectId = targetOptions?.params?.pk ?? 44;
+    const state = states[String(projectId)] ?? states["44"];
+    if (!state) throw new Error(`missing state for project ${projectId}`);
     if (target === "project") {
       if (state.hangNativeGet) return new Promise<never>(() => {});
       if ((state.failNativeGet ?? 0) > 0) {
@@ -131,17 +150,24 @@ const installApi = (state: ProjectState, options?: { deferUpdate?: boolean }) =>
       return response;
     }
     if (target === "updateProject") {
+      if ((state.updateConflict ?? 0) > 0) {
+        state.updateConflict = (state.updateConflict ?? 0) - 1;
+        return {
+          $meta: { ok: false, status: 409 },
+          status: 409,
+          response: { code: "VERSION_CONFLICT", detail: "stale version" },
+        };
+      }
       const body = targetOptions?.body ?? {};
       if ("color" in body) state.color = (body.color as string | null) ?? null;
-      if (!state.sameVersionOnPatch) state.version += 1;
+      // Real native ProjectSerializer has no version field: MZS detail version stays authoritative.
       const responseColor = state.color;
-      const responseVersion = state.version;
       if (options?.deferUpdate) {
         await new Promise<void>((resolve) => {
           resolveUpdate = resolve;
         });
       }
-      return { $meta: { ok: true }, id: 44, color: responseColor, version: responseVersion };
+      return { $meta: { ok: true }, id: projectId, color: responseColor };
     }
     throw new Error(`unexpected callApi target: ${target}`);
   });
@@ -194,6 +220,33 @@ const renderMockModal = async (projectId: number, options?: { onClose?: () => vo
   return renderModal(projectId, { ...options, mode: "mock" });
 };
 
+const renderModals = async (projectIds: number[], options?: { queryClient?: QueryClient; mode?: "real" | "mock" }) => {
+  if (options?.mode === "mock") setMode("mock");
+  else setMode("real");
+  I18nModule.setLocale("zh-CN");
+  const queryClient = options?.queryClient ?? new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(mzsKeys.access, {
+    organization_id: 1,
+    user_id: 3,
+    permissions: ["projects.view", "projects.change"],
+    menu_tree: [],
+    access_version: 1,
+  });
+  const history = createMemoryHistory({ initialEntries: ["/"] });
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <Router history={history}>
+        <MzsAntProvider>
+          {projectIds.map((projectId) => (
+            <ProjectSettingsModal key={projectId} projectId={projectId} onClose={() => undefined} />
+          ))}
+        </MzsAntProvider>
+      </Router>
+    </QueryClientProvider>,
+  );
+  return { ...view, queryClient };
+};
+
 const waitForSaveReady = async () => {
   await waitFor(() => expect(screen.getByRole("radio", { name: "绿色" })).not.toBeDisabled());
   await waitFor(() =>
@@ -227,7 +280,7 @@ describe("mzs project settings color real PATCH", () => {
   };
 
   const expectClearSurvivesRefreshFailure = async (failures: { mzs?: boolean; native?: boolean }) => {
-    const state: ProjectState = { color: "#FF750F80", version: 7, sameVersionOnPatch: true };
+    const state: ProjectState = { color: "#FF750F80", version: 7 };
     const fetchControl = installFetch(state);
     const calls = installApi(state);
     try {
@@ -493,7 +546,7 @@ describe("mzs project settings color real PATCH", () => {
   });
 
   it("does not let a stale rename PATCH response overwrite a newer refreshed colour", async () => {
-    const state: ProjectState = { color: "#FF750F80", version: 7, sameVersionOnPatch: true };
+    const state: ProjectState = { color: "#FF750F80", version: 7 };
     const fetchControl = installFetch(state);
     const calls = installApi(state, { deferUpdate: true });
     try {
@@ -680,7 +733,7 @@ describe("mzs project settings color request generations", () => {
       await expectClearedState();
       const cached = queryClient.getQueryData<ProjectDetail>(mzsKeys.project(44));
       expect(cached?.project.color).toBeNull();
-      expect(cached?.project.version).toBe(8);
+      expect(cached?.project.version).toBe(7);
       second.unmount();
     } finally {
       globalThis.fetch = fetchControl.original;
@@ -744,11 +797,219 @@ describe("mzs project settings color mock saves", () => {
       expect(screen.getByRole("radio", { name: "蓝色" })).toBeChecked();
       expect(screen.getByRole("radio", { name: "绿色" })).not.toBeChecked();
       expect(view?.queryByText("版本冲突，请刷新后重试")).toBeNull();
+      const cached = view?.queryClient.getQueryData<ProjectDetail>(mzsKeys.project(44));
+      expect(cached?.project.version).toBe(5);
     } finally {
       hangDetail = false;
       releaseHang?.();
       handleSpy.mockRestore();
       view?.unmount();
+    }
+  });
+});
+
+describe("mzs project settings color R7 concurrency", () => {
+  it("does not leak a native success from project 44 into another project's fallback", async () => {
+    const state44: ProjectState = { id: 44, color: "#FF750F80", version: 7 };
+    const state45: ProjectState = { id: 45, color: "#9AC422", version: 4 };
+    const fetchControl = installFetch({ "44": state44, "45": state45 });
+    const calls = installApi({ "44": state44, "45": state45 });
+    try {
+      const view = await renderModals([44, 45]);
+      await waitFor(() => expect(view.getAllByTestId("mzs-settings-general")).toHaveLength(2));
+      const panels = view.getAllByTestId("mzs-settings-general");
+      const panel44 = within(panels[0] as HTMLElement);
+      const panel45 = within(panels[1] as HTMLElement);
+      await waitFor(() => {
+        expect(panel44.getByTestId("mzs-project-color-custom").getAttribute("data-color")).toBe("#FF750F80");
+        expect(panel45.getByTestId("mzs-project-color-custom").getAttribute("data-color")).toBeNull();
+        expect(panel45.getByRole("radio", { name: "绿色" })).toBeChecked();
+      });
+
+      // Project 45's MZS detail refresh fails; its native 45 cache stays green.
+      state45.failMzsDetailGet = 1;
+      await act(async () => {
+        await view.queryClient.invalidateQueries({ queryKey: mzsKeys.project(45) }).catch(() => undefined);
+      });
+      await waitFor(() => expect(state45.failMzsDetailGet).toBe(0));
+      await waitFor(() => expect(panel45.getByRole("radio", { name: "绿色" })).toBeChecked());
+
+      // A slow native read for project 44 starts after 45's failed detail round,
+      // then returns 44's old colour. It must not become 45's fallback.
+      calls.setDeferNative(true);
+      let pendingNative: Promise<unknown> | undefined;
+      await act(async () => {
+        pendingNative = view.queryClient
+          .invalidateQueries({ queryKey: projectSettingsNativeKey(44) })
+          .catch(() => undefined);
+        await Promise.resolve();
+      });
+      await waitFor(() =>
+        expect(
+          calls.filter((call) => call.target === "project" && call.options?.params?.pk === 44).length,
+        ).toBeGreaterThanOrEqual(2),
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await act(async () => {
+        calls.resolveNative();
+        await pendingNative;
+        await Promise.resolve();
+      });
+
+      await waitFor(() => expect(panel45.getByRole("radio", { name: "绿色" })).toBeChecked());
+      expect(panel45.getByTestId("mzs-project-color-custom").getAttribute("data-color")).toBeNull();
+      expect(panel44.getByTestId("mzs-project-color-custom").getAttribute("data-color")).toBe("#FF750F80");
+      const cached45 = view.queryClient.getQueryData<ProjectDetail>(mzsKeys.project(45));
+      expect(cached45?.project.color).toBe("#9AC422");
+      view.unmount();
+    } finally {
+      globalThis.fetch = fetchControl.original;
+    }
+  });
+
+  it("keeps an adopted native fallback colour across a second round where both GETs fail", async () => {
+    const state: ProjectState = { color: "#FF750F80", version: 7 };
+    const fetchControl = installFetch(state);
+    installApi(state);
+    try {
+      const view = await renderModal(44);
+      await screen.findByTestId("mzs-settings-general");
+      await waitForSaveReady();
+
+      // Round 1: MZS detail fails, native succeeds with a newer colour.
+      state.color = "#9AC422";
+      state.failMzsDetailGet = 1;
+      await act(async () => {
+        await Promise.all([
+          view.queryClient.invalidateQueries({ queryKey: mzsKeys.project(44) }).catch(() => undefined),
+          view.queryClient.invalidateQueries({ queryKey: projectSettingsNativeKey(44) }).catch(() => undefined),
+        ]);
+      });
+      await waitFor(() => expect(screen.getByRole("radio", { name: "绿色" })).toBeChecked());
+      await waitFor(() => expect(state.failMzsDetailGet).toBe(0));
+
+      // Round 2: both GETs fail; the trusted fallback colour must not revert.
+      state.failMzsDetailGet = 1;
+      state.failNativeGet = 1;
+      await act(async () => {
+        await Promise.all([
+          view.queryClient.invalidateQueries({ queryKey: mzsKeys.project(44) }).catch(() => undefined),
+          view.queryClient.invalidateQueries({ queryKey: projectSettingsNativeKey(44) }).catch(() => undefined),
+        ]);
+      });
+      await waitFor(() => expect(state.failMzsDetailGet).toBe(0));
+      await waitFor(() => expect(state.failNativeGet).toBe(0));
+      await waitForSaveReady();
+      expect(screen.getByRole("radio", { name: "绿色" })).toBeChecked();
+      expect(screen.getByTestId("mzs-project-color-custom").getAttribute("data-color")).toBeNull();
+      const cached = view.queryClient.getQueryData<ProjectDetail>(mzsKeys.project(44));
+      expect(cached?.project.color).toBe("#9AC422");
+      expect(cached?.project.version).toBe(7);
+    } finally {
+      globalThis.fetch = fetchControl.original;
+    }
+  });
+
+  it("accepts a same-round native fallback when detail success and failure share the same millisecond", async () => {
+    const state: ProjectState = { color: "#FF750F80", version: 7 };
+    const fetchControl = installFetch(state);
+    installApi(state);
+    const dateSpy = spyOn(Date, "now").mockReturnValue(1700000000000);
+    try {
+      const view = await renderModal(44);
+      await screen.findByTestId("mzs-settings-general");
+      await waitForSaveReady();
+
+      state.color = "#9AC422";
+      state.failMzsDetailGet = 1;
+      await act(async () => {
+        await Promise.all([
+          view.queryClient.invalidateQueries({ queryKey: mzsKeys.project(44) }).catch(() => undefined),
+          view.queryClient.invalidateQueries({ queryKey: projectSettingsNativeKey(44) }).catch(() => undefined),
+        ]);
+      });
+
+      await waitFor(() => expect(screen.getByRole("radio", { name: "绿色" })).toBeChecked());
+      await waitFor(() => expect(state.failMzsDetailGet).toBe(0));
+      const cached = view.queryClient.getQueryData<ProjectDetail>(mzsKeys.project(44));
+      expect(cached?.project.color).toBe("#9AC422");
+      expect(cached?.project.version).toBe(7);
+    } finally {
+      dateSpy.mockRestore();
+      globalThis.fetch = fetchControl.original;
+    }
+  });
+
+  it("does not let a late colour PATCH overwrite a newer colour read while it was in flight", async () => {
+    const state: ProjectState = { color: "#FF750F80", version: 7 };
+    const fetchControl = installFetch(state);
+    const calls = installApi(state, { deferUpdate: true });
+    try {
+      const view = await renderModal(44);
+      await screen.findByTestId("mzs-settings-general");
+      await waitForSaveReady();
+
+      await userEvent.click(screen.getByRole("radio", { name: "绿色" }));
+      await userEvent.click(screen.getByTestId("mzs-settings-general-save"));
+      await waitFor(() => expect(calls.filter((call) => call.target === "updateProject")).toHaveLength(1));
+
+      // Another window changes colour to blue and this page reads it while PATCH is pending.
+      state.color = "#617ADA";
+      await act(async () => {
+        await Promise.all([
+          view.queryClient.invalidateQueries({ queryKey: mzsKeys.project(44) }),
+          view.queryClient.invalidateQueries({ queryKey: projectSettingsNativeKey(44) }),
+        ]);
+      });
+      // The in-flight user choice remains visible until the PATCH settles.
+      await waitFor(() => expect(screen.getByRole("radio", { name: "绿色" })).toBeChecked());
+
+      await act(async () => {
+        calls.resolveUpdate();
+        await Promise.resolve();
+      });
+      await waitForSaveReady();
+      await waitFor(() => expect(screen.getByRole("radio", { name: "蓝色" })).toBeChecked());
+      expect(screen.getByRole("radio", { name: "绿色" })).not.toBeChecked();
+      const cached = view.queryClient.getQueryData<ProjectDetail>(mzsKeys.project(44));
+      expect(cached?.project.color).toBe("#617ADA");
+      expect(cached?.project.version).toBe(7);
+    } finally {
+      globalThis.fetch = fetchControl.original;
+    }
+  });
+
+  it("keeps the last read state and refetches when a colour PATCH conflicts", async () => {
+    const state: ProjectState = { color: "#FF750F80", version: 7, updateConflict: 1 };
+    const fetchControl = installFetch(state);
+    const calls = installApi(state);
+    try {
+      const view = await renderModal(44);
+      await screen.findByTestId("mzs-settings-general");
+      await waitForSaveReady();
+      const requestsBeforeConflict = fetchControl.requests.length;
+
+      await userEvent.click(screen.getByRole("radio", { name: "绿色" }));
+      await userEvent.click(screen.getByTestId("mzs-settings-general-save"));
+
+      await waitFor(() => expect(calls.filter((call) => call.target === "updateProject")).toHaveLength(1));
+      await waitFor(() => expect(state.updateConflict).toBe(0));
+      await view.findByText("数据已被他人修改，请刷新后重试");
+
+      const cached = view.queryClient.getQueryData<ProjectDetail>(mzsKeys.project(44));
+      expect(cached?.project.color).toBe("#FF750F80");
+      expect(cached?.project.version).toBe(7);
+      expect(state.color).toBe("#FF750F80");
+      await waitFor(() =>
+        expect(
+          fetchControl.requests.slice(requestsBeforeConflict).filter((path) => path.includes("/api/mzs/v1/projects/44"))
+            .length,
+        ).toBeGreaterThanOrEqual(1),
+      );
+    } finally {
+      globalThis.fetch = fetchControl.original;
     }
   });
 });

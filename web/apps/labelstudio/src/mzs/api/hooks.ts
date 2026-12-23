@@ -7,6 +7,7 @@ import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
 import { getResolvedMode, mzsRequest, resolveMode, subscribeMode } from "./index";
 import { mzsKeys } from "./keys";
+import { applyProjectMutationResult, getProjectColorState } from "./projectColorState";
 import type {
   AccessInfo,
   Compatibility,
@@ -309,7 +310,7 @@ export const useProject = (
   options: {
     enabled?: boolean;
     onQueryStart?: (requestId: number) => void;
-    onQuerySuccess?: (requestId: number) => void;
+    onQuerySuccess?: (requestId: number, data: ProjectDetail) => void;
     onQueryError?: (requestId: number) => void;
   } = {},
 ) => {
@@ -321,7 +322,7 @@ export const useProject = (
       options.onQueryStart?.(requestId);
       try {
         const data = await request<ProjectDetail>("GET", `/projects/${id}`);
-        options.onQuerySuccess?.(requestId);
+        options.onQuerySuccess?.(requestId, data);
         return data;
       } catch (error) {
         options.onQueryError?.(requestId);
@@ -367,12 +368,26 @@ export const useUpdateProject = () => {
         label_config: string;
         sampling: string;
       }>;
+      colorStateKey?: string;
+      baseColorRevision?: number;
+      nativeKey?: readonly unknown[];
     }) => request<ProjectDetail>("PATCH", `/projects/${id}`, { body: patch, ifMatch: version }),
-    onSuccess: (data) => {
+    onSuccess: (data, variables) => {
       // Commit the successful PATCH response before refreshing. If a background
       // GET hangs, the form still keeps the new colour/version and a second save
-      // uses the new version instead of the stale If-Match value.
-      queryClient.setQueryData(mzsKeys.project(data.project.id), data);
+      // uses the new version instead of the stale If-Match value. A late PATCH
+      // must not overwrite a colour read or accepted while it was in flight.
+      if (variables.colorStateKey !== undefined && variables.baseColorRevision !== undefined) {
+        const colorState = getProjectColorState(queryClient, variables.colorStateKey);
+        applyProjectMutationResult(queryClient, colorState, {
+          projectId: data.project.id,
+          ...(variables.nativeKey !== undefined ? { nativeKey: variables.nativeKey } : {}),
+          data,
+          baseRevision: variables.baseColorRevision,
+        });
+      } else {
+        queryClient.setQueryData(mzsKeys.project(data.project.id), data);
+      }
       // Do not make mutation completion wait on list/overview/detail refetches;
       // a hung GET must not leave the project form saving forever.
       void invalidateProject(queryClient, data.project.id).catch(() => undefined);
