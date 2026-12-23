@@ -29,6 +29,9 @@ def require(condition, detail=''):
         raise AssertionError(detail or 'migration history check failed')
 
 
+require(sys.flags.optimize == 0, 'migration history child must run without -O/optimize')
+
+
 worktree = Path(sys.argv[1])
 tmp = Path(sys.argv[2])
 scenario = sys.argv[3]
@@ -76,6 +79,7 @@ os.environ['TEST_ENVIRONMENT'] = '1'
 os.environ['SENTRY_DSN'] = ''
 os.environ['SENTRY_RATE'] = '0'
 os.environ['COLLECT_ANALYTICS'] = '0'
+os.environ['LATEST_VERSION_CHECK'] = '0'
 sys.path.insert(0, str(worktree / 'label_studio'))
 import django
 
@@ -282,14 +286,38 @@ print(json.dumps({'scenario': scenario, 'status': 'ok'}))
 '''
 
 
+def _child_environment():
+    """Build a whitelist child environment; never inherit app/DB/PG settings."""
+    allowed = (
+        'PATH',
+        'HOME',
+        'LANG',
+        'LC_ALL',
+        'LC_CTYPE',
+        'TMPDIR',
+        'TEMP',
+        'TMP',
+        'SYSTEMROOT',
+        'WINDIR',
+        'COMSPEC',
+        'PATHEXT',
+        'LD_LIBRARY_PATH',
+        'DYLD_LIBRARY_PATH',
+    )
+    child_env = {key: os.environ[key] for key in allowed if key in os.environ}
+    # Do not inherit -O / PYTHONOPTIMIZE: every child check must run.
+    child_env.pop('PYTHONOPTIMIZE', None)
+    child_env.pop('PYTHONOPTIMIZE_', None)
+    return child_env
+
+
 def main():
+    if sys.flags.optimize != 0:
+        raise SystemExit('verify_gap_migration_history.py must not run with -O/optimize')
     for scenario in ('empty', 'old17', 'old18', 'old0020', 'old0020_nopk'):
         tmp = Path(tempfile.mkdtemp(prefix=f'gap-migration-{scenario}-'))
         try:
-            child_env = os.environ.copy()
-            # Do not inherit -O / PYTHONOPTIMIZE: every child check must run.
-            child_env.pop('PYTHONOPTIMIZE', None)
-            child_env.pop('PYTHONOPTIMIZE_', None)
+            child_env = _child_environment()
             result = subprocess.run(
                 [sys.executable, '-c', CHILD, str(WORKTREE), str(tmp), scenario],
                 capture_output=True,

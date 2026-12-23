@@ -44,43 +44,96 @@ def _positive_int(value, *, column, row_id, allow_null=False):
         )
 
 
-def _partial_unique_org_index(db, table):
-    """Return True when a partial unique index covers organization_id."""
-    if db.vendor == 'postgresql':
-        with db.cursor() as cursor:
-            cursor.execute(
-                """
-                SELECT 1
-                FROM pg_index i
-                JOIN pg_class t ON t.oid = i.indrelid
-                JOIN pg_namespace n ON n.oid = t.relnamespace
-                CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord)
-                JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
-                WHERE t.relname = %s
-                  AND n.nspname = current_schema()
-                  AND i.indisunique
-                  AND i.indpred IS NOT NULL
-                  AND a.attname = 'organization_id'
-                """,
-                [table],
-            )
-            return cursor.fetchone() is not None
-    if db.vendor == 'sqlite':
-        with db.cursor() as cursor:
-            cursor.execute(
-                "SELECT name, sql FROM sqlite_master "
-                "WHERE type = 'index' AND tbl_name = %s AND sql IS NOT NULL",
-                [table],
-            )
-            for _name, sql in cursor.fetchall():
-                lowered = (sql or '').lower()
-                if 'unique' in lowered and 'where' in lowered and 'organization_id' in lowered:
-                    return True
-    return False
+def _strip_sql_comments(sql):
+    sql = re.sub(r'/\*.*?\*/', ' ', sql, flags=re.DOTALL)
+    sql = re.sub(r'--[^\n]*', ' ', sql)
+    return sql
+
+
+def _postgres_relation_oid(db, table):
+    """Resolve the actual relation OID through search_path, not current_schema()."""
+    with db.cursor() as cursor:
+        cursor.execute('SELECT to_regclass(%s)::oid', [table])
+        row = cursor.fetchone()
+    if not row or row[0] is None:
+        return None
+    return int(row[0])
+
+
+def _postgres_org_unique_index_status(db, table):
+    """Return (has_full_single_key_unique, has_partial_single_key_unique)."""
+    oid = _postgres_relation_oid(db, table)
+    if oid is None:
+        return False, False
+    with db.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT
+                bool_or(i.indpred IS NOT NULL) AS is_partial,
+                max(i.indnkeyatts) AS indnkeyatts,
+                max(i.indnatts) AS indnatts,
+                COALESCE(
+                    array_agg(a.attname ORDER BY k.ord) FILTER (WHERE a.attname IS NOT NULL),
+                    ARRAY[]::text[]
+                ) AS columns
+            FROM pg_index i
+            CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord)
+            LEFT JOIN pg_attribute a
+              ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+            WHERE i.indrelid = %s
+              AND i.indisunique
+              AND i.indisvalid
+            GROUP BY i.indexrelid
+            """,
+            [oid],
+        )
+        rows = cursor.fetchall()
+    has_full = False
+    has_partial = False
+    for is_partial, indnkeyatts, indnatts, columns in rows:
+        cols = list(columns or [])
+        if int(indnkeyatts or 0) != 1 or int(indnatts or 0) != 1:
+            continue
+        if cols != ['organization_id']:
+            continue
+        if is_partial:
+            has_partial = True
+        else:
+            has_full = True
+    return has_full, has_partial
+
+
+def _sqlite_org_unique_index_status(db, table):
+    """Use PRAGMA index_list origin/partial and index columns for SQLite."""
+    quote = db.ops.quote_name(table)
+    has_full = False
+    has_partial = False
+    with db.cursor() as cursor:
+        cursor.execute(f'PRAGMA index_list({quote})')
+        for row in cursor.fetchall():
+            # seq, name, unique, origin, partial
+            if len(row) < 5:
+                continue
+            index_name, unique, _origin, partial = row[1], row[2], row[3], row[4]
+            if not unique:
+                continue
+            index_quote = db.ops.quote_name(index_name)
+            cursor.execute(f'PRAGMA index_info({index_quote})')
+            columns = [info[2] for info in cursor.fetchall()]
+            if columns != ['organization_id']:
+                continue
+            if partial:
+                has_partial = True
+            else:
+                has_full = True
+    return has_full, has_partial
 
 
 def _postgres_id_auto_generated(db, table):
     """Require an effective PG identity/default on id, not just an owned sequence."""
+    oid = _postgres_relation_oid(db, table)
+    if oid is None:
+        return False
     with db.cursor() as cursor:
         cursor.execute(
             """
@@ -88,9 +141,9 @@ def _postgres_id_auto_generated(db, table):
             FROM pg_attribute a
             LEFT JOIN pg_attrdef d
               ON d.adrelid = a.attrelid AND d.adnum = a.attnum
-            WHERE a.attrelid = %s::regclass AND a.attname = 'id'
+            WHERE a.attrelid = %s AND a.attname = 'id'
             """,
-            [table],
+            [oid],
         )
         row = cursor.fetchone()
     if not row:
@@ -102,7 +155,13 @@ def _postgres_id_auto_generated(db, table):
 
 
 def _sqlite_id_autogenerates_rowid(db, table, id_column):
-    """SQLite only aliases the rowid for an INTEGER PRIMARY KEY (not INT)."""
+    """Require a true SQLite INTEGER PRIMARY KEY rowid alias.
+
+    A real PRIMARY KEY index (origin 'pk' in PRAGMA index_list) means SQLite
+    did not alias the rowid (for example INT PRIMARY KEY or
+    INTEGER PRIMARY KEY DESC).  Also reject WITHOUT ROWID and DESC column
+    constraints even when a comment appears between PRIMARY KEY and DESC.
+    """
     id_type = str(getattr(id_column, 'type_code', '') or '').strip().upper()
     if id_type != 'INTEGER':
         return False
@@ -113,16 +172,54 @@ def _sqlite_id_autogenerates_rowid(db, table, id_column):
         id_info = info.get('id')
         if not id_info or int(id_info[5] or 0) != 1:
             return False
+        if str(id_info[2] or '').strip().upper() != 'INTEGER':
+            return False
+        cursor.execute('PRAGMA index_list({})'.format(quote))
+        for row in cursor.fetchall():
+            if len(row) < 5:
+                continue
+            index_name, unique, origin, partial = row[1], row[2], row[3], row[4]
+            if origin != 'pk':
+                continue
+            index_quote = db.ops.quote_name(index_name)
+            cursor.execute(f'PRAGMA index_info({index_quote})')
+            columns = [info_row[2] for info_row in cursor.fetchall()]
+            if columns == ['id']:
+                # A separate PK index is not a rowid alias.
+                return False
         cursor.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = %s",
             [table],
         )
         create_sql = cursor.fetchone()
-    create_sql = str((create_sql or [None])[0] or '')
+    create_sql = _strip_sql_comments(str((create_sql or [None])[0] or ''))
     if re.search(r'\bwithout\s+rowid\b', create_sql, re.IGNORECASE):
         return False
     if re.search(r'\bprimary\s+key\s+desc\b', create_sql, re.IGNORECASE):
         return False
+    if re.search(r'\bdesc\b', create_sql, re.IGNORECASE):
+        # Only reject DESC in the id column definition; other columns may
+        # legally use DESC in indexes/orders.
+        body = create_sql[create_sql.find('(') + 1 : create_sql.rfind(')')]
+        parts = []
+        depth = 0
+        current = []
+        for ch in body:
+            if ch == '(':
+                depth += 1
+            elif ch == ')':
+                depth -= 1
+            if ch == ',' and depth == 0:
+                parts.append(''.join(current))
+                current = []
+            else:
+                current.append(ch)
+        parts.append(''.join(current))
+        for part in parts:
+            if re.match(r'\s*["`\[]?id["`\]]?\s+', part, re.IGNORECASE):
+                if re.search(r'\bdesc\b', part, re.IGNORECASE):
+                    return False
+                break
     return True
 
 
@@ -179,19 +276,25 @@ def ensure_demo_gap_ledger_table(apps, schema_editor, *, model=None, table='mzs_
             f'Existing {table} table is incompatible with 0018_demo_gap_ledger; '
             'organization_id is nullable. Refusing to alter it blindly.'
         )
-    if _partial_unique_org_index(db, table):
-        raise ValueError(
-            f'Existing {table} table is incompatible with 0018_demo_gap_ledger; '
-            'organization_id has a partial unique index instead of a full unique '
-            'constraint. Refusing to alter it blindly.'
+    if db.vendor == 'postgresql':
+        has_full_unique_org, has_partial_unique_org = _postgres_org_unique_index_status(db, table)
+    elif db.vendor == 'sqlite':
+        has_full_unique_org, has_partial_unique_org = _sqlite_org_unique_index_status(db, table)
+    else:
+        has_full_unique_org = any(
+            constraint.get('unique')
+            and constraint.get('columns')
+            and list(constraint.get('columns')) == ['organization_id']
+            for constraint in constraints.values()
         )
-    has_unique_org = any(
-        constraint.get('unique')
-        and constraint.get('columns')
-        and list(constraint.get('columns')) == ['organization_id']
-        for constraint in constraints.values()
-    )
-    if not has_unique_org:
+        has_partial_unique_org = False
+    if not has_full_unique_org:
+        if has_partial_unique_org:
+            raise ValueError(
+                f'Existing {table} table is incompatible with 0018_demo_gap_ledger; '
+                'organization_id has a partial unique index instead of a full unique '
+                'constraint. Refusing to alter it blindly.'
+            )
         raise ValueError(
             f'Existing {table} table is incompatible with 0018_demo_gap_ledger; '
             'organization_id unique constraint is missing. Refusing to alter it blindly.'

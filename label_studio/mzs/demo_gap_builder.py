@@ -1063,22 +1063,32 @@ class DemoGapBuilder:
                     annotation.pop('prediction', None)
             with (snapshot / 'tasks.json').open('wb') as stream:
                 write_json_array(iter(rows), stream)
-            # Freeze the exact input consumed by conversion.  A concurrent
-            # replacement of the staging directory between conversion and the
-            # digest calculation must not change what the digest covers; the
-            # post-publish check below still rejects any divergence.
+            # Fix the digest before conversion input is handed to the converter.
+            # Conversion and publication must share the same immutable frozen
+            # input, and the initial digest is revalidated after conversion and
+            # after publish.
+            snapshot_digest = snapshot_content_digest(snapshot)
             frozen_snapshot = work / 'snapshot-frozen'
             shutil.copytree(snapshot, frozen_snapshot)
+            if snapshot_content_digest(frozen_snapshot) != snapshot_digest:
+                raise CommandError(
+                    'Gap-fill snapshot content changed during publish; refusing to record it.'
+                )
             meta, converted = artifacts.convert(delivery, frozen_snapshot, work)
             files = artifacts.package(delivery, meta, converted, output)
-            # Digest the same frozen input that conversion read, not a later
-            # mutation of the staging directory.
-            snapshot_digest = snapshot_content_digest(frozen_snapshot)
-            snapshot_files = self._remember_files(snapshot)
+            if snapshot_content_digest(frozen_snapshot) != snapshot_digest:
+                raise CommandError(
+                    'Gap-fill snapshot content changed during publish; refusing to record it.'
+                )
+            if snapshot_content_digest(snapshot) != snapshot_digest:
+                raise CommandError(
+                    'Gap-fill snapshot content changed during publish; refusing to record it.'
+                )
+            snapshot_files = self._remember_files(frozen_snapshot)
             key = stage_immutable(
                 delivery,
                 'snapshot',
-                snapshot,
+                frozen_snapshot,
                 on_renamed=snapshot_files,
                 on_prepublish=snapshot_files.prepublish,
             )
