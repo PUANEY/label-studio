@@ -60,8 +60,8 @@ def _proposed_row(snapshot):
     return row
 
 
-def _complete_snapshot(value):
-    return isinstance(value, dict) and all(field in value for field in REQUIRED_PRE_EVIDENCE_FIELDS)
+def _complete_snapshot(value, *, menu_id=None):
+    return m0017._is_valid_menu_snapshot(value, menu_id=menu_id)
 
 
 def _row_audits(AccessAudit, organization_id, row_id, using):
@@ -96,7 +96,65 @@ def _has_subsequent_write(audits, cutoff, *, ignore_audit_pks=None):
     return False
 
 
-def _latest_pre_cutoff_evidence(audits, cutoff):
+STRUCTURAL_SNAPSHOT_FIELDS = tuple(
+    field for field in SNAPSHOT_FIELDS if field not in ('id', 'permission', 'version')
+)
+
+
+def _trusted_structural_auto_journal_changes(audits, row):
+    """Return structural fields changed by a continuous structure-only journal.
+
+    Returns ``None`` when an automatic journal exists but cannot be proven to
+    be a continuous chain that only changed structural fields.  A valid chain
+    may return an empty set (a same-value journal).
+    """
+    auto_audits = [audit for audit in audits if audit.action in AUTO_JOURNAL_ACTIONS]
+    if not auto_audits:
+        return None
+    current = snapshot_menu(row)
+    changed_fields = set()
+    previous_after = None
+    for audit in auto_audits:
+        before = audit.before if isinstance(audit.before, dict) else None
+        after = audit.after if isinstance(audit.after, dict) else None
+        if not _complete_snapshot(before, menu_id=row.pk):
+            return None
+        if not _complete_snapshot(after, menu_id=row.pk):
+            return None
+        if before.get('permission') != after.get('permission'):
+            return None
+        for field in STRUCTURAL_SNAPSHOT_FIELDS:
+            if before.get(field) != after.get(field):
+                changed_fields.add(field)
+        if previous_after is not None:
+            if any(
+                before.get(field) != previous_after.get(field)
+                for field in STRUCTURAL_SNAPSHOT_FIELDS
+            ):
+                return None
+        previous_after = after
+    if previous_after is None:
+        return None
+    if any(
+        previous_after.get(field) != current.get(field)
+        for field in STRUCTURAL_SNAPSHOT_FIELDS
+    ):
+        return None
+    return changed_fields
+
+
+def _first_auto_journal_before(audits, row):
+    for audit in audits:
+        if audit.action not in AUTO_JOURNAL_ACTIONS:
+            continue
+        before = audit.before if isinstance(audit.before, dict) else None
+        if not _complete_snapshot(before, menu_id=row.pk):
+            return None
+        return before
+    return None
+
+
+def _latest_pre_cutoff_evidence(audits, cutoff, *, menu_id=None):
     """Return (evidence, error).  Only complete snapshots count as evidence."""
     cutoff = _as_aware(cutoff)
     if cutoff is None:
@@ -112,7 +170,7 @@ def _latest_pre_cutoff_evidence(audits, cutoff):
         return None, None
     latest = pre[-1]
     after = latest.after if isinstance(latest.after, dict) else None
-    if not _complete_snapshot(after):
+    if not _complete_snapshot(after, menu_id=menu_id):
         return None, 'incomplete pre-0017 audit snapshot; pending confirmation'
     return after, None
 
@@ -456,6 +514,8 @@ def evaluate_legacy_restore_candidates(
     prior_auto_row_ids = set()
     r1_restore_row_ids = set()
     r1_permission_event_ids = {}
+    trusted_structure_row_ids = set()
+    trusted_structure_changes = {}
 
     for row in rows:
         audits = _row_audits(AccessAudit, organization_id, row.pk, using)
@@ -467,7 +527,7 @@ def evaluate_legacy_restore_candidates(
             if audit.action in NON_WRITE_ACTIONS or audit.action in AUTO_JOURNAL_ACTIONS:
                 continue
             after = audit.after if isinstance(audit.after, dict) else None
-            if _complete_snapshot(after):
+            if _complete_snapshot(after, menu_id=row.pk):
                 latest_complete = after
                 break
 
@@ -498,6 +558,24 @@ def evaluate_legacy_restore_candidates(
                 r1_permission_event_ids[row.pk] = trusted_event_pk
             # Judge old-0017 reproducibility as if R1 had not narrowed manage to view.
             current = {**current, 'permission': LEGACY_MODEL_PERMISSION}
+            if any(audit.action in AUTO_JOURNAL_ACTIONS for audit in audits):
+                structural_changes = _trusted_structural_auto_journal_changes(audits, row)
+                if structural_changes is None:
+                    reason = (
+                        'automatic migration journal is not a continuous '
+                        'structure-only change; pending confirmation'
+                    )
+                    reviews.append({'row_id': row.pk, 'reason': reason})
+                    details.append({
+                        'row_id': row.pk,
+                        'status': 'pending',
+                        'reason': reason,
+                    })
+                    r1_restore_row_ids.discard(row.pk)
+                    r1_permission_event_ids.pop(row.pk, None)
+                    continue
+                trusted_structure_row_ids.add(row.pk)
+                trusted_structure_changes[row.pk] = structural_changes
 
         has_prior_auto = any(audit.action in AUTO_JOURNAL_ACTIONS for audit in audits)
         if has_prior_auto:
@@ -552,7 +630,7 @@ def evaluate_legacy_restore_candidates(
                 })
             continue
 
-        evidence, error = _latest_pre_cutoff_evidence(audits, cutoff)
+        evidence, error = _latest_pre_cutoff_evidence(audits, cutoff, menu_id=row.pk)
         if error:
             # A pre-cutoff snapshot exists but is not complete, or cutoff is
             # unreliable.  Never infer missing fields.
@@ -572,6 +650,25 @@ def evaluate_legacy_restore_candidates(
             continue
         if evidence is None:
             if row.pk in r1_restore_row_ids:
+                ignore_audit_pks = None
+                if row.pk in r1_permission_event_ids:
+                    ignore_audit_pks = {r1_permission_event_ids[row.pk]}
+                if _has_subsequent_write(audits, cutoff, ignore_audit_pks=ignore_audit_pks):
+                    reason = (
+                        'subsequent menu write after 0017 cutoff without pre-migration evidence; '
+                        'pending confirmation'
+                    )
+                    reviews.append({'row_id': row.pk, 'reason': reason})
+                    details.append({
+                        'row_id': row.pk,
+                        'status': 'pending',
+                        'reason': reason,
+                    })
+                    r1_restore_row_ids.discard(row.pk)
+                    r1_permission_event_ids.pop(row.pk, None)
+                    trusted_structure_row_ids.discard(row.pk)
+                    trusted_structure_changes.pop(row.pk, None)
+                    continue
                 provisional_targets[row.pk] = {
                     'permission': LEGACY_MODEL_PERMISSION
                 }
@@ -618,6 +715,10 @@ def evaluate_legacy_restore_candidates(
                 'status': 'pending',
                 'reason': 'subsequent menu write after 0017 cutoff; pending confirmation',
             })
+            r1_restore_row_ids.discard(row.pk)
+            r1_permission_event_ids.pop(row.pk, None)
+            trusted_structure_row_ids.discard(row.pk)
+            trusted_structure_changes.pop(row.pk, None)
             continue
 
         trusted_pre_row_ids.add(row.pk)
@@ -636,14 +737,42 @@ def evaluate_legacy_restore_candidates(
             continue
         diff = _shape_diff(current, expected)
         target = _restore_target_from_evidence(evidence)
+        if row.pk in r1_restore_row_ids and row.pk in trusted_structure_row_ids:
+            first_before = _first_auto_journal_before(audits, row)
+            if first_before is None or any(
+                first_before.get(field) != expected.get(field)
+                for field in STRUCTURAL_SNAPSHOT_FIELDS
+            ):
+                reason = (
+                    'automatic migration journal does not start from the '
+                    'reproducible old 0017 structure; pending confirmation'
+                )
+                reviews.append({'row_id': row.pk, 'reason': reason})
+                details.append({
+                    'row_id': row.pk,
+                    'status': 'pending',
+                    'reason': reason,
+                })
+                r1_restore_row_ids.discard(row.pk)
+                r1_permission_event_ids.pop(row.pk, None)
+                trusted_structure_row_ids.discard(row.pk)
+                trusted_structure_changes.pop(row.pk, None)
+                continue
         if row.pk in r1_restore_row_ids:
             # R1 itself bumped the version and only narrowed the explicit manage
             # decision; preserve that decision while validating every other field
-            # against the frozen old-0017 transformation.
+            # against the frozen old-0017 transformation.  Structural fields
+            # proven changed by a continuous structure-only journal are kept as
+            # the repaired structure instead of being forced back to old 0017.
+            structural_changes = trusted_structure_changes.get(row.pk, set())
+            for field in structural_changes:
+                if field in target:
+                    target[field] = current.get(field)
             diff = {
                 field: change
                 for field, change in diff.items()
                 if field not in ('permission', 'version')
+                and field not in structural_changes
             }
             target = {**target, 'permission': LEGACY_MODEL_PERMISSION}
         if not diff:
@@ -761,6 +890,8 @@ def evaluate_legacy_restore_candidates(
         'trusted_pre_row_ids': trusted_pre_row_ids | prior_auto_row_ids,
         'prior_auto_row_ids': prior_auto_row_ids,
         'r1_restore_row_ids': r1_restore_row_ids,
+        'r1_permission_event_ids': r1_permission_event_ids,
+        'trusted_structure_row_ids': trusted_structure_row_ids,
     }
 
 def _record_reviews(AccessAudit, organization_id, rows_by_pk, reviews, using):
@@ -904,8 +1035,11 @@ def repair_existing_builtin_menus(
                 mapping,
                 model_permission_repair='audit',
                 journal_action=journal_action,
-                preserve_order_row_ids=preserve_order_row_ids
-                | evaluation['trusted_pre_row_ids'],
+                preserve_order_row_ids=(
+                    preserve_order_row_ids
+                    | evaluation['trusted_pre_row_ids']
+                    | evaluation['trusted_structure_row_ids']
+                ),
                 confirmed_model_permission_row_ids=confirmed_model_permission_row_ids,
                 restoration_targets=evaluation['targets'],
                 skip_model_permission_audit_row_ids=evaluation['r1_restore_row_ids'],
