@@ -22,12 +22,20 @@ class Command(BaseCommand):
         # Every path that can delete delivery artifacts shares the root lock,
         # a freshly opened connection, and the same DB/disk owner/generation/
         # committed-state proof.  The lock is held until collection finishes.
-        with verified_delivery_root(None, root()):
+        with verified_delivery_root(None, root()) as guard:
+            protected_keys = set(guard.get("protected_keys") or ())
+            has_active_manifests = bool(guard.get("has_active_manifests"))
+
+            def _protected(key):
+                return key in protected_keys or any(
+                    protected.startswith(key + "/") for protected in protected_keys
+                )
+
             for directory in root().iterdir():
                 if not directory.is_dir() or directory.is_symlink():
                     continue
                 if directory.name.startswith("staging-"):
-                    if directory.stat().st_mtime < cutoff:
+                    if not has_active_manifests and directory.stat().st_mtime < cutoff:
                         shutil.rmtree(directory, ignore_errors=True)
                         count += 1
                     continue
@@ -52,7 +60,12 @@ class Command(BaseCommand):
                 for subdir in directory.iterdir():
                     if not subdir.is_dir() or subdir.is_symlink():
                         continue
-                    if f"{directory.name}/{subdir.name}" not in keys and subdir.stat().st_mtime < cutoff:
+                    subdir_key = f"{directory.name}/{subdir.name}"
+                    if (
+                        subdir_key not in keys
+                        and not _protected(subdir_key)
+                        and subdir.stat().st_mtime < cutoff
+                    ):
                         shutil.rmtree(subdir, ignore_errors=True)
                         count += 1
         self.stdout.write(f"Collected {count} delivery directories.")

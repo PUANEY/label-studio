@@ -1768,6 +1768,8 @@ def test_migration_history_empty_old17_and_old18_upgrade():
             'BASE_DATA_DIR': '/tmp/mzs-history-parent-data',
             'LABEL_STUDIO_BASE_DATA_DIR': '/tmp/mzs-history-parent-ls-data',
             'HEARTEX_BASE_DATA_DIR': '/tmp/mzs-history-parent-he-data',
+            'POSTGRE_PORT': 'not-a-port',
+            'MYSQL_PORT': 'not-a-port',
         }
     )
     result = subprocess.run(
@@ -2718,3 +2720,348 @@ def test_0018_pg_rejects_no_serial_default_and_partial_unique_org_index(instance
     finally:
         with connection.cursor() as cursor:
             cursor.execute(f'DROP TABLE IF EXISTS {q_probe}')
+
+
+def test_r8_discard_preserves_historical_prepared_owner_and_artifacts(instance, settings):
+    from mzs.demo_gap_manifest import load_db_root_owner, read_root_owner
+
+    org, _, _ = instance
+    fill(org)
+    root = Path(settings.MZS_DELIVERY_ROOT)
+    marker = read_root_owner(root)
+    assert marker is not None and marker['transaction_state'] == 'committed'
+    identity = manifest_database_instance()
+    # Simulate the historical R6 state: an established root downgraded to
+    # prepared with a new commit_prepared manifest.
+    write_root_owner(
+        root,
+        identity=marker['database_instance'],
+        generation=marker['root_generation'],
+        state='prepared',
+    )
+    manifest = GapFillManifest.start(
+        organization_id=org.pk,
+        database_name=manifest_database_name(),
+        database_vendor=connection.vendor,
+        database_instance=identity,
+        root_generation=marker['root_generation'],
+    )
+    paths = []
+    for index in range(6):
+        key = f'{uuid.uuid4().hex}/snapshot-{uuid.uuid4().hex}/snapshot.json'
+        path = artifact_path(key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(f'{{"historical": {index}}}\n'.encode())
+        manifest.register({key: hashlib.sha256(path.read_bytes()).hexdigest()})
+        paths.append(path)
+    manifest.mark_commit_prepared()
+
+    result = discard_manifest(org.pk, manifest.data['run_id'], database_instance=identity)
+    assert result['discarded'] is None
+    assert result['warnings']
+    assert all(path.exists() for path in paths)
+    assert manifest.path.exists()
+    kept = read_root_owner(root)
+    assert kept is not None
+    assert kept['transaction_state'] == 'prepared'
+    assert load_db_root_owner(org.pk) is not None
+
+
+def test_r8_discard_repairs_prepared_owner_only_when_commit_is_proven(instance, settings):
+    from mzs.demo_gap_manifest import load_db_root_owner, read_root_owner
+
+    org, _, _ = instance
+    fill(org)
+    root = Path(settings.MZS_DELIVERY_ROOT)
+    marker = read_root_owner(root)
+    identity = manifest_database_instance()
+    write_root_owner(
+        root,
+        identity=marker['database_instance'],
+        generation=marker['root_generation'],
+        state='prepared',
+    )
+    manifest = GapFillManifest.start(
+        organization_id=org.pk,
+        database_name=manifest_database_name(),
+        database_vendor=connection.vendor,
+        database_instance=identity,
+        root_generation=marker['root_generation'],
+    )
+    key = f'{uuid.uuid4().hex}/snapshot-{uuid.uuid4().hex}/snapshot.json'
+    path = artifact_path(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'{"proven": true}\n')
+    manifest.register({key: hashlib.sha256(path.read_bytes()).hexdigest()})
+    record_run_marker(org.pk, manifest.data['run_id'], root_generation=marker['root_generation'])
+
+    result = discard_manifest(org.pk, manifest.data['run_id'], database_instance=identity)
+    assert result['discarded'] is None
+    assert path.exists()
+    assert manifest.path.exists()
+    kept = read_root_owner(root)
+    assert kept is not None and kept['transaction_state'] == 'committed'
+    assert load_db_root_owner(org.pk) is not None
+
+
+def test_r8_ordinary_collection_respects_active_manifest_keys(instance, settings):
+    org, _, _ = instance
+    fill(org)
+    root = Path(settings.MZS_DELIVERY_ROOT)
+    marker = read_root_owner(root)
+    identity = manifest_database_instance()
+    manifest = GapFillManifest.start(
+        organization_id=org.pk,
+        database_name=manifest_database_name(),
+        database_vendor=connection.vendor,
+        database_instance=identity,
+        root_generation=marker['root_generation'],
+    )
+    protected_paths = []
+    old_time = time.time() - 200000
+    for index in range(6):
+        key = f'{uuid.uuid4().hex}/snapshot-{uuid.uuid4().hex}/snapshot.json'
+        path = artifact_path(key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(f'{{"active": {index}}}\n'.encode())
+        manifest.register({key: hashlib.sha256(path.read_bytes()).hexdigest()})
+        os.utime(path.parent, (old_time, old_time))
+        protected_paths.append(path)
+    manifest.mark_commit_unknown(RuntimeError('r8 keep active manifest'))
+
+    stale_delivery = root / uuid.uuid4().hex
+    stale_sub = stale_delivery / 'snapshot-stale'
+    stale_sub.mkdir(parents=True)
+    (stale_sub / 'snapshot.json').write_bytes(b'{}')
+    os.utime(stale_sub, (old_time, old_time))
+
+    call_command('mzs_collect_deliveries')
+
+    assert all(path.exists() for path in protected_paths)
+    assert manifest.path.exists()
+    assert not stale_sub.exists()
+
+
+def test_r8_ordinary_collection_rejects_pending_manifest(instance, settings):
+    from django.core.management.base import CommandError
+
+    org, _, _ = instance
+    fill(org)
+    root = Path(settings.MZS_DELIVERY_ROOT)
+    marker = read_root_owner(root)
+    identity = manifest_database_instance()
+    manifest = GapFillManifest.start(
+        organization_id=org.pk,
+        database_name=manifest_database_name(),
+        database_vendor=connection.vendor,
+        database_instance=identity,
+        root_generation=marker['root_generation'],
+    )
+    manifest.data['status'] = 'pending'
+    manifest._write()
+
+    with pytest.raises(CommandError, match='pending or unknown state'):
+        call_command('mzs_collect_deliveries')
+    assert manifest.path.exists()
+
+
+def test_r8_sqlite_empty_file_and_two_handles_bind_their_own_inodes(tmp_path):
+    import os
+    import sqlite3
+
+    from mzs.demo_gap_manifest import database_instance_identity
+
+    class FakeConnection:
+        vendor = 'sqlite'
+        in_atomic_block = False
+
+        def __init__(self, name):
+            self.settings_dict = {'NAME': str(name)}
+            self.connection = None
+
+        def ensure_connection(self):
+            if self.connection is None:
+                self.connection = sqlite3.connect(str(self.settings_dict['NAME']))
+
+    empty = tmp_path / 'empty.sqlite3'
+    empty.touch()
+    other = tmp_path / 'other.sqlite3'
+    other_conn = sqlite3.connect(str(other))
+    other_conn.execute('CREATE TABLE t (x INTEGER)')
+    other_conn.commit()
+    other_conn.close()
+
+    empty_conn = FakeConnection(empty)
+    other_fake = FakeConnection(other)
+    empty_identity = database_instance_identity(empty_conn)
+    other_identity = database_instance_identity(other_fake)
+    assert empty_identity['complete'] is True
+    assert other_identity['complete'] is True
+    assert empty_identity['file_id'] == f'{empty.stat().st_dev}:{empty.stat().st_ino}'
+    assert other_identity['file_id'] == f'{other.stat().st_dev}:{other.stat().st_ino}'
+    assert empty_identity['file_id'] != other_identity['file_id']
+    empty_conn.connection.close()
+    other_fake.connection.close()
+
+
+def test_r8_sqlite_unsupported_handle_binding_is_incomplete(tmp_path, monkeypatch):
+    import sqlite3
+
+    import mzs.demo_gap_manifest as manifest_module
+    from mzs.demo_gap_manifest import database_instance_identity
+
+    class FakeConnection:
+        vendor = 'sqlite'
+        in_atomic_block = False
+
+        def __init__(self, name):
+            self.settings_dict = {'NAME': str(name)}
+            self.connection = sqlite3.connect(str(name))
+
+        def ensure_connection(self):
+            return None
+
+    path = tmp_path / 'db.sqlite3'
+    fake = FakeConnection(path)
+    monkeypatch.setattr(manifest_module, '_sqlite_file_control_function', lambda: None)
+    identity = database_instance_identity(fake)
+    assert identity['complete'] is False
+    assert identity.get('identity_error')
+    fake.connection.close()
+
+
+def test_r8_legacy_pg_owner_requires_explicit_approval(instance, settings):
+    from mzs.demo_gap_manifest import load_db_root_owner, migrate_legacy_pg_root_owner
+
+    org, _, _ = instance
+    root = Path(settings.MZS_DELIVERY_ROOT)
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    legacy = {
+        'vendor': 'postgresql',
+        'database': 'shared_db',
+        'host': 'db-a.internal',
+        'port': 5432,
+        'system_id': 'cluster-a',
+        'timeline_id': 1,
+        'recovery_generation': 'cluster-a:1',
+    }
+    current = {
+        'vendor': 'postgresql',
+        'database': 'shared_db',
+        'host': 'db-a.internal',
+        'port': 5432,
+        'system_id': 'cluster-a',
+        'database_oid': 1001,
+        'complete': True,
+        'in_recovery': False,
+        'recovery_generation': 'cluster-a:1:1001',
+        'timeline_id': 1,
+    }
+    write_root_owner(root, identity=legacy, generation='gen-legacy', state='committed')
+    ensure_db_root_owner(org.pk, legacy, 'gen-legacy')
+    before_root = read_root_owner(root)
+    before_db = load_db_root_owner(org.pk)
+
+    assert migrate_legacy_pg_root_owner(org.pk, root, current) is False
+    assert read_root_owner(root) == before_root
+    assert load_db_root_owner(org.pk) == before_db
+
+
+def test_r8_snapshot_replacement_of_frozen_conversion_input_is_rejected(instance, monkeypatch):
+    import mzs.demo_gap_builder as builder_module
+
+    org, _, _ = instance
+    baseline = state_snapshot()
+    original_convert = builder_module.artifacts.convert
+
+    def convert_then_replace_frozen(delivery, snapshot, work):
+        result = original_convert(delivery, snapshot, work)
+        (Path(snapshot) / 'tasks.json').write_bytes(
+            b'[{"id": 999999, "annotations": []}]'
+        )
+        return result
+
+    monkeypatch.setattr(builder_module.artifacts, 'convert', convert_then_replace_frozen)
+    with pytest.raises(Exception, match='snapshot content changed during publish'):
+        fill(org)
+    assert state_snapshot() == baseline
+
+
+def test_r8_0018_rejects_commented_desc_pk_and_accepts_extra_partial_index(tmp_path):
+    import importlib.util
+
+    from django.apps import apps as global_apps
+    from django.db import connections
+    from django.db.backends.sqlite3.base import DatabaseWrapper
+    from django.db.migrations.state import ProjectState
+
+    migration_path = Path(__file__).with_name('migrations') / '0018_demo_gap_ledger.py'
+    spec = importlib.util.spec_from_file_location('gap_0018_r8_variants', migration_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    operation = module.Migration.operations[0].database_operations[0]
+
+    db_file = tmp_path / 'pk-variants-r8.sqlite3'
+    settings_dict = dict(connections.databases['default'])
+    settings_dict.update(
+        {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': str(db_file),
+            'OPTIONS': {},
+        }
+    )
+    wrapper = DatabaseWrapper(settings_dict)
+    wrapper.ensure_connection()
+    state = ProjectState.from_apps(global_apps)
+
+    def create_org():
+        with wrapper.cursor() as cursor:
+            cursor.execute(
+                'CREATE TABLE organization '
+                '(id integer PRIMARY KEY AUTOINCREMENT, title varchar(1000) NOT NULL)'
+            )
+
+    def create_ledger(*, id_ddl, extra_unique=''):
+        with wrapper.cursor() as cursor:
+            cursor.execute('DROP TABLE IF EXISTS mzs_demo_gap_ledger')
+            cursor.execute(
+                'CREATE TABLE mzs_demo_gap_ledger ('
+                f'{id_ddl}, '
+                'organization_id integer NOT NULL REFERENCES organization(id), '
+                'role_id bigint, model_endpoint_id bigint, '
+                "projects text NOT NULL, approved_members text NOT NULL, "
+                "assigned_members text NOT NULL, created_at datetime NOT NULL, "
+                'updated_at datetime NOT NULL, '
+                'CONSTRAINT mzs_demo_gap_ledger_org_uniq UNIQUE (organization_id)'
+                f'{extra_unique})'
+            )
+
+    def check():
+        with wrapper.schema_editor() as editor:
+            operation.database_forwards('mzs', editor, state, state)
+
+    try:
+        create_org()
+        create_ledger(
+            id_ddl=(
+                'id INTEGER NOT NULL PRIMARY KEY /* prior schema format */ DESC'
+            )
+        )
+        with pytest.raises(ValueError, match='auto-generate|rowid'):
+            check()
+
+        create_ledger(
+            id_ddl='id integer NOT NULL PRIMARY KEY AUTOINCREMENT',
+            extra_unique=(
+                ', CONSTRAINT mzs_demo_gap_ledger_org_uniq_full UNIQUE (organization_id)'
+            ),
+        )
+        with wrapper.cursor() as cursor:
+            cursor.execute(
+                'CREATE UNIQUE INDEX mzs_demo_gap_ledger_org_partial '
+                'ON mzs_demo_gap_ledger (organization_id) '
+                'WHERE organization_id IS NOT NULL'
+            )
+        check()
+    finally:
+        wrapper.close()

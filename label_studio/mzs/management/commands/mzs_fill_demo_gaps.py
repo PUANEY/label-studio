@@ -25,7 +25,6 @@ from mzs.demo_gap_manifest import (
     instance_reconcile_ready,
     mark_root_owner_committed,
     mark_root_owner_prepared,
-    migrate_legacy_pg_root_owner,
     read_root_owner,
     restore_root_owner,
     probe_manifest_commit,
@@ -343,18 +342,6 @@ class Command(BaseCommand):
                             raise CommandError(
                                 'Gap-fill refused: existing gap-fill manifests require attention '
                                 'before writing: ' + '; '.join(reconciled['warnings'])
-                            )
-                        try:
-                            if migrate_legacy_pg_root_owner(
-                                org.pk, root_path, target['database_instance']
-                            ):
-                                result_warnings.append(
-                                    'Migrated legacy R5 PostgreSQL delivery-root owner markers to the current '
-                                    'database OID/recovery generation while preserving root generation.'
-                                )
-                        except Exception as exc:
-                            result_warnings.append(
-                                f'Could not migrate legacy PostgreSQL delivery-root owner markers: {exc}.'
                             )
                         ownership = validate_root_ownership(
                             org.pk, root_path, target['database_instance'], for_write=True
