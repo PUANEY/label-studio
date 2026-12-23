@@ -11,7 +11,7 @@ import {
   useUpdatePrelabelPolicy,
   useUpdateProject,
 } from "../../api/hooks";
-import { deriveMzsScope, scopeMzsKey } from "../../api/keys";
+import { deriveMzsScope, projectDetailKey, scopeMzsKey } from "../../api/keys";
 import {
   acceptProjectColorFallback,
   acceptTrustedProjectColor,
@@ -76,7 +76,9 @@ export function useProjectSettingsController({
   const { isMock } = useMzsMode();
   const access = useAccess();
   const allowed = access.data?.permissions.includes("projects.change") ?? false;
-  const colorStateKey = projectColorStateKey(projectId, deriveMzsScope(access.data));
+  const scope = deriveMzsScope(access.data);
+  const detailKey = projectDetailKey(projectId, scope);
+  const colorStateKey = projectColorStateKey(projectId, scope);
   const colorRequestState = getProjectColorState(queryClient, colorStateKey);
   const detailRounds = useRef(new Map<string, number>());
   const detailQuery = useProject(projectId, {
@@ -95,6 +97,7 @@ export function useProjectSettingsController({
       if (round === undefined || round !== colorRequestState.activeDetailRound) return;
       colorRequestState.detailStatus = "success";
       colorRequestState.failedDetailRound = null;
+      colorRequestState.colorPendingConfirmation = false;
       const color = data.project.color;
       if (color !== undefined) acceptTrustedProjectColor(colorRequestState, color);
     },
@@ -106,8 +109,17 @@ export function useProjectSettingsController({
       colorRequestState.detailStatus = "error";
       colorRequestState.failedDetailRound = round;
       const nativeSuccess = colorRequestState.nativeSuccess;
-      if (nativeSuccess?.detailRound === round && nativeSuccess.color !== undefined) {
-        acceptProjectColorFallback(queryClient, colorRequestState, projectId, nativeSuccess.color);
+      if (
+        nativeSuccess?.detailRound === round &&
+        nativeSuccess.nativeId === colorRequestState.nextNativeId &&
+        nativeSuccess.color !== undefined
+      ) {
+        acceptProjectColorFallback(queryClient, colorRequestState, {
+          projectId,
+          detailKey,
+          scope,
+          color: nativeSuccess.color,
+        });
       }
     },
   });
@@ -150,12 +162,12 @@ export function useProjectSettingsController({
   }, []);
 
   // The MZS detail endpoint supplies a summary. The native SDK provides editable fields.
-  const nativeKey = scopeMzsKey([...mzsKeys.project(projectId), "settings"], deriveMzsScope(access.data));
+  const nativeKey = scopeMzsKey([...mzsKeys.project(projectId), "settings"], scope);
   const nativeQuery = useQuery({
     queryKey: nativeKey,
     enabled: allowed && !isMock && !!detailQuery.data,
     retry: false,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const nativeId = ++colorRequestState.nextNativeId;
       const detailRound = colorRequestState.activeDetailRound;
       const result = await api.callApi<ProjectNativeFields>("project", {
@@ -164,19 +176,29 @@ export function useProjectSettingsController({
       });
       if (!result?.$meta?.ok) throw readNativeError(result);
       const { label_config, sampling, show_instruction, expert_instruction, show_collab_predictions, color } = result;
-      if (!colorRequestState.nativeSuccess || nativeId >= colorRequestState.nativeSuccess.nativeId) {
-        colorRequestState.nativeSuccess = {
-          nativeId,
-          detailRound,
-          ...(color !== undefined ? { color } : {}),
-        };
-      }
-      if (
-        color !== undefined &&
-        colorRequestState.detailStatus === "error" &&
-        colorRequestState.failedDetailRound === detailRound
-      ) {
-        acceptProjectColorFallback(queryClient, colorRequestState, projectId, color);
+      // A canceled or superseded native GET must not write any colour side effect:
+      // neither nativeSuccess nor the shared detail fallback cache.
+      const isCurrent = !signal?.aborted && nativeId === colorRequestState.nextNativeId;
+      if (isCurrent) {
+        if (!colorRequestState.nativeSuccess || nativeId >= colorRequestState.nativeSuccess.nativeId) {
+          colorRequestState.nativeSuccess = {
+            nativeId,
+            detailRound,
+            ...(color !== undefined ? { color } : {}),
+          };
+        }
+        if (
+          color !== undefined &&
+          colorRequestState.detailStatus === "error" &&
+          colorRequestState.failedDetailRound === detailRound
+        ) {
+          acceptProjectColorFallback(queryClient, colorRequestState, {
+            projectId,
+            detailKey,
+            scope,
+            color,
+          });
+        }
       }
       return {
         label_config,
@@ -204,6 +226,7 @@ export function useProjectSettingsController({
     const nativeFallbackColor =
       detailRefreshFailed &&
       nativeSuccess?.detailRound === colorRequestState.failedDetailRound &&
+      nativeSuccess.nativeId === colorRequestState.nextNativeId &&
       nativeSuccess.color !== undefined
         ? nativeSuccess.color
         : undefined;
@@ -226,19 +249,19 @@ export function useProjectSettingsController({
     colorRequestState.nativeSuccess,
     colorRequestState.trustedColor,
     colorRequestState.revision,
+    colorRequestState.nextNativeId,
   ]);
 
   const refreshProject = () => {
     // Background refreshes must not block save completion or save-and-continue.
     // Successful PATCH caches are committed before this fire-and-forget refresh.
-    void invalidateProject(queryClient, projectId).catch(() => undefined);
-    void queryClient.invalidateQueries({ queryKey: nativeKey }).catch(() => undefined);
+    void invalidateProject(queryClient, projectId, scope).catch(() => undefined);
+    void queryClient.invalidateQueries({ queryKey: nativeKey, exact: true }).catch(() => undefined);
   };
 
   const saveProject = async (patch: Record<string, unknown>) => {
     if (!detail) return false;
     const colorState = getProjectColorState(queryClient, colorStateKey);
-    const baseRevision = colorState.revision;
     if (isMock) {
       try {
         await updateProject.mutateAsync({
@@ -246,7 +269,8 @@ export function useProjectSettingsController({
           version: detail.project.version,
           patch,
           colorStateKey,
-          baseColorRevision: baseRevision,
+          detailKey,
+          scope,
           nativeKey,
         });
       } catch (error) {
@@ -271,12 +295,14 @@ export function useProjectSettingsController({
         throw error;
       }
       // Native ProjectSerializer does not return version: preserve the MZS detail
-      // version, and only commit colour if no newer colour was read meanwhile.
+      // version. Commit the completed PATCH colour and mark it pending confirmation;
+      // the follow-up reads (not the local revision counter) decide the final colour.
       applyProjectPatchCaches(queryClient, colorState, {
         projectId,
+        detailKey,
+        scope,
         nativeKey,
         patch,
-        baseRevision,
       });
       refreshProject();
     }
@@ -335,6 +361,7 @@ export function useProjectSettingsController({
     detail,
     detailQuery,
     nativeQuery,
+    colorPendingConfirmation: colorRequestState.colorPendingConfirmation,
     tab,
     setDirty,
     save,

@@ -61,11 +61,20 @@ interface TabProps {
   registerSave: (save: (() => Promise<boolean>) | null) => void;
   /** 保存或切换页面请求进行中：禁用自定义控件，避免保存期间改色被静默丢弃。 */
   isBusy: boolean;
+  /** 真实 PATCH 已成功但后续读取尚未确认服务端颜色时，提示当前颜色待确认。 */
+  colorPendingConfirmation?: boolean;
 }
 
 /* ------------------------------------------------------------------ 常规 */
 
-const GeneralTab = ({ detail, onDirty, saveProject, registerSave, isBusy }: TabProps) => {
+const GeneralTab = ({
+  detail,
+  onDirty,
+  saveProject,
+  registerSave,
+  isBusy,
+  colorPendingConfirmation = false,
+}: TabProps) => {
   const { t } = useI18n();
   const project = detail.project;
   const serverColor = project.color ?? "";
@@ -78,16 +87,29 @@ const GeneralTab = ({ detail, onDirty, saveProject, registerSave, isBusy }: TabP
   const [description, setDescription] = useState(project.description ?? "");
   const [sampling, setSampling] = useState(project.sampling ?? "Sequential sampling");
   const [titleError, setTitleError] = useState<string | null>(null);
+  const draftDirty = useRef(false);
+  const projectIdRef = useRef(project.id);
 
   useEffect(() => {
+    const projectChanged = projectIdRef.current !== project.id;
+    if (projectChanged) {
+      projectIdRef.current = project.id;
+      draftDirty.current = false;
+    }
+    // A same-project version refresh (for example after a 409 conflict) updates the
+    // server baseline but must not discard the user's draft; only an explicit
+    // successful save or switching project clears it.
+    if (!projectChanged && draftDirty.current) return;
     setTitle(project.title);
     setDescription(project.description ?? "");
     setColorIntent(null);
     setSampling(project.sampling ?? "Sequential sampling");
+    draftDirty.current = false;
     onDirty(false);
   }, [project.id, project.version]);
 
   const change = (patch: Partial<{ title: string; description: string; color: string; sampling: string }>) => {
+    draftDirty.current = true;
     onDirty(true);
     if (patch.title !== undefined) setTitle(patch.title);
     if (patch.description !== undefined) setDescription(patch.description);
@@ -110,7 +132,10 @@ const GeneralTab = ({ detail, onDirty, saveProject, registerSave, isBusy }: TabP
     // (including 8-digit HEX) stay out of the native PATCH.
     if (colorIntent && colorIntent.value !== serverColor) patch.color = colorIntent.value;
     const saved = await saveProject(patch);
-    if (saved) setColorIntent(null);
+    if (saved) {
+      draftDirty.current = false;
+      setColorIntent(null);
+    }
     return saved;
   };
 
@@ -173,6 +198,15 @@ const GeneralTab = ({ detail, onDirty, saveProject, registerSave, isBusy }: TabP
                 {t("settings.general.color.clear")}
               </Button>
             </div>
+            {colorPendingConfirmation && (
+              <span
+                className="text-xs text-neutral-content-subtler"
+                role="status"
+                data-testid="mzs-settings-color-unconfirmed"
+              >
+                {t("settings.general.color.unconfirmed")}
+              </span>
+            )}
           </div>
 
           <div className="flex flex-col gap-tightest">
@@ -209,10 +243,19 @@ const ConfigTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) => 
   const { t } = useI18n();
   const [config, setConfig] = useState(detail.project.label_config ?? "");
   const [message, setMessage] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const draftDirty = useRef(false);
+  const projectIdRef = useRef(detail.project.id);
 
   useEffect(() => {
+    const projectChanged = projectIdRef.current !== detail.project.id;
+    if (projectChanged) {
+      projectIdRef.current = detail.project.id;
+      draftDirty.current = false;
+    }
+    if (!projectChanged && draftDirty.current) return;
     setConfig(detail.project.label_config ?? "");
     setMessage(null);
+    draftDirty.current = false;
     onDirty(false);
   }, [detail.project.id, detail.project.version]);
 
@@ -250,6 +293,7 @@ const ConfigTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) => 
           rows={10}
           className="font-mono text-sm"
           onChange={(event) => {
+            draftDirty.current = true;
             setConfig(event.target.value);
             onDirty(true);
           }}
@@ -286,11 +330,20 @@ const InterfaceTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) 
   const [showInstruction, setShowInstruction] = useState(project.show_instruction ?? false);
   const [expertInstruction, setExpertInstruction] = useState(project.expert_instruction ?? "");
   const [collabPredictions, setCollabPredictions] = useState(project.show_collab_predictions ?? false);
+  const draftDirty = useRef(false);
+  const projectIdRef = useRef(project.id);
 
   useEffect(() => {
+    const projectChanged = projectIdRef.current !== project.id;
+    if (projectChanged) {
+      projectIdRef.current = project.id;
+      draftDirty.current = false;
+    }
+    if (!projectChanged && draftDirty.current) return;
     setShowInstruction(project.show_instruction ?? false);
     setExpertInstruction(project.expert_instruction ?? "");
     setCollabPredictions(project.show_collab_predictions ?? false);
+    draftDirty.current = false;
     onDirty(false);
   }, [project.id, project.version]);
 
@@ -315,6 +368,7 @@ const InterfaceTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) 
             checked={showInstruction}
             aria-label={t("settings.interface.showInstruction")}
             onChange={(checked) => {
+              draftDirty.current = true;
               setShowInstruction(checked);
               onDirty(true);
             }}
@@ -327,6 +381,7 @@ const InterfaceTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) 
             rows={4}
             placeholder={t("settings.interface.expertInstructionPlaceholder")}
             onChange={(event) => {
+              draftDirty.current = true;
               setExpertInstruction(event.target.value);
               onDirty(true);
             }}
@@ -338,6 +393,7 @@ const InterfaceTab = ({ detail, onDirty, saveProject, registerSave }: TabProps) 
             checked={collabPredictions}
             aria-label={t("settings.interface.collabPredictions")}
             onChange={(checked) => {
+              draftDirty.current = true;
               setCollabPredictions(checked);
               onDirty(true);
             }}
@@ -697,6 +753,7 @@ export const ProjectSettingsContent = ({ controller }: { controller: ProjectSett
     saveProject,
     registerSave,
     updatePolicy,
+    colorPendingConfirmation,
   } = controller;
 
   if (access.isError) return <ErrorState error={access.error} onRetry={access.refetch} />;
@@ -708,7 +765,7 @@ export const ProjectSettingsContent = ({ controller }: { controller: ProjectSett
   }
 
   const isBusy = controller.saving || controller.pending !== null;
-  const tabProps = { detail, onDirty: setDirty, saveProject, registerSave, isBusy };
+  const tabProps = { detail, onDirty: setDirty, saveProject, registerSave, isBusy, colorPendingConfirmation };
   const panels = {
     general: <GeneralTab {...tabProps} />,
     config: <ConfigTab {...tabProps} />,
