@@ -28,7 +28,12 @@ export const ProjectSettingsPage = () => {
   const history = useHistory();
   const { t } = useI18n();
   const close = () => {
-    if (history.length > 1) history.goBack();
+    const navigation = (window as Window & { navigation?: { canGoBack: boolean } }).navigation;
+    const canGoBack =
+      "canGo" in history && typeof history.canGo === "function"
+        ? history.canGo(-1)
+        : (navigation?.canGoBack ?? Boolean(history.location.key));
+    if (canGoBack) history.goBack();
     else history.replace("/projects");
   };
   const controller = useProjectSettingsController({

@@ -11,8 +11,9 @@
 <div class="ls-global-error">
   <img class="ls-global-error__art" src="{{ settings.HOSTNAME }}{% static 'images/mzs-error-404.svg' %}" alt="404" width="400" height="200" draggable="false" />
   <h1>{% mzs_t 'error_pages.not_found_heading' %}</h1>
-  <h2>{% mzs_t 'error_pages.try_following' %}</h2>
+  <h2>{% mzs_t 'error_pages.not_found_hint' %}</h2>
   <p class="ls-global-error__actions">
+    <button onClick="location.reload()">{% mzs_t 'error_pages.retry' %}</button>
     <button onClick="history.back()">{% mzs_t 'error_pages.go_back' %}</button>
     <button onClick="window.location.href='/'" class="ls-global-error__primary_button">{% mzs_t 'error_pages.go_to_home' %}</button>
   </p>

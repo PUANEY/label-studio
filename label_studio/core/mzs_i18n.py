@@ -98,6 +98,11 @@ STRINGS: dict[str, dict[str, str]] = {
     'error_pages.go_back': {'zh-CN': '返回上一页', 'en-US': 'Go Back'},
     'error_pages.go_to_home': {'zh-CN': '回到首页', 'en-US': 'Go to Home'},
     'error_pages.not_found_heading': {'zh-CN': '抱歉，页面不存在。', 'en-US': 'Uh oh, this page doesn’t exist.'},
+    'error_pages.not_found_hint': {
+        'zh-CN': '项目或页面加载失败，也可能已不存在。请重试或返回。',
+        'en-US': 'The project or page could not be loaded or may not exist. Please retry or go back.',
+    },
+    'error_pages.retry': {'zh-CN': '重试', 'en-US': 'Retry'},
     'error_pages.server_error_heading': {'zh-CN': '抱歉，出了点问题。', 'en-US': 'Uh oh, something went wrong.'},
     'error_pages.refresh': {'zh-CN': '刷新', 'en-US': 'Refresh'},
 }

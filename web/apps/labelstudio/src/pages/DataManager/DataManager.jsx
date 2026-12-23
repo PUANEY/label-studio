@@ -353,7 +353,6 @@ export const DataManagerPage = ({ ...props }) => {
     setDmInstance(null);
     setDmMode("explorer");
     setDeliverySelection(null);
-    setSettingsProjectId(null);
     // Allow re-init if the same root node is reused across projects.
     if (root.current?.dataset?.dmInitialized) {
       delete root.current.dataset.dmInitialized;
