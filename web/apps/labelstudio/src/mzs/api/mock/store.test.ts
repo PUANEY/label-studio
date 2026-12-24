@@ -135,6 +135,23 @@ describe("mzs mock server", () => {
     );
   });
 
+  it("rejects deleting a role that still has members", async () => {
+    const { data: role } = await call<{ id: number }>("POST", "/system/roles", {
+      body: { key: "in_use", name: "In use" },
+    });
+    const { data: users } = await call<{ results: { member_id: number; role_ids: number[]; version: number }[] }>(
+      "GET",
+      "/system/users",
+      { params: { page_size: 100 } },
+    );
+    const member = users.results.find((item) => item.member_id !== 11) ?? users.results[0];
+    await call("PATCH", `/system/users/${member.member_id}`, {
+      ifMatch: member.version,
+      body: { role_ids: [...member.role_ids, role.id] },
+    });
+    await expectApiError(call("DELETE", `/system/roles/${role.id}`, { ifMatch: 1 }), 409, "ROLE_HAS_MEMBERS");
+  });
+
   it("validates menu writes against the static whitelists", async () => {
     await expectApiError(
       call("POST", "/system/menus", {

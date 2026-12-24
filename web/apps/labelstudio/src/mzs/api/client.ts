@@ -9,6 +9,7 @@
 import type { MzsErrorBody, MzsErrorCode } from "../types";
 
 export const MZS_API_BASE = "/api/mzs/v1";
+export const MZS_ACCESS_DENIED_EVENT = "mzs:access-denied";
 
 export class MzsApiError extends Error {
   readonly status: number;
@@ -155,7 +156,12 @@ export const mzsFetch = async <T>(path: string, options: MzsRequestOptions = {})
     throw new MzsApiError({ status: 0, code: "PERSISTENCE_UNAVAILABLE", message: "network unreachable" });
   }
 
-  if (!response.ok) throw await parseError(response);
+  if (!response.ok) {
+    if (response.status === 403 && path.replace(/\/+$/, "") !== "/me/access" && typeof window !== "undefined") {
+      window.dispatchEvent(new Event(MZS_ACCESS_DENIED_EVENT));
+    }
+    throw await parseError(response);
+  }
 
   const version = response.headers.get("ETag");
   if (response.status === 204) return { status: 204, data: null as T, version };

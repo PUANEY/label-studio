@@ -114,6 +114,10 @@ const ERROR_STRINGS = {
     "zh-CN": "内置角色受保护，不能删除或停用",
     "en-US": "Built-in roles cannot be deleted or disabled",
   },
+  "error.ROLE_HAS_MEMBERS": {
+    "zh-CN": "该角色仍有关联用户，请先移除或转派后再删除",
+    "en-US": "This role still has assigned members; remove or reassign them first",
+  },
   "error.SYSTEM_MENU_PROTECTED": {
     "zh-CN": "内置菜单受保护，不能删除或停用",
     "en-US": "Built-in menus cannot be deleted or disabled",

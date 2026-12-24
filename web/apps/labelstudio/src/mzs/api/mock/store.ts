@@ -1714,7 +1714,7 @@ class MockServer {
       if (expected !== null && expected !== role.version) fail(409, "VERSION_CONFLICT", "stale version");
       if (role.system) fail(409, "SYSTEM_ROLE_PROTECTED", "built-in roles cannot be deleted");
       if (this.state.users.some((user) => user.role_ids.includes(role.id))) {
-        fail(400, "INVALID_PARAMETER", "role still assigned to members", { id: ["请先解除成员的角色分配"] });
+        fail(409, "ROLE_HAS_MEMBERS", "role still assigned to members");
       }
       this.state.roles = this.state.roles.filter((item) => item.id !== role.id);
       this.bumpAccess();

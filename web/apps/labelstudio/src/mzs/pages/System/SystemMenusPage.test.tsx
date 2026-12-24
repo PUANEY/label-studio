@@ -45,6 +45,21 @@ describe("SystemMenusPage", () => {
     expect(dialog.queryByTestId("mzs-menu-route")).toBeNull();
   });
 
+  it("requires a whitelisted page route before saving a page menu", async () => {
+    renderMenus();
+    await screen.findByTestId("mzs-menus-table");
+    fireEvent.click(screen.getByTestId("mzs-menu-create"));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.change(dialog.getByTestId("mzs-menu-key"), { target: { value: "missing_route" } });
+    fireEvent.change(dialog.getByTestId("mzs-menu-title-zh"), { target: { value: "缺少路由" } });
+    fireEvent.change(dialog.getByTestId("mzs-menu-title-en"), { target: { value: "Missing route" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+    expect((await screen.findByTestId("mzs-menu-form-error")).textContent).toContain(
+      "A page menu must select an in-app route",
+    );
+    expect(dialog.getByTestId("mzs-menu-key")).toBeTruthy();
+  });
+
   it("protects built-in menus and shows a stale edit conflict inside the dialog", async () => {
     const {
       data: { results },

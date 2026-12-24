@@ -148,6 +148,21 @@ describe("MzsShell", () => {
     expect(blank.textContent).toContain("Inference service address is not approved · Error code ENDPOINT_NOT_ALLOWED");
   });
 
+  it("warns when a later access refresh removes a permission", async () => {
+    const { queryClient } = await renderShell();
+    await screen.findByTestId("mzs-nav-home");
+    const { mzsKeys } = await import("../api/hooks");
+    const current = queryClient.getQueryData<{ permissions: string[] }>(mzsKeys.access);
+    expect(current).toBeTruthy();
+    queryClient.setQueryData(mzsKeys.access, {
+      ...current,
+      permissions: (current?.permissions ?? []).filter((permission) => permission !== "system.users.manage"),
+    });
+    expect((await screen.findByTestId("mzs-access-revoked")).textContent).toMatch(
+      /权限已被收回|permissions were removed/,
+    );
+  });
+
   it("shows an empty menu when the account has no role", async () => {
     const { queryClient } = await renderShell();
     await screen.findByTestId("mzs-nav-home");

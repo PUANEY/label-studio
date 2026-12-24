@@ -41,6 +41,13 @@ class Menus(AccessView):
         pk = menu.pk if menu else None
         if 'key' in data and self.menus().exclude(pk=pk).filter(key=data['key']).exists():
             raise serializers.ValidationError({'key': 'Menu key is already in use.'})
+        if menu is None or 'type' in data or 'route_key' in data:
+            menu_type = data.get('type', menu.type if menu else None)
+            route_key = data['route_key'] if 'route_key' in data else (menu.route_key if menu else None)
+            if menu_type == 'page' and not route_key:
+                raise serializers.ValidationError({'route_key': 'Page menus require a whitelisted route.'})
+            if menu_type != 'page' and route_key:
+                raise serializers.ValidationError({'route_key': 'Only page menus can bind a route.'})
         if 'parent_id' in data:
             parent_id = data['parent_id']
             parents = dict(self.menus().values_list('pk', 'parent_id'))

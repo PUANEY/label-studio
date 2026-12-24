@@ -239,6 +239,178 @@ class AccessTests(TestCase):
                 self.assertEqual(deleted.status_code, 409)
                 self.assertEqual(deleted.json()['error']['code'], 'SYSTEM_MENU_PROTECTED')
 
+    def test_menu_tree_rejects_invalid_structures_and_hidden_menu_does_not_change_access(self):
+        from mzs.access.models import MemberAccess, Menu, Role
+
+        self.grant()
+        other = self._create_org('Foreign')
+        foreign = Menu.objects.create(
+            organization=other,
+            key='foreign_dir',
+            type='directory',
+            title_zh='外部',
+            title_en='Foreign',
+            order=1,
+        )
+        base = {
+            'type': 'page',
+            'key': 'custom_deliveries',
+            'parent_id': None,
+            'title_zh': '自定义交付',
+            'title_en': 'Custom deliveries',
+            'route_key': 'deliveries',
+            'permission': 'deliveries.view',
+            'order': 200,
+            'enabled': True,
+        }
+
+        def post(data, key):
+            return self.client.post(
+                '/api/mzs/v1/system/menus', data, format='json', HTTP_IDEMPOTENCY_KEY=key
+            )
+
+        for label, data, field in (
+            ('external route', {**base, 'key': 'external', 'route_key': 'https://evil.example'}, 'route_key'),
+            ('page without route', {**base, 'key': 'missing-route', 'route_key': None}, 'route_key'),
+            ('directory with route', {**base, 'key': 'directory-route', 'type': 'directory'}, 'route_key'),
+            ('foreign parent', {**base, 'key': 'foreign-parent', 'parent_id': foreign.pk}, 'parent_id'),
+        ):
+            with self.subTest(label=label):
+                response = post(data, f'menu-{label}')
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()['error']['code'], 'INVALID_PARAMETER')
+                self.assertIn(field, response.json()['error']['fields'])
+
+        created = post(base, 'menu-custom')
+        self.assertEqual(created.status_code, 201, created.json())
+        custom = created.json()
+        duplicate = post(
+            {**base, 'route_key': 'projects', 'permission': 'projects.view'},
+            'menu-duplicate',
+        )
+        self.assertEqual(duplicate.status_code, 400)
+        self.assertIn('key', duplicate.json()['error']['fields'])
+
+        parent = post(
+            {
+                **base,
+                'type': 'directory',
+                'key': 'custom_dir',
+                'route_key': None,
+                'permission': None,
+                'order': 201,
+            },
+            'menu-parent',
+        ).json()
+        child = post({**base, 'key': 'custom_child', 'parent_id': parent['id']}, 'menu-child').json()
+        cycle = self.client.patch(
+            f'/api/mzs/v1/system/menus/{parent["id"]}',
+            {'parent_id': child['id']},
+            format='json',
+            HTTP_IF_MATCH=f'"{parent["version"]}"',
+        )
+        self.assertEqual(cycle.status_code, 400)
+        self.assertIn('parent_id', cycle.json()['error']['fields'])
+        nonempty = self.client.delete(
+            f'/api/mzs/v1/system/menus/{parent["id"]}',
+            HTTP_IF_MATCH=f'"{parent["version"]}"',
+            HTTP_IDEMPOTENCY_KEY='menu-delete-parent',
+        )
+        self.assertEqual(nonempty.status_code, 409)
+        self.assertEqual(nonempty.json()['error']['code'], 'MENU_NOT_EMPTY')
+        self.assertEqual(
+            self.client.delete(
+                f'/api/mzs/v1/system/menus/{child["id"]}',
+                HTTP_IF_MATCH=f'"{child["version"]}"',
+                HTTP_IDEMPOTENCY_KEY='menu-delete-child',
+            ).status_code,
+            204,
+        )
+        self.assertEqual(
+            self.client.delete(
+                f'/api/mzs/v1/system/menus/{parent["id"]}',
+                HTTP_IF_MATCH=f'"{parent["version"]}"',
+                HTTP_IDEMPOTENCY_KEY='menu-delete-parent-empty',
+            ).status_code,
+            204,
+        )
+
+        bad_type = self.client.patch(
+            f'/api/mzs/v1/system/menus/{custom["id"]}',
+            {'type': 'button'},
+            format='json',
+            HTTP_IF_MATCH=f'"{custom["version"]}"',
+        )
+        self.assertEqual(bad_type.status_code, 400)
+        self.assertIn('route_key', bad_type.json()['error']['fields'])
+        disabled = self.client.patch(
+            f'/api/mzs/v1/system/menus/{custom["id"]}',
+            {'enabled': False},
+            format='json',
+            HTTP_IF_MATCH=f'"{custom["version"]}"',
+        )
+        self.assertEqual(disabled.status_code, 200)
+        self.assertNotIn('custom_deliveries', [node['key'] for node in self.get('me/access').json()['menu_tree']])
+        self.assertEqual(self.get('deliveries').status_code, 200)
+
+        MemberAccess.objects.get(member=self.member).roles.set(
+            [Role.objects.get(organization=self.org, key='annotator')]
+        )
+        self.assertNotIn('custom_deliveries', [node['key'] for node in self.get('me/access').json()['menu_tree']])
+        self.assertEqual(self.get('deliveries').status_code, 403)
+
+    def test_user_management_role_assignment_requires_role_capability_and_audits(self):
+        from mzs.access.models import AccessAudit, MemberAccess, Role
+
+        self.grant()
+        user_manager = Role.objects.create(
+            organization=self.org,
+            key='user_manager',
+            name='User manager',
+            permission_codes=['system.users.manage'],
+        )
+        MemberAccess.objects.get(member=self.member).roles.set([user_manager])
+        self.assertEqual(self.get('system/users').status_code, 200)
+        self.assertEqual(self.get('system/roles').status_code, 403)
+        self.assertEqual(self.get('system/menus').status_code, 403)
+
+        created = self.client.post(
+            '/api/mzs/v1/system/users',
+            {'email': 'staff@example.test'},
+            format='json',
+            HTTP_IDEMPOTENCY_KEY='staff-invite',
+        )
+        self.assertEqual(created.status_code, 201, created.json())
+        target_id = created.json()['member_id']
+        target_version = created.json()['version']
+        audit = AccessAudit.objects.get(organization=self.org, action='member.create')
+        self.assertEqual(audit.actor_id, self.admin.pk)
+        self.assertIsNone(audit.before)
+        self.assertEqual(audit.after['email'], 'staff@example.test')
+
+        roles = {role.key: role for role in Role.objects.filter(organization=self.org)}
+        denied = self.client.patch(
+            f'/api/mzs/v1/system/users/{target_id}',
+            {'role_ids': [roles['annotator'].pk]},
+            format='json',
+            HTTP_IF_MATCH=f'"{target_version}"',
+        )
+        self.assertEqual(denied.status_code, 403)
+
+        MemberAccess.objects.get(member=self.member).roles.set([roles['admin']])
+        allowed = self.client.patch(
+            f'/api/mzs/v1/system/users/{target_id}',
+            {'role_ids': [roles['annotator'].pk]},
+            format='json',
+            HTTP_IF_MATCH=f'"{target_version}"',
+        )
+        self.assertEqual(allowed.status_code, 200, allowed.json())
+        self.assertEqual(allowed.json()['role_ids'], [roles['annotator'].pk])
+        update = AccessAudit.objects.filter(organization=self.org, action='member.update').get()
+        self.assertEqual(update.actor_id, self.admin.pk)
+        self.assertEqual(update.before['role_ids'], [])
+        self.assertEqual(update.after['role_ids'], [roles['annotator'].pk])
+
     def test_menu_tree_filters_directories_by_visible_children(self):
         from mzs.access.models import MemberAccess, Role
 
@@ -4018,6 +4190,64 @@ class AccessTests(TestCase):
                     self.assertEqual(data['queue_done'], 0)
                 self.assertEqual(data['finished_task_number'], 10)
 
+    @override_settings(MZS_ACCESS_ENFORCED=True)
+    def test_project_detail_hides_foreign_organization_projects(self):
+        from projects.tests.factories import ProjectFactory
+
+        self.grant()
+        project = ProjectFactory(organization=self.org, created_by=self.admin)
+        foreign = ProjectFactory(organization=Organization.objects.create(title='Foreign'), created_by=self.admin)
+        self.assertEqual(self.get(f'projects/{project.pk}').status_code, 200)
+        response = self.get(f'projects/{foreign.pk}')
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()['error']['code'], 'NOT_FOUND')
+
+    def test_mapping_dry_run_orders_roles_and_marks_unmapped_without_writes(self):
+        from mzs.access.models import MemberAccess
+        from projects.tests.factories import ProjectFactory
+
+        self.grant()
+        creator = get_user_model().objects.create_user(
+            'creator@example.test', 'password', active_organization=self.org
+        )
+        creator_member = OrganizationMember.objects.create(organization=self.org, user=creator)
+        other = get_user_model().objects.create_user('other@example.test', 'password', active_organization=self.org)
+        other_member = OrganizationMember.objects.create(organization=self.org, user=other)
+        revoked = get_user_model().objects.create_user(
+            'revoked@example.test', 'password', active_organization=self.org
+        )
+        revoked_member = OrganizationMember.objects.create(
+            organization=self.org, user=revoked, deleted_at=timezone.now()
+        )
+        disabled = get_user_model().objects.create_user(
+            'disabled@example.test', 'password', active_organization=self.org
+        )
+        disabled_member = OrganizationMember.objects.create(organization=self.org, user=disabled)
+        MemberAccess.objects.create(member=disabled_member, enabled=False)
+        inactive = get_user_model().objects.create_user(
+            'inactive@example.test', 'password', active_organization=self.org, is_active=False
+        )
+        inactive_member = OrganizationMember.objects.create(organization=self.org, user=inactive)
+        ProjectFactory(organization=self.org, created_by=creator)
+
+        output = StringIO()
+        call_command('mzs_role_mapping', '--dry-run', '--organization-id', str(self.org.pk), stdout=output)
+        rows = {row['member_id']: row for row in (json.loads(line) for line in output.getvalue().splitlines())}
+        self.assertEqual(
+            (rows[self.member.pk]['basis'], rows[self.member.pk]['proposed_role']), ('organization_admin', 'admin')
+        )
+        self.assertEqual(
+            (rows[creator_member.pk]['basis'], rows[creator_member.pk]['proposed_role']),
+            ('project_creator_or_manager', 'manager'),
+        )
+        self.assertEqual(
+            (rows[other_member.pk]['basis'], rows[other_member.pk]['proposed_role']), ('other_member', 'annotator')
+        )
+        for member in (revoked_member, disabled_member, inactive_member):
+            self.assertEqual((rows[member.pk]['basis'], rows[member.pk]['proposed_role']), ('unmapped', 'no_role'))
+        for member in (creator_member, other_member, revoked_member, inactive_member):
+            self.assertFalse(MemberAccess.objects.filter(member=member).exists())
+
     def test_mapping_is_read_only(self):
         from mzs.access.models import MemberAccess
 
@@ -4036,3 +4266,59 @@ class AccessTests(TestCase):
             ],
         )
         self.assertFalse(MemberAccess.objects.exists())
+
+
+@override_settings(MZS_ACCESS_ENFORCED=True)
+class AnnotationWriteScopeTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        from mzs.access.models import MemberAccess, Role
+        from mzs.access.services import seed_organization
+        from projects.tests.factories import ProjectFactory
+        from tasks.tests.factories import AnnotationFactory, TaskFactory
+
+        cls.org = Organization.objects.create(title='Annotation scope')
+        seed_organization(cls.org.pk)
+        cls.users = {}
+        for name, role_key in (('author', 'annotator'), ('peer', 'annotator'), ('manager', 'manager')):
+            user = get_user_model().objects.create_user(
+                f'{name}@example.test', 'password', active_organization=cls.org
+            )
+            member = OrganizationMember.objects.create(organization=cls.org, user=user)
+            access = MemberAccess.objects.create(member=member)
+            access.roles.add(Role.objects.get(organization=cls.org, key=role_key))
+            cls.users[name] = user
+        cls.project = ProjectFactory(organization=cls.org, created_by=cls.users['manager'])
+        cls.task = TaskFactory(project=cls.project)
+        cls.annotation = AnnotationFactory(
+            task=cls.task, project=cls.project, completed_by=cls.users['author'], result=[]
+        )
+
+    def client_for(self, name):
+        from rest_framework.test import APIClient
+
+        client = APIClient()
+        client.force_authenticate(self.users[name])
+        return client
+
+    def test_annotator_writes_only_own_annotations_and_manager_can_edit_others(self):
+        path = f'/api/annotations/{self.annotation.pk}/'
+        author = self.client_for('author')
+        peer = self.client_for('peer')
+        manager = self.client_for('manager')
+
+        self.assertEqual(author.patch(path, {'result': []}, format='json').status_code, 200)
+        denied = peer.patch(path, {'result': []}, format='json')
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(peer.delete(path).status_code, 403)
+        self.assertEqual(manager.patch(path, {'result': []}, format='json').status_code, 200)
+
+    def test_peer_cannot_impersonate_the_author_when_creating(self):
+        peer = self.client_for('peer')
+        response = peer.post(
+            f'/api/tasks/{self.task.pk}/annotations/',
+            {'result': [], 'completed_by': self.users['author'].pk},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.task.annotations.count(), 1)

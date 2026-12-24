@@ -156,6 +156,10 @@ export const SystemMenusPage = () => {
   const submitForm = async () => {
     if (!form) return;
     setFormError(null);
+    if (form.type === "page" && !form.route_key) {
+      setFormError(t("system.menus.routeRequired"));
+      return;
+    }
     const payload: SystemMenuInput = {
       type: form.type,
       key: form.key.trim(),
@@ -452,18 +456,17 @@ export const SystemMenusPage = () => {
               <Form.Item
                 label={t("system.menus.field.route")}
                 htmlFor="mzs-menu-route"
+                required
                 extra={t("system.menus.routeHint")}
               >
                 <Select
                   id="mzs-menu-route"
-                  value={form.route_key ?? ""}
-                  options={[
-                    { value: "", label: t("system.menus.routeNone") },
-                    ...ROUTE_KEYS.map((key) => ({
-                      value: key,
-                      label: `${ROUTES[key].path}${ROUTES[key].available ? "" : ` (${t("shell.comingSoon")})`}`,
-                    })),
-                  ]}
+                  value={form.route_key ?? undefined}
+                  placeholder={t("system.menus.routePlaceholder")}
+                  options={ROUTE_KEYS.map((key) => ({
+                    value: key,
+                    label: `${ROUTES[key].path}${ROUTES[key].available ? "" : ` (${t("shell.comingSoon")})`}`,
+                  }))}
                   onChange={(value: string) => setForm({ ...form, route_key: value || null })}
                   data-testid="mzs-menu-route"
                 />

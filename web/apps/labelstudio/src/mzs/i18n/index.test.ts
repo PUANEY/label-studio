@@ -26,6 +26,12 @@ describe("mzs i18n", () => {
   it("localizes stable error codes and falls back for unknown ones", () => {
     setLocale("zh-CN");
     expect(translateErrorCode("LAST_ADMIN_REQUIRED", "raw")).toBe("必须保留至少一个有效组织管理员");
+    expect(translateErrorCode("ROLE_HAS_MEMBERS", "raw")).toBe("该角色仍有关联用户，请先移除或转派后再删除");
+    setLocale("en-US");
+    expect(translateErrorCode("ROLE_HAS_MEMBERS", "raw")).toBe(
+      "This role still has assigned members; remove or reassign them first",
+    );
+    setLocale("zh-CN");
     expect(translateErrorCode("SOMETHING_NEW", "raw message")).toBe("raw message");
   });
 

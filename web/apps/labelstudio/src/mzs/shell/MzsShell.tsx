@@ -8,9 +8,11 @@
 
 import { MzsSlotsProvider, type MzsSlots } from "../slots";
 import { Alert, Layout } from "antd5";
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { MenubarContext } from "../../components/Menubar/Menubar";
-import { useAccess, usePreferences } from "../api/hooks";
+import { MZS_ACCESS_DENIED_EVENT } from "../api/client";
+import { mzsKeys, useAccess, usePreferences } from "../api/hooks";
 import { useI18n } from "../i18n";
 import { useLocation } from "react-router-dom";
 import { getThemePreference, resolveTheme, setThemePreference, subscribeTheme } from "../theme";
@@ -70,6 +72,14 @@ const AccessChangeNotice = () => {
 
 export const MzsShell = ({ children, slots = defaultSlots }: { children: ReactNode; slots?: Readonly<MzsSlots> }) => {
   const { t, locale } = useI18n();
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    const refreshAccess = () => {
+      void queryClient.invalidateQueries({ queryKey: mzsKeys.access });
+    };
+    window.addEventListener(MZS_ACCESS_DENIED_EVENT, refreshAccess);
+    return () => window.removeEventListener(MZS_ACCESS_DENIED_EVENT, refreshAccess);
+  }, [queryClient]);
   const resolved = useSyncExternalStore(
     subscribeTheme,
     () => resolveTheme(getThemePreference()),
