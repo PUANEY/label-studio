@@ -151,6 +151,70 @@ describe("mzs project pages", () => {
     expect(new URLSearchParams(history.location.search).get("q")).toBe("导入");
   });
 
+  it("filters projects by actual title matches and restores results when search is cleared", async () => {
+    const { history } = await renderPage(await productionProjectRoutes(), "/projects");
+    const search = await screen.findByTestId("mzs-projects-search");
+
+    expect(await screen.findByTestId("mzs-project-enter-44")).toBeTruthy();
+    await userEvent.type(search, "工业设备");
+
+    expect(new URLSearchParams(history.location.search).get("q")).toBe("工业设备");
+    expect(await screen.findByTestId("mzs-project-enter-43")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByTestId("mzs-project-enter-44")).toBeNull());
+    expect(screen.getByTestId("mzs-projects-total").textContent).toContain("1");
+
+    await userEvent.clear(search);
+    expect(await screen.findByTestId("mzs-project-enter-44")).toBeTruthy();
+    expect(screen.getByTestId("mzs-project-enter-43")).toBeTruthy();
+  });
+
+  it("filters each project status and renders the API progress counters clearly", async () => {
+    const { history } = await renderPage(await productionProjectRoutes(), "/projects");
+    const status = await screen.findByRole("combobox", { name: "状态" });
+
+    for (const [label, projectId, excludedId, urlValue] of [
+      ["待标注", "44", "43", "pending"],
+      ["进行中", "43", "44", "in_progress"],
+      ["已完成", "41", "44", "completed"],
+    ]) {
+      fireEvent.mouseDown(status);
+      await userEvent.click(await screen.findByText(label, { selector: ".mzs-ant-select-item-option-content" }));
+      expect(new URLSearchParams(history.location.search).get("status")).toBe(urlValue);
+      expect(await screen.findByTestId(`mzs-project-enter-${projectId}`)).toBeTruthy();
+      await waitFor(() => expect(screen.queryByTestId(`mzs-project-enter-${excludedId}`)).toBeNull());
+    }
+
+    fireEvent.mouseDown(status);
+    await userEvent.click(await screen.findByText("全部状态", { selector: ".mzs-ant-select-item-option-content" }));
+    expect(new URLSearchParams(history.location.search).has("status")).toBe(false);
+    expect((await screen.findAllByText("4/8")).length).toBeGreaterThan(0);
+    expect(screen.getByText("5/5")).toBeTruthy();
+  });
+
+  it("shows an empty result and a retryable error when the list request fails", async () => {
+    const { queryClient } = await renderPage(await productionProjectRoutes(), "/projects");
+    const { setMockScenario } = await import("../../api");
+
+    setMockScenario("empty");
+    await queryClient.invalidateQueries({ queryKey: ["mzs", "projects"] });
+    expect(await screen.findByText("还没有项目")).toBeTruthy();
+
+    setMockScenario("error");
+    await queryClient.invalidateQueries({ queryKey: ["mzs", "projects"] });
+    expect(await screen.findByText("加载失败")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
+  });
+
+  it("shows an accessible loading state while project-list permissions are resolving", async () => {
+    const APIHooks = await import("../../api/hooks");
+    spyOn(APIHooks, "usePermissions").mockReturnValue({ has: () => false, isLoading: true } as never);
+    const { ProjectsListPage } = await import("./ProjectsListPage");
+    await renderPage(<ProjectsListPage />, "/projects");
+
+    expect(screen.getByRole("status")).toBeTruthy();
+    expect(screen.getByText("加载中", { selector: ".sr-only" })).toBeTruthy();
+  });
+
   it("resolves a settings draft before allowing Back from the settings page", async () => {
     const { history } = await renderPage(await productionProjectRoutes(), "/projects?q=导入");
     await userEvent.click(await screen.findByTestId("mzs-project-settings-44", {}, { timeout: 2500 }));
