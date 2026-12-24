@@ -3,7 +3,7 @@
  *
  * - 常规、标注配置、标注界面：契约里仍走原生项目 PATCH；mock 模式走定开 mock 的同名扩展端点。
  * - 智能标注：GET/PUT /projects/{id}/prelabel-policy；启用时校验现有模型绑定。
- * - 危险操作：预览 → 输入项目名确认 → 维护 Job，Job 进度轮询到终态。
+ * - 危险操作：输入项目名确认 → 维护 Job，Job 进度轮询到终态。
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -595,7 +595,7 @@ const DangerTab = ({
     setNameInput("");
   };
 
-  const openPreview = async (target: PurgeKind) => {
+  const beginPurge = async (target: PurgeKind) => {
     const seq = ++requestSeq.current;
     setPending({ kind: target, ticket: null, version: project.version });
     setNameInput("");
@@ -658,10 +658,10 @@ const DangerTab = ({
             <Button
               danger
               disabled={!canPurge}
-              onClick={() => openPreview(item)}
-              data-testid={`mzs-danger-preview-${item}`}
+              onClick={() => void beginPurge(item)}
+              data-testid={`mzs-danger-clear-${item}`}
             >
-              {t("danger.preview")}
+              {t("danger.clear")}
             </Button>
           </div>
         </Card>
@@ -690,7 +690,7 @@ const DangerTab = ({
         closable={!submitPurge.isLoading}
         keyboard={!submitPurge.isLoading}
         maskClosable={false}
-        title={t("danger.previewTitle")}
+        title={t("danger.confirmTitle")}
         footer={
           <>
             <Button disabled={submitPurge.isLoading} onClick={closeDialog}>
@@ -704,7 +704,7 @@ const DangerTab = ({
               loading={submitPurge.isLoading}
               data-testid="mzs-danger-submit"
             >
-              {t("danger.submit")}
+              {t("danger.clear")}
             </Button>
           </>
         }
@@ -712,10 +712,7 @@ const DangerTab = ({
         <div data-testid="mzs-danger-dialog">
           {pending?.ticket ? (
             <div className="flex flex-col gap-wide">
-              <p className="text-sm">
-                {t("danger.previewCount", { n: pending.ticket.counts[pending.kind] ?? 0 })} ·{" "}
-                {t(`danger.${pending.kind}` as I18nKey)}
-              </p>
+              <p className="text-sm">{t(`danger.${pending.kind}` as I18nKey)}</p>
               <label className="flex flex-col gap-tightest text-sm">
                 <span>
                   {t("danger.confirmLabel")}：<strong>{project.title}</strong>
@@ -900,8 +897,10 @@ const ProjectSettingsDialog = ({ returnFocus, ...options }: ModalProps) => {
           </>
         }
       >
-        <div data-testid="mzs-project-settings">
-          <ProjectSettingsContent controller={controller} />
+        <div data-testid="mzs-project-settings-page">
+          <div data-testid="mzs-project-settings">
+            <ProjectSettingsContent controller={controller} />
+          </div>
         </div>
       </ShellOverlay>
       <ProjectSettingsUnsavedDialog controller={controller} />

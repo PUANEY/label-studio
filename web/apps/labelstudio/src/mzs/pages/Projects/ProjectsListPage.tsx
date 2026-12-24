@@ -1,5 +1,5 @@
 import { useUpdatePageTitle } from "@humansignal/core";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useHistory, useLocation } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAPI } from "../../../providers/ApiProvider";
@@ -10,11 +10,12 @@ import { ErrorState, LoadingState, NoPermissionState, useErrorMessage } from "..
 import { ProgressCell, StatusBadge } from "../../components/ProjectBits";
 import { ProjectColorDot } from "../../components/ProjectColor/ProjectColorPicker";
 import { formatDateTime, formatNumber, useI18n } from "../../i18n";
-import { mzsRoutes } from "../../routes";
+import { mzsRoutes, readProjectSettingsQuery, writeProjectSettingsQuery } from "../../routes";
 import type { ProjectStatus, ProjectSummary } from "../../types";
 import { DataTable, EmptyState, FilterBar, ShellOverlay, useMzsAntApp } from "../../ui";
 import { PageLayout } from "../../components/PageLayout";
 import { Button, Card, Input, PlusOutlined, Select, Space, type TableColumnsType } from "../../ui/antd";
+import { ProjectSettingsModal } from "./ProjectSettingsModal";
 
 const PAGE_SIZE_DEFAULT = 30;
 const positiveInteger = (value: string | null, fallback: number) => {
@@ -46,6 +47,9 @@ export const ProjectsListPage = () => {
   const status = rawStatus === "pending" || rawStatus === "in_progress" || rawStatus === "completed" ? rawStatus : "";
   const page = positiveInteger(search.get("page"), 1);
   const pageSize = Math.min(100, positiveInteger(search.get("page_size"), PAGE_SIZE_DEFAULT));
+  const settings = readProjectSettingsQuery(location.search);
+  const ownedEntry = useRef<string>();
+  const settingsTrigger = useRef<HTMLElement>();
 
   const [deleting, setDeleting] = useState<ProjectSummary | null>(null);
   const [deleteName, setDeleteName] = useState("");
@@ -67,7 +71,24 @@ export const ProjectsListPage = () => {
     history.replace({ ...location, search: next.toString() });
   };
 
-  const openSettings = (projectId: number) => history.push(mzsRoutes.projectSettings(projectId));
+  const openSettings = (projectId: number, trigger: HTMLElement) => {
+    const current = history.location;
+    const search = writeProjectSettingsQuery(current.search, { projectId });
+    if (readProjectSettingsQuery(current.search)) {
+      history.replace({ ...current, search });
+      return;
+    }
+    const settingsEntry = crypto.randomUUID();
+    settingsTrigger.current = trigger;
+    ownedEntry.current = settingsEntry;
+    history.push({ ...current, search, state: { ...current.state, settingsEntry } });
+  };
+
+  const closeSettings = () => {
+    const current = history.location;
+    if (ownedEntry.current && current.state?.settingsEntry === ownedEntry.current) history.goBack();
+    else history.replace({ ...current, search: writeProjectSettingsQuery(current.search, null) });
+  };
 
   const recordEntry = (project: ProjectSummary) => {
     startWorkbench.mutateAsync({ id: project.id }).catch(() => undefined);
@@ -184,7 +205,7 @@ export const ProjectsListPage = () => {
             <Button
               type="link"
               size="small"
-              onClick={() => openSettings(project.id)}
+              onClick={(event) => openSettings(project.id, event.currentTarget)}
               data-testid={`mzs-project-settings-${project.id}`}
             >
               {t("projects.settings")}
@@ -299,6 +320,22 @@ export const ProjectsListPage = () => {
           )}
         </div>
       </Card>
+      {settings && (
+        <ProjectSettingsModal
+          key={settings.projectId}
+          projectId={settings.projectId}
+          tab={settings.tab}
+          onTabChange={(tab) => {
+            const current = history.location;
+            history.replace({
+              ...current,
+              search: writeProjectSettingsQuery(current.search, { projectId: settings.projectId, tab }),
+            });
+          }}
+          onClose={closeSettings}
+          returnFocus={() => settingsTrigger.current?.focus()}
+        />
+      )}
       <ShellOverlay
         width={460}
         open={deleting !== null}
