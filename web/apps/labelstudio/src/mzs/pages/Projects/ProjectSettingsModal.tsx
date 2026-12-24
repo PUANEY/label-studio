@@ -615,7 +615,7 @@ const DangerTab = ({
     const current = pending;
     if (!current?.ticket || !canPurge || submitPurge.isLoading || nameInput.trim() !== project.title) return;
     if (current.version !== project.version) {
-      // 项目在预览之后被改过：凭证失效，要求重新预览。
+      // 项目在取得清理确认凭证后被改过：凭证失效，要求重新打开清理确认。
       message.error(t("danger.stalePreview"));
       closeDialog();
       return;
