@@ -222,6 +222,8 @@ export const dmStrings: Record<string, StringEntry> = {
   "dm.bulk_actions.remove_duplicated_tasks": { "zh-CN": "移除重复任务", "en-US": "Remove Duplicated Tasks" },
   "dm.bulk_actions.cache_labels": { "zh-CN": "缓存标签", "en-US": "Cache Labels" },
   "dm.system.errors_occurred": { "zh-CN": "发生错误", "en-US": "Errors occurred" },
+  "dm.app.loading": { "zh-CN": "正在加载项目", "en-US": "Loading project" },
+  "dm.app.loading_long": { "zh-CN": "仍在加载项目，请检查网络连接", "en-US": "Still loading. Check your connection if this continues." },
   "dm.system.oops": { "zh-CN": "出错了…", "en-US": "Oops..." },
   "dm.system.project_missing": {
     "zh-CN": "项目已被删除或尚未创建。",
