@@ -37,10 +37,13 @@ export const AppLoader: React.FC<{ active: boolean }> = ({ active }) => {
     } else {
       setLongRunning(false);
       if (visible && shownAt.current !== null) {
-        hideTimer = window.setTimeout(() => {
-          shownAt.current = null;
-          setVisible(false);
-        }, Math.max(0, LOADER_MIN_DURATION - (Date.now() - shownAt.current)));
+        hideTimer = window.setTimeout(
+          () => {
+            shownAt.current = null;
+            setVisible(false);
+          },
+          Math.max(0, LOADER_MIN_DURATION - (Date.now() - shownAt.current)),
+        );
       } else {
         setVisible(false);
       }
@@ -57,13 +60,13 @@ export const AppLoader: React.FC<{ active: boolean }> = ({ active }) => {
 
   return (
     <div className={cn("app-loader").mod({ settled: longRunning }).toClassName()} role="status" aria-live="polite">
-      <span className={cn("app-loader").elem("mark").toClassName()} aria-hidden="true">
-        <span />
-        <span />
+      <span className={cn("app-loader").elem("orbit").toClassName()} aria-hidden="true">
         <span />
         <span />
       </span>
-      <span className={cn("app-loader").elem("label").toClassName()}>{t(longRunning ? "dm.app.loading_long" : "dm.app.loading")}</span>
+      <span className={cn("app-loader").elem("label").toClassName()}>
+        {t(longRunning ? "dm.app.loading_long" : "dm.app.loading")}
+      </span>
     </div>
   );
 };

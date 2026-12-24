@@ -51,31 +51,38 @@
   background: var(--color-neutral-background);
   color: var(--color-neutral-content-subtle);
 
-  &__mark {
-    --mark-size: 48px;
-    --corner-size: 18px;
+  &__orbit {
+    --orbit-size: 48px;
     position: relative;
-    width: var(--mark-size);
-    height: var(--mark-size);
-    border: 3px solid var(--persimmon_400);
-    border-radius: 4px;
-    animation: app-loader-mark 1.2s ease-in-out 3;
+    display: block;
+    width: var(--orbit-size);
+    height: var(--orbit-size);
+    animation: app-loader-orbit 1.15s linear infinite;
 
     & > span {
       position: absolute;
-      width: var(--corner-size);
-      height: var(--corner-size);
-      border-radius: 3px;
-      background: var(--persimmon_400);
+      inset: 5px;
+      border: 4px solid transparent;
+      border-radius: 50%;
+      border-top-color: var(--mzs-brand);
+      border-right-color: var(--mzs-brand);
     }
 
-    & > span:nth-child(1) { top: -9px; left: -9px; }
-    & > span:nth-child(2) { top: -9px; right: -9px; }
-    & > span:nth-child(3) { bottom: -9px; left: -9px; }
-    & > span:nth-child(4) { bottom: -9px; right: -9px; }
+    & > span:nth-child(2) {
+      inset: 12px;
+      border-width: 3px;
+      border-top-color: transparent;
+      border-right-color: transparent;
+      border-bottom-color: var(--mzs-brand);
+      border-left-color: var(--mzs-brand);
+      animation: app-loader-orbit-reverse 1.7s linear infinite;
+    }
   }
 
-  &_settled &__mark { animation: none; }
+  &_settled &__orbit,
+  &_settled &__orbit > span {
+    animation: none;
+  }
 
   &__label {
     font-size: 13px;
@@ -83,13 +90,23 @@
   }
 }
 
-@keyframes app-loader-mark {
-  0%, 100% { transform: rotate(0deg) scale(1); }
-  50% { transform: rotate(90deg) scale(0.82); }
+@keyframes app-loader-orbit {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes app-loader-orbit-reverse {
+  to {
+    transform: rotate(-360deg);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .app-loader__mark { animation: none; }
+  .app-loader__orbit,
+  .app-loader__orbit > span {
+    animation: none;
+  }
 }
 
 .ant-picker-cell {
