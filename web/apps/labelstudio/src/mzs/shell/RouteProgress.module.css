@@ -1,0 +1,45 @@
+.progress {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 50;
+  height: 2px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms ease-out;
+}
+
+.visible {
+  opacity: 1;
+}
+
+.indicator {
+  display: block;
+  width: 26%;
+  height: 100%;
+  border-radius: 0 999px 999px 0;
+  background: var(--mzs-brand);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--mzs-brand) 32%, transparent);
+  animation: route-progress-sweep 1.05s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes route-progress-sweep {
+  from {
+    transform: translateX(-105%);
+  }
+
+  to {
+    transform: translateX(385%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress {
+    transition: none;
+  }
+
+  .indicator {
+    width: 100%;
+    animation: none;
+  }
+}
