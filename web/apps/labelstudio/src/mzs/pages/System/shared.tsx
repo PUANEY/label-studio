@@ -56,7 +56,7 @@ export const TableFooter = ({
         size="small"
         look="outlined"
         variant="neutral"
-        aria-label="previous page"
+        aria-label={t("common.previousPage")}
         disabled={page <= 1}
         onClick={() => onPageChange(page - 1)}
         leading={<CaretLeftIcon />}
@@ -69,7 +69,7 @@ export const TableFooter = ({
         size="small"
         look="outlined"
         variant="neutral"
-        aria-label="next page"
+        aria-label={t("common.nextPage")}
         disabled={page >= totalPages}
         onClick={() => onPageChange(page + 1)}
         leading={<CaretRightIcon />}
