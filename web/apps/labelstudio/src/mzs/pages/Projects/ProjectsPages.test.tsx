@@ -95,7 +95,7 @@ describe("mzs project pages", () => {
     window.APP_SETTINGS.page_title = initialPageTitle;
   });
 
-  it("opens the five-tab settings page from the project list", async () => {
+  it("opens the five-tab settings modal from the project list", async () => {
     window.APP_SETTINGS.page_title = "迈智数";
     const { history } = await renderPage(await productionProjectRoutes(), "/projects");
 
@@ -105,9 +105,10 @@ describe("mzs project pages", () => {
 
     await userEvent.click(screen.getByTestId("mzs-project-settings-44"));
 
-    expect(history.location.pathname).toBe("/projects/44/settings");
+    expect(history.location.pathname).toBe("/projects");
+    expect(new URLSearchParams(history.location.search).get("settingsProjectId")).toBe("44");
+    expect(screen.getByRole("dialog")).toBeTruthy();
     expect(screen.getByTestId("mzs-project-settings-page")).toBeTruthy();
-    await waitFor(() => expect(document.title).toBe("导入功能自动化测试 - 设置 | 迈智数"));
     expect(await screen.findByTestId("mzs-project-settings")).toBeTruthy();
     for (const tab of ["general", "config", "interface", "prelabel", "danger"]) {
       expect(screen.getByTestId(`mzs-settings-tab-${tab}`)).toBeTruthy();
@@ -215,7 +216,7 @@ describe("mzs project pages", () => {
     expect(screen.getByText("加载中", { selector: ".sr-only" })).toBeTruthy();
   });
 
-  it("resolves a settings draft before allowing Back from the settings page", async () => {
+  it("resolves a settings draft before allowing Back from the settings modal", async () => {
     const { history } = await renderPage(await productionProjectRoutes(), "/projects?q=导入");
     await userEvent.click(await screen.findByTestId("mzs-project-settings-44", {}, { timeout: 2500 }));
     const title = await screen.findByTestId("mzs-settings-title");
@@ -223,7 +224,8 @@ describe("mzs project pages", () => {
     history.goBack();
     await userEvent.click(await screen.findByTestId("mzs-unsaved-keep"));
     expect(title).toHaveValue("导入功能自动化测试 draft");
-    expect(history.location.pathname).toBe("/projects/44/settings");
+    expect(history.location.pathname).toBe("/projects");
+    expect(new URLSearchParams(history.location.search).get("settingsProjectId")).toBe("44");
     history.goBack();
     await userEvent.click(await screen.findByTestId("mzs-unsaved-discard"));
     await waitFor(() => expect(history.location.pathname).toBe("/projects"));
@@ -316,11 +318,12 @@ describe("mzs project pages", () => {
     expect(screen.queryByTestId("mzs-project-settings")).toBeNull();
   });
 
-  it("walks the danger zone from preview to a maintenance job", async () => {
+  it("walks the danger zone from clear confirmation to a maintenance job", async () => {
     await renderPage(await productionProjectRoutes(), "/projects/44/settings");
 
     await userEvent.click(await screen.findByTestId("mzs-settings-tab-danger"));
-    await userEvent.click(await screen.findByTestId("mzs-danger-preview-tasks"));
+    expect(screen.queryByRole("button", { name: "预览影响" })).toBeNull();
+    await userEvent.click(await screen.findByTestId("mzs-danger-clear-tasks"));
 
     expect(await screen.findByTestId("mzs-danger-dialog")).toBeTruthy();
     const submit = screen.getByTestId("mzs-danger-submit");
