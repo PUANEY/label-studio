@@ -2,7 +2,7 @@ import { Alert, Button, Descriptions, Space, Spin, Typography } from "antd5";
 import { useEffect, useRef } from "react";
 import { useDelivery, useJob, useJobAction } from "../../api/hooks";
 import { useErrorMessage } from "../../components/StateViews";
-import { formatBytes, formatDateTime, useI18n } from "../../i18n";
+import { formatBytes, formatDateTime, translateErrorCode, useI18n } from "../../i18n";
 import type { Delivery } from "../../types";
 import { PageDrawer, StatusTag } from "../../ui";
 import styles from "./DeliveryCenterPage.module.css";
@@ -148,6 +148,15 @@ export function DeliveryDetail({
                 { key: "job", label: t("deliveries.detail.job"), children: delivery.job_id },
               ]}
             />
+            {job?.error_code && (
+              <Alert
+                type={job.error_code === "SNAPSHOT_EXPIRED" ? "warning" : "error"}
+                showIcon
+                message={translateErrorCode(job.error_code, job.error_code)}
+                description={t("jobs.errorCode", { code: job.error_code })}
+                data-testid="mzs-delivery-error"
+              />
+            )}
             {delivery.snapshot_status === "expired" && (
               <Alert type="warning" showIcon message={t("deliveries.snapshotExpiredHint")} />
             )}

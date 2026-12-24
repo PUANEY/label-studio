@@ -14,6 +14,7 @@ from mzs.project_ops.services import scoped_projects
 from organizations.models import Organization
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.negotiation import DefaultContentNegotiation
 from rest_framework.response import Response
 
 from .formats import DEFAULT_MEDIA, check_format, formats_for
@@ -124,7 +125,18 @@ class DeliveryFormats(DeliveryView):
         return Response({"formats": formats_for(self.lookup(self.projects(), pk).label_config)})
 
 
+class DeliveryFilterNegotiation(DefaultContentNegotiation):
+    """The delivery list uses ?format= as a domain filter, not a DRF renderer override."""
+
+    def select_renderer(self, request, renderers, format_suffix=None):
+        if format_suffix is None and renderers:
+            format_suffix = renderers[0].format
+        return super().select_renderer(request, renderers, format_suffix)
+
+
 class DeliveryList(DeliveryView):
+    content_negotiation_class = DeliveryFilterNegotiation
+
     @persistent
     def get(self, request):
         self.require("deliveries.view")

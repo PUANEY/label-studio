@@ -146,6 +146,55 @@ describe("mzs mock server · 数据集交付", () => {
     expect(scoped.data.results.every((item) => item.project_id === 40)).toBe(true);
   });
 
+  it("filters deliveries by keyword, format and status", async () => {
+    const byStatus = await call<{ results: { status: string }[] }>("GET", "/deliveries", {
+      params: { status: "succeeded" },
+    });
+    expect(byStatus.data.results.length).toBeGreaterThan(0);
+    expect(byStatus.data.results.every((item) => item.status === "succeeded")).toBe(true);
+
+    const byFormat = await call<{ results: { format: string }[] }>("GET", "/deliveries", {
+      params: { format: "ASR_MANIFEST" },
+    });
+    expect(byFormat.data.results.length).toBeGreaterThan(0);
+    expect(byFormat.data.results.every((item) => item.format === "ASR_MANIFEST")).toBe(true);
+
+    const byKeyword = await call<{ results: { number: string }[] }>("GET", "/deliveries", {
+      params: { q: "verify3-YOLO" },
+    });
+    expect(byKeyword.data.results.map((item) => item.number)).toEqual(["DL-030"]);
+  });
+
+  it("cancels a running delivery, blocks its download, and retries it into the queue", async () => {
+    const id = "00000000-0000-4000-8000-000000000029";
+    const canceled = await call<MockJob>("POST", `/jobs/${id}/actions`, {
+      body: { action: "cancel" },
+      ifMatch: 2,
+    });
+    expect(canceled.data.state).toBe("canceled");
+    const detail = await call<{ status: string; package?: unknown }>("GET", `/deliveries/${id}`);
+    expect(detail.data.status).toBe("canceled");
+    expect(detail.data.package).toBeUndefined();
+    await expectApiError(mockServer.downloadFile(`/api/mzs/v1/deliveries/${id}/files/package`), 404, "NOT_FOUND");
+
+    const retried = await call<MockJob>("POST", `/jobs/${id}/actions`, {
+      body: { action: "retry" },
+      ifMatch: 3,
+      idempotencyKey: "retry-canceled",
+    });
+    expect(retried.status).toBe(202);
+    expect(retried.data.state).toBe("queued");
+  });
+
+  it("requires deliveries.download and a published attempt for download", async () => {
+    mockServer.setScenario("annotator");
+    await expectApiError(
+      mockServer.downloadFile("/api/mzs/v1/deliveries/00000000-0000-4000-8000-000000000032/files/manifest"),
+      403,
+      "PERMISSION_DENIED",
+    );
+  });
+
   it("rejects a format the project cannot export", async () => {
     await expectApiError(
       call("POST", "/deliveries", {
