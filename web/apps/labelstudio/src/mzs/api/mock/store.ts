@@ -885,13 +885,16 @@ class MockServer {
       if (method === "GET") {
         this.requirePermission("models.view");
         const query = params as { q?: string; adapter?: string; status?: string } | undefined;
+        const canManage = this.permissions().includes("models.manage");
         const filtered = this.state.models.filter((model) => {
           if (query?.adapter && model.adapter !== query.adapter) return false;
           if (query?.status) {
             // 契约：status=disabled 优先判断 enabled=false。
             if (query.status === "disabled" ? model.enabled : model.health !== query.status) return false;
           }
-          return matches([model.name, model.model_key, model.endpoint], query?.q);
+          const haystack: (string | null | undefined)[] = [model.name, model.model_key];
+          if (canManage) haystack.push(model.endpoint);
+          return matches(haystack, query?.q);
         });
         return {
           status: 200,

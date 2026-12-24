@@ -4,7 +4,7 @@
  */
 
 import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
-import { useMutation, useQuery, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
 import { getResolvedMode, mzsRequest, resolveMode, subscribeMode } from "./index";
 import { deriveMzsScope, mzsKeys, projectDetailKey } from "./keys";
 import { applyProjectMutationResult, getProjectColorState, mirrorProjectDetailCache } from "./projectColorState";
@@ -626,6 +626,31 @@ export const useCheckCompatibility = () =>
           ...(labelMap === undefined ? {} : { label_map: labelMap }),
         },
       }),
+  });
+
+/** Pre-check each selectable project so incompatible bindings are disabled with their reason. */
+export const useModelProjectCompatibilities = (
+  modelId: number | undefined,
+  projectIds: readonly number[],
+  options: { enabled?: boolean } = {},
+) =>
+  useQueries({
+    queries: projectIds.map((projectId) => ({
+      queryKey: mzsKeys.modelCompatibility(modelId ?? 0, projectId),
+      queryFn: async () => {
+        const compatibility = await request<Compatibility>("POST", `/models/${modelId}/compatibility`, {
+          body: { project_id: projectId },
+        });
+        let alreadyBound = false;
+        if (!compatibility.compatible) {
+          const binding = await request<ModelBinding | null>("GET", `/projects/${projectId}/model-binding`);
+          alreadyBound = binding?.model_id === modelId;
+        }
+        return { compatibility, alreadyBound };
+      },
+      enabled: (options.enabled ?? true) && modelId !== undefined,
+      retry: false,
+    })),
   });
 
 /* ------------------------------------------------------------------ 项目绑定 */

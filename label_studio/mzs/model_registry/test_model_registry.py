@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 
 import pytest
 from django.contrib.auth import get_user_model
-from mzs.access.models import MemberAccess, Role
+from mzs.access.models import AccessAudit, MemberAccess, Role
 from mzs.access.services import seed_organization
 from mzs.model_registry import outbound
 from mzs.model_registry.models import ModelEndpoint, ProjectModelBinding
@@ -220,6 +220,302 @@ def test_create_checks_connectivity_and_scopes_the_endpoint(actor, routes):
     assert manager.post(f'{BASE}/models', {}, format='json').status_code == 403
 
 
+def test_ls_ml_adapter_probes_health_setup_versions_with_credentials(actor, routes, monkeypatch):
+    _, _, client = actor
+    monkeypatch.setenv('MZS_TEST_INFERENCE_TOKEN', 's3cr3t-value')
+    text_config = (
+        '<View><Text name="text" value="$text"/><Choices name="choice" toName="text">'
+        '<Choice value="A"/><Choice value="B"/></Choices></View>'
+    )
+    routes['routes'] = {
+        '/health': FakeResponse(200, b'{"status":"ok"}'),
+        '/setup': FakeResponse(
+            200,
+            json.dumps(
+                {
+                    'version': '2.5',
+                    'label_config': text_config,
+                    'capabilities': {
+                        'modalities': ['text'],
+                        'control_types': ['Choices'],
+                        'modes': ['batch', 'interactive'],
+                    },
+                }
+            ).encode(),
+        ),
+        '/versions': FakeResponse(200, b'{"m1":"3.0"}'),
+    }
+    response = create_model(
+        client,
+        adapter='ls_ml',
+        model_key='m1',
+        credential_ref='MZS_TEST_INFERENCE_TOKEN',
+    )
+    assert response.status_code == 201, response.content
+    data = response.json()
+    assert data['adapter'] == 'ls_ml'
+    assert data['health'] == 'healthy'
+    assert data['model_version'] == '3.0'
+    assert data['capabilities'] == {
+        'modalities': ['text'],
+        'control_types': ['Choices'],
+        'modes': ['batch'],
+    }
+    recorded = [(urlsplit(call['url']).path, call['headers'].get('Authorization')) for call in calls(routes)]
+    assert recorded == [
+        ('/health', None),
+        ('/setup', 'Bearer s3cr3t-value'),
+        ('/versions', 'Bearer s3cr3t-value'),
+    ]
+    # ls_ml remains health-only unless model classes are known: it cannot be bound to a project.
+    compatibility = client.post(
+        f"{BASE}/models/{data['id']}/compatibility",
+        {'label_config': text_config},
+        format='json',
+    ).json()
+    assert compatibility['compatible'] is False
+    assert {issue['code'] for issue in compatibility['issues']} == {'LABEL_CLASSES_UNKNOWN'}
+
+
+def test_idempotent_replays_and_invalid_writes_do_not_contact_the_service(actor, routes):
+    _, _, client = actor
+    body = {
+        'name': 'Detection',
+        'endpoint': ENDPOINT,
+        'adapter': 'native_v1',
+        'model_key': 'synth-det',
+        'enabled': True,
+    }
+    # A missing idempotency key is rejected before the outbound probe.
+    missing = client.post(f'{BASE}/models', body, format='json')
+    assert missing.status_code == 400
+    assert calls(routes) == []
+
+    first = create_model(client)
+    assert first.status_code == 201
+    after_create = len(calls(routes))
+    assert after_create == 2
+
+    # Identical replays return the stored response without probing again.
+    replay = create_model(client)
+    assert replay.status_code == 201
+    assert replay.json() == first.json()
+    assert len(calls(routes)) == after_create
+
+    conflict = create_model(client, model_key='other')
+    assert conflict.status_code == 409
+    assert conflict.json()['error']['code'] == 'IDEMPOTENCY_CONFLICT'
+    assert len(calls(routes)) == after_create
+
+    duplicate = client.post(
+        f'{BASE}/models',
+        {**body, 'model_key': 'other'},
+        format='json',
+        HTTP_IDEMPOTENCY_KEY='duplicate-name',
+    )
+    assert duplicate.status_code == 400
+    assert len(calls(routes)) == after_create
+
+    # PATCH validates the resource version and name before probing.
+    model = client.get(f"{BASE}/models/{first.json()['id']}").json()
+    patch_body = {'name': 'Renamed'}
+    assert client.patch(f"{BASE}/models/{model['id']}", patch_body, format='json').status_code == 400
+    assert len(calls(routes)) == after_create
+    assert (
+        client.patch(
+            f"{BASE}/models/{model['id']}", patch_body, format='json', HTTP_IF_MATCH='"999"'
+        ).status_code
+        == 409
+    )
+    assert len(calls(routes)) == after_create
+    second = create_model(client, name='Second', model_key='second')
+    assert second.status_code == 201
+    after_second = len(calls(routes))
+    duplicate_patch = client.patch(
+        f"{BASE}/models/{second.json()['id']}",
+        {'name': first.json()['name']},
+        format='json',
+        HTTP_IF_MATCH=f'"{second.json()["version"]}"',
+    )
+    assert duplicate_patch.status_code == 400
+    assert len(calls(routes)) == after_second
+
+    # Checks require a key and replay without another outbound call.
+    model_id = model['id']
+    assert client.post(f'{BASE}/models/{model_id}/checks', {}, format='json').status_code == 400
+    assert len(calls(routes)) == after_second
+    accepted = client.post(f'{BASE}/models/{model_id}/checks', {}, format='json', HTTP_IDEMPOTENCY_KEY='check-1')
+    assert accepted.status_code == 202
+    after_check = len(calls(routes))
+    assert after_check == after_second + 2
+    replay_check = client.post(f'{BASE}/models/{model_id}/checks', {}, format='json', HTTP_IDEMPOTENCY_KEY='check-1')
+    assert replay_check.status_code == 202
+    assert replay_check.json() == accepted.json()
+    assert len(calls(routes)) == after_check
+
+
+def test_modality_compatibility_covers_image_text_audio_video_and_timeseries():
+    from mzs.model_registry.compatibility import describe_config, evaluate
+
+    configs = {
+        'image': (
+            '<View><Image name="media" value="$media"/><RectangleLabels name="output" toName="media">'
+            '<Label value="label"/></RectangleLabels></View>',
+            'RectangleLabels',
+        ),
+        'text': (
+            '<View><Text name="media" value="$media"/><Choices name="output" toName="media">'
+            '<Choice value="label"/></Choices></View>',
+            'Choices',
+        ),
+        'audio': (
+            '<View><Audio name="media" value="$media"/><Choices name="output" toName="media">'
+            '<Choice value="label"/></Choices></View>',
+            'Choices',
+        ),
+        'video': (
+            '<View><Video name="media" value="$media"/><Choices name="output" toName="media">'
+            '<Choice value="label"/></Choices></View>',
+            'Choices',
+        ),
+        'timeseries': (
+            '<View><TimeSeries name="media" value="$media"/><Choices name="output" toName="media">'
+            '<Choice value="label"/></Choices></View>',
+            'Choices',
+        ),
+    }
+    for modality, (config, control) in configs.items():
+        described = describe_config(config)
+        current = evaluate(
+            capabilities={'modalities': [modality], 'control_types': [control], 'modes': ['batch']},
+            model_classes=['label'],
+            described=described,
+        )
+        assert current['compatible'] is True, (modality, current)
+        other = 'text' if modality != 'text' else 'image'
+        mismatch = evaluate(
+            capabilities={'modalities': [other], 'control_types': [control], 'modes': ['batch']},
+            model_classes=['label'],
+            described=described,
+        )
+        assert mismatch['compatible'] is False, (modality, mismatch)
+        assert any(issue['code'] in ('UNSUPPORTED_MODALITY', 'UNSUPPORTED_CONTROL_TYPE') for issue in mismatch['issues'])
+
+
+def test_enabled_policy_mode_is_required_when_rebinding(actor, routes):
+    org, user, client = actor
+    interactive = {
+        '/health/ready': FakeResponse(200, b'{"status":"ready"}'),
+        '/v1/version': FakeResponse(
+            200,
+            json.dumps(
+                {
+                    'model_key': 'synth-det',
+                    'model_version': '1.0.0',
+                    'capabilities': {
+                        'modalities': ['image'],
+                        'control_types': ['RectangleLabels'],
+                        'modes': ['batch', 'interactive'],
+                    },
+                    'models': [
+                        {
+                            'model_key': 'synth-det',
+                            'model_version': '1.0.0',
+                            'capabilities': {
+                                'modalities': ['image'],
+                                'control_types': ['RectangleLabels'],
+                                'modes': ['batch', 'interactive'],
+                            },
+                            'classes': ['red'],
+                        }
+                    ],
+                }
+            ).encode(),
+        ),
+    }
+    routes['routes'] = interactive
+    model_id = create_model(client).json()['id']
+    config = (
+        '<View><Image name="image" value="$image"/>'
+        '<RectangleLabels name="bboxes" toName="image"><Label value="red"/></RectangleLabels></View>'
+    )
+    project = make_project(org, user, label_config=config)
+    assert bind(client, project, model_id, {'red': 'red'}, 1).status_code == 200
+    policy = client.put(
+        f'{BASE}/projects/{project.pk}/prelabel-policy',
+        {
+            'enabled': True,
+            'trigger': 'on_open',
+            'display_threshold': 0.35,
+            'auto_accept': False,
+            'accept_threshold': 0.9,
+        },
+        format='json',
+        HTTP_IF_MATCH='"1"',
+    )
+    assert policy.status_code == 200, policy.content
+
+    routes['routes'] = {'/health/ready': FakeResponse(503, b'{}')}
+    client.post(f'{BASE}/models/{model_id}/checks', {}, format='json', HTTP_IDEMPOTENCY_KEY='down')
+    assert client.get(f'{BASE}/projects/{project.pk}/model-binding').json()['requires_revalidation'] is True
+    routes['routes'] = {
+        '/health/ready': FakeResponse(200, b'{"status":"ready"}'),
+        '/v1/version': FakeResponse(
+            200,
+            json.dumps(
+                {
+                    'model_key': 'synth-det',
+                    'model_version': '2.0.0',
+                    'capabilities': {
+                        'modalities': ['image'],
+                        'control_types': ['RectangleLabels'],
+                        'modes': ['batch'],
+                    },
+                    'models': [
+                        {
+                            'model_key': 'synth-det',
+                            'model_version': '2.0.0',
+                            'capabilities': {
+                                'modalities': ['image'],
+                                'control_types': ['RectangleLabels'],
+                                'modes': ['batch'],
+                            },
+                            'classes': ['red'],
+                        }
+                    ],
+                }
+            ).encode(),
+        ),
+    }
+    client.post(f'{BASE}/models/{model_id}/checks', {}, format='json', HTTP_IDEMPOTENCY_KEY='up')
+    refused = bind(client, project, model_id, {'red': 'red'}, 1)
+    assert refused.status_code == 422
+    assert refused.json()['error']['code'] == 'INCOMPATIBLE_CONFIG'
+    assert client.get(f'{BASE}/projects/{project.pk}/model-binding').json()['requires_revalidation'] is True
+    assert PrelabelPolicy.objects.get(project=project).enabled is True
+
+
+def test_annotator_cannot_view_models_and_project_detail_hides_binding(actor, routes):
+    org, user, client = actor
+    model_id = create_model(client).json()['id']
+    project = make_project(org, user)
+    assert bind(client, project, model_id, {'red': 'red', 'green': 'green', 'blue': 'blue'}, 1).status_code == 200
+
+    annotator_user = get_user_model().objects.create_user(email='b4-ann@example.test', active_organization=org)
+    member = OrganizationMember.objects.create(organization=org, user=annotator_user)
+    access, _ = MemberAccess.objects.get_or_create(member=member)
+    access.roles.add(Role.objects.get(organization=org, key='annotator'))
+    annotator = APIClient()
+    annotator.force_authenticate(annotator_user)
+
+    assert annotator.get(f'{BASE}/models').status_code == 403
+    assert annotator.get(f'{BASE}/models/{model_id}').status_code == 403
+    assert annotator.get(f'{BASE}/projects/{project.pk}/model-binding').status_code == 403
+    detail = annotator.get(f'{BASE}/projects/{project.pk}')
+    assert detail.status_code == 200
+    assert detail.json()['model_binding'] is None
+
+
 def test_only_operator_allowed_origins_are_contacted(actor, routes, settings):
     _, _, client = actor
     settings.MZS_MODEL_ALLOWED_ORIGINS = ['http://approved.test:9000']
@@ -265,7 +561,7 @@ def test_checks_never_follow_redirects_and_stay_bounded(actor, routes):
 
 
 def test_credentials_come_from_approved_environment_secret_names(actor, routes, monkeypatch):
-    _, _, client = actor
+    org, _, client = actor
     monkeypatch.setenv('MZS_TEST_INFERENCE_TOKEN', 's3cr3t-value')
     assert create_model(client, credential_ref='DJANGO_SECRET_KEY').status_code == 400
     assert create_model(client, credential_ref='not a name').status_code == 400
@@ -279,6 +575,10 @@ def test_credentials_come_from_approved_environment_secret_names(actor, routes, 
     assert version_call['headers']['Authorization'] == 'Bearer s3cr3t-value'
     stored = ModelEndpoint.objects.get(pk=response.json()['id'])
     assert stored.credential_ref == 'MZS_TEST_INFERENCE_TOKEN'
+    audit = json.dumps(list(AccessAudit.objects.filter(organization_id=org.pk).values('before', 'after')), default=str)
+    assert 's3cr3t-value' not in audit
+    assert 'MZS_TEST_INFERENCE_TOKEN' not in audit
+    assert 'credential_ref' not in audit
 
     # A configured but unavailable secret fails the check closed, without leaking anything.
     monkeypatch.delenv('MZS_TEST_INFERENCE_TOKEN')

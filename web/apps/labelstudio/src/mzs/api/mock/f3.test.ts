@@ -64,6 +64,15 @@ describe("mzs mock server · 模型仓库", () => {
 
     const byKeyword = await call<{ results: MockModel[] }>("GET", "/models", { params: { q: "YOLOv11n" } });
     expect(byKeyword.data.results.length).toBe(2);
+
+    const byEndpoint = await call<{ results: MockModel[] }>("GET", "/models", { params: { q: "127.0.0.1:9091" } });
+    expect(byEndpoint.data.results.length).toBe(1);
+
+    mockServer.setScenario("manager");
+    const managerEndpointSearch = await call<{ results: MockModel[] }>("GET", "/models", {
+      params: { q: "127.0.0.1:9091" },
+    });
+    expect(managerEndpointSearch.data.results).toHaveLength(0);
   });
 
   it("protects a bound model from deletion but allows disabling it", async () => {

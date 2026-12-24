@@ -11,6 +11,7 @@ from django.db import OperationalError
 from django.db.models import Count, F, Q
 from django.http import Http404, JsonResponse
 from mzs.access.api_base import AccessError, AccessView, StrictInput, validated
+from mzs.access.models import AccessReplay
 from mzs.project_ops import maintenance
 from mzs.project_ops.models import PrelabelPolicy, ProjectProfile
 from mzs.project_ops.services import policy_data, scoped_projects
@@ -40,6 +41,24 @@ class RegistryView(AccessView):
         for code in codes:
             if code not in self.codes:
                 raise PermissionDenied()
+
+    def replay(self):
+        """Return a stored idempotent response before any outbound probe runs."""
+        key = self.request.headers.get('Idempotency-Key', '').strip()
+        if not key or len(key) > 255:
+            raise serializers.ValidationError({'Idempotency-Key': 'A key of at most 255 characters is required.'})
+        action = f'{self.request.method} {self.request.path.rstrip("/")}'
+        record = AccessReplay.objects.filter(
+            organization_id=self.org_id,
+            actor=self.request.user,
+            action=action,
+            key=key,
+        ).first()
+        if record is None:
+            return None
+        if record.body != self.request.data:
+            raise AccessError('IDEMPOTENCY_CONFLICT', 'This key was already used for a different request.')
+        return Response(record.response['data'], status=record.response['status'])
 
     def endpoint(self, pk, *, lock=False):
         endpoints = ModelEndpoint.objects.filter(organization_id=self.org_id)
@@ -201,6 +220,11 @@ class ModelList(RegistryView):
 
     def post(self, request):
         data = validated(ModelCreate, request.data)
+        replayed = self.replay()
+        if replayed is not None:
+            return replayed
+        if ModelEndpoint.objects.filter(organization_id=self.org_id, name=data['name']).exists():
+            raise serializers.ValidationError({'name': 'This model name is already used.'})
         probe = probe_endpoint(
             endpoint=data['endpoint'],
             adapter=data['adapter'],
@@ -242,6 +266,13 @@ class ModelDetail(RegistryView):
     def patch(self, request, pk):
         data = validated(ModelPatch, request.data)
         current = self.endpoint(pk)
+        self.version(current.version)
+        if 'name' in data and (
+            ModelEndpoint.objects.filter(organization_id=self.org_id, name=data['name'])
+            .exclude(pk=current.pk)
+            .exists()
+        ):
+            raise serializers.ValidationError({'name': 'This model name is already used.'})
         merged = {field: data.get(field, getattr(current, field)) for field in CONNECTION_FIELDS}
         merged['credential_ref'] = merged['credential_ref'] or ''
         probe = probe_endpoint(
@@ -300,6 +331,9 @@ class ModelChecks(RegistryView):
 
     def post(self, request, pk):
         endpoint = self.endpoint(pk)
+        replayed = self.replay()
+        if replayed is not None:
+            return replayed
         revision = endpoint.endpoint_revision
         probe = probe_of(endpoint)
         return self.mutate(lambda: self.record(pk, revision, probe), replay=True)
@@ -431,11 +465,16 @@ class ProjectModelBindingView(RegistryView):
             described = describe_config(project.label_config)
         except serializers.ValidationError as exc:
             raise AccessError('INCOMPATIBLE_CONFIG', 'The project label config cannot be parsed.', 422) from exc
+        policy = PrelabelPolicy.objects.select_for_update().filter(project_id=project.pk).first()
+        required_modes = ()
+        if policy is not None and policy.enabled:
+            required_modes = (TRIGGER_MODES[policy.trigger],)
         result = evaluate(
             capabilities=endpoint.capabilities,
             model_classes=endpoint.model_classes,
             described=described,
             label_map=data['label_map'],
+            required_modes=required_modes,
         )
         blocking = [issue for issue in result['issues'] if issue['code'] in BLOCKING_ISSUES]
         if blocking or not result['compatible']:

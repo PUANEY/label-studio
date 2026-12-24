@@ -20,6 +20,7 @@ import {
   useCreateModel,
   useDeleteModel,
   useModelCheck,
+  useModelProjectCompatibilities,
   useModels,
   usePermissions,
   useProject,
@@ -43,13 +44,25 @@ const HEALTH_TONES: Record<ModelEndpoint["health"], StatusTone> = {
   stale: "warning",
   unknown: "neutral",
 };
-const TASK_LABEL = {
-  RectangleLabels: "models.task.detection",
-  BoundingBoxLabels: "models.task.detection",
-  PolygonLabels: "models.task.segmentation",
-  Choices: "models.task.classification",
-  TextArea: "models.task.text",
-} as const;
+const TASK_LABEL: Record<string, string> = {
+  rectanglelabels: "models.task.detection",
+  boundingboxlabels: "models.task.detection",
+  polygonlabels: "models.task.segmentation",
+  choices: "models.task.classification",
+  textarea: "models.task.text",
+};
+
+const taskLabelKey = (type: string, modalities: readonly string[] = []) => {
+  const normalized = type.toLowerCase();
+  if (normalized === "choices") {
+    const normalizedModalities = modalities.map((modality) => modality.toLowerCase());
+    if (normalizedModalities.includes("text")) return "models.task.text";
+    if (normalizedModalities.includes("audio")) return "models.task.audio";
+    if (normalizedModalities.includes("video")) return "models.task.video";
+    if (normalizedModalities.includes("timeseries")) return "models.task.timeseries";
+  }
+  return TASK_LABEL[normalized] ?? "models.task.generic";
+};
 
 interface ModelFormValues {
   name: string;
@@ -104,6 +117,15 @@ export const ModelRegistryPage = () => {
   const projectVersion =
     projectQuery.isSuccess && !projectQuery.isFetching ? projectQuery.data.project.version : undefined;
   const bindingQuery = useProjectModelBinding(bindProjectId, { enabled: canBind && !!bindModel });
+  const projects = useMemo(() => projectsQuery.data?.results ?? [], [projectsQuery.data]);
+  const bindModelAvailable = !!bindModel && bindModel.enabled && bindModel.health === "healthy";
+  const projectIds = useMemo(
+    () => (canBind && bindModel ? projects.map(({ id }) => id) : []),
+    [bindModel, canBind, projects],
+  );
+  const compatibilityQueries = useModelProjectCompatibilities(bindModel?.id, projectIds, {
+    enabled: canBind && bindModelAvailable,
+  });
   const checkReport = useModelCheck(pendingCheck?.modelId, pendingCheck?.checkId, {
     enabled: canManage && !!pendingCheck,
   });
@@ -137,11 +159,23 @@ export const ModelRegistryPage = () => {
       if (status === "succeeded") {
         const model = data?.results.find(({ id }) => id === pendingCheck.modelId);
         notice.success({ message: t("models.checkPassed", { n: model?.latency_ms ?? 0 }) });
+      } else if (status === "failed") {
+        notice.error({ message: t("models.checkFailed"), description: checkReport.data?.message || undefined });
       } else {
-        notice.error({ message: t("models.checkFailed") });
+        notice.error({ message: t("models.checkFailed"), description: errorMessage(checkReport.error) });
       }
     });
-  }, [canManage, checkReport.data, checkReport.isError, notice, pendingCheck, refetchModels, t]);
+  }, [
+    canManage,
+    checkReport.data,
+    checkReport.error,
+    checkReport.isError,
+    errorMessage,
+    notice,
+    pendingCheck,
+    refetchModels,
+    t,
+  ]);
 
   const runCheck = async (model: ModelEndpoint) => {
     try {
@@ -251,13 +285,31 @@ export const ModelRegistryPage = () => {
   if (!canView) return <NoPermissionState />;
 
   const models = modelsQuery.data?.results ?? [];
-  const projects = projectsQuery.data?.results ?? [];
   const currentBinding = bindingQuery.data;
   const currentModelName =
     currentBinding &&
     (models.find(({ id }) => id === currentBinding.model_id)?.name ?? String(currentBinding.model_id));
   const bindingBusy = checkCompatibility.isLoading || updateBinding.isLoading;
   const adapterOptions = ADAPTERS.map((value) => ({ value, label: t(`models.adapter.${value}`) }));
+  const compatibilityByProject = new Map<number, { compatibility: Compatibility; alreadyBound: boolean }>();
+  projectIds.forEach((projectId, index) => {
+    const result = compatibilityQueries[index]?.data;
+    if (result) compatibilityByProject.set(projectId, result);
+  });
+  const projectOptions = projects.map(({ id, title }) => {
+    const entry = compatibilityByProject.get(id);
+    if (entry && !entry.compatibility.compatible) {
+      const reason =
+        (entry.compatibility.issues ?? []).map((issue) => issue.message).join("；") || t("error.INCOMPATIBLE_CONFIG");
+      return {
+        value: id,
+        label: `${title}（${t("models.bindIncompatible", { reason })}）`,
+        // A project already bound to this model must stay selectable so it can be unbound.
+        disabled: !entry.alreadyBound,
+      };
+    }
+    return { value: id, label: title };
+  });
   const healthLabel = (value: ModelStatus) =>
     value === "disabled" ? t("models.disabled") : t(`models.health.${value}`);
   const required = [{ required: true, whitespace: true, message: t("common.required") }];
@@ -285,18 +337,25 @@ export const ModelRegistryPage = () => {
     {
       title: t("models.column.capabilities"),
       key: "capabilities",
-      render: (_, model) =>
-        model.capabilities.control_types.length ? (
+      render: (_, model) => {
+        const controls = model.capabilities.control_types ?? [];
+        const modes = model.capabilities.modes ?? [];
+        const modalities = model.capabilities.modalities ?? [];
+        return controls.length || modes.length ? (
           <Flex wrap gap={4}>
-            {model.capabilities.control_types.map((type) => (
-              <StatusTag key={type} tone="processing">
-                {t(TASK_LABEL[type as keyof typeof TASK_LABEL] ?? "models.task.generic")}
+            {controls.map((type) => (
+              <StatusTag key={`control-${type}`} tone="processing">
+                {t(taskLabelKey(type, modalities))}
               </StatusTag>
+            ))}
+            {modes.map((mode) => (
+              <StatusTag key={`mode-${mode}`}>{t(`models.mode.${mode}`)}</StatusTag>
             ))}
           </Flex>
         ) : (
           "—"
-        ),
+        );
+      },
     },
     {
       title: t("models.column.version"),
@@ -304,6 +363,11 @@ export const ModelRegistryPage = () => {
       render: (_, model) => (
         <Flex vertical>
           <Typography.Text>{model.model_version ?? "—"}</Typography.Text>
+          {model.runtime && (
+            <Typography.Text type="secondary" data-testid={`mzs-model-runtime-${model.id}`}>
+              {[model.runtime.provider, model.runtime.device, model.runtime.arch].filter(Boolean).join(" · ")}
+            </Typography.Text>
+          )}
           <Typography.Text type="secondary">{t("models.bound", { n: model.bound_project_count })}</Typography.Text>
         </Flex>
       ),
@@ -578,7 +642,7 @@ export const ModelRegistryPage = () => {
                 value={bindProjectId}
                 placeholder={t("models.bindProjectPlaceholder")}
                 loading={projectsQuery.isFetching}
-                options={projects.map(({ id, title }) => ({ value: id, label: title }))}
+                options={projectOptions}
                 onChange={(value) => {
                   setBindProjectId(value);
                   setCompatibility(undefined);

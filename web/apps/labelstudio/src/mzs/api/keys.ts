@@ -22,6 +22,8 @@ export const mzsKeys = {
   models: (params: ModelListParams) => ["mzs", "models", params] as const,
   model: (id: number) => ["mzs", "model", id] as const,
   modelCheck: (id: number, checkId: string) => ["mzs", "model", id, "check", checkId] as const,
+  modelCompatibility: (modelId: number, projectId: number) =>
+    ["mzs", "model", modelId, "compatibility", projectId] as const,
   deliveries: (params: DeliveryListParams) => ["mzs", "deliveries", params] as const,
   delivery: (id: string) => ["mzs", "delivery", id] as const,
   jobs: (params: JobListParams) => ["mzs", "jobs", params] as const,

@@ -4,9 +4,13 @@ import { MzsAntProvider } from "../../ui/theme";
 
 globalThis.location ??= window.location;
 globalThis.ShadowRoot ??= window.ShadowRoot;
+globalThis.HTMLBodyElement ??= window.HTMLBodyElement;
+globalThis.HTMLHtmlElement ??= window.HTMLHtmlElement;
 
 const auth = await import("@humansignal/core/providers/AuthProvider");
 const api = await import("../../api");
+const I18nModule = await import("../../i18n");
+const initialLocale = I18nModule.getLocale();
 const { ModelRegistryPage } = await import("./ModelRegistryPage");
 
 it("uses the M0 table and keeps cached endpoints out of the bind-only view", async () => {
@@ -147,6 +151,194 @@ it("uses the project version and compatibility revision for binding and the new 
   } finally {
     globalThis.fetch = originalFetch;
     client.clear();
+    window.localStorage.removeItem("mzs.api.mode");
+  }
+});
+
+it("normalizes capability casing, shows modes and runtime, and reports check failure reasons", async () => {
+  const originalFetch = globalThis.fetch;
+  window.localStorage.setItem("mzs.api.mode", "real");
+  I18nModule.setLocale("zh-CN");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let checked = false;
+  globalThis.fetch = (async (input, init) => {
+    const path = new URL(String(input), window.location.href).pathname.replace("/api/mzs/v1", "");
+    switch (path) {
+      case "/me/access":
+        return Response.json({ permissions: ["models.view", "models.manage"] });
+      case "/models":
+        return Response.json({
+          count: 1,
+          results: [
+            {
+              id: 11,
+              name: "Text classifier",
+              adapter: "native_v1",
+              model_key: "text-cls",
+              model_version: "1.0.0",
+              runtime: { provider: "onnxruntime", device: "cpu", arch: "arm64" },
+              capabilities: { modalities: ["text"], control_types: ["choices"], modes: ["batch"] },
+              health: checked ? "unhealthy" : "healthy",
+              checked_at: "2026-12-24T03:00:00Z",
+              latency_ms: checked ? 5 : 12,
+              bound_project_count: 0,
+              enabled: true,
+              version: checked ? 2 : 1,
+            },
+          ],
+        });
+      case "/models/11/checks":
+        expect(init?.method).toBe("POST");
+        return Response.json({ check_id: "check-1" }, { status: 202 });
+      case "/models/11/checks/check-1":
+        checked = true;
+        return Response.json({
+          check_id: "check-1",
+          status: "failed",
+          endpoint_revision: 1,
+          message: "The service answered HTTP 503.",
+        });
+      default:
+        throw new Error(`Unexpected request: ${path}`);
+    }
+  }) as typeof fetch;
+
+  try {
+    render(
+      <QueryClientProvider client={client}>
+        <MzsAntProvider>
+          <ModelRegistryPage />
+        </MzsAntProvider>
+      </QueryClientProvider>,
+    );
+    await screen.findByTestId("mzs-models-table");
+    expect(screen.getByText("文本处理")).toBeTruthy();
+    expect(screen.getByText("批量")).toBeTruthy();
+    expect(screen.queryByText("其他能力")).toBeNull();
+    expect(screen.getByText("onnxruntime · cpu · arm64")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("mzs-model-check-11"));
+    expect(await screen.findByText("连通测试失败")).toBeTruthy();
+    expect(await screen.findByText("The service answered HTTP 503.")).toBeTruthy();
+    expect(await screen.findByText("失联")).toBeTruthy();
+  } finally {
+    globalThis.fetch = originalFetch;
+    client.clear();
+    I18nModule.setLocale(initialLocale);
+    window.localStorage.removeItem("mzs.api.mode");
+  }
+});
+
+it("disables incompatible unbound projects with a reason while keeping already-bound projects selectable", async () => {
+  const originalFetch = globalThis.fetch;
+  window.localStorage.setItem("mzs.api.mode", "real");
+  I18nModule.setLocale("zh-CN");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const capabilities = { modalities: ["image"], control_types: ["RectangleLabels"], modes: ["batch"] };
+  const requests: string[] = [];
+  globalThis.fetch = (async (input, init) => {
+    const path = new URL(String(input), window.location.href).pathname.replace("/api/mzs/v1", "");
+    requests.push(path);
+    switch (path) {
+      case "/me/access":
+        return Response.json({ permissions: ["models.view", "models.bind", "projects.view", "projects.change"] });
+      case "/models":
+        return Response.json({
+          count: 1,
+          results: [
+            {
+              id: 11,
+              name: "Detector",
+              adapter: "native_v1",
+              model_key: "det",
+              model_version: "1.0.0",
+              runtime: null,
+              capabilities,
+              health: "healthy",
+              checked_at: "2026-12-24T03:00:00Z",
+              latency_ms: 10,
+              bound_project_count: 0,
+              enabled: true,
+              version: 1,
+            },
+          ],
+        });
+      case "/projects":
+        return Response.json({
+          count: 3,
+          results: [
+            { id: 45, title: "Compatible project", version: 1 },
+            { id: 46, title: "Text project", version: 1 },
+            { id: 47, title: "Bound drifted project", version: 1 },
+          ],
+        });
+      case "/models/11/compatibility": {
+        const body = JSON.parse(String(init?.body)) as { project_id: number };
+        const compatible = body.project_id === 45;
+        return Response.json({
+          compatible,
+          capabilities,
+          issues: compatible
+            ? []
+            : [{ code: "UNSUPPORTED_MODALITY", message: "The project input modality is not supported by this model." }],
+          config_revision: "rev",
+          endpoint_revision: 1,
+          model_version: "1.0.0",
+          proposed_label_map: {},
+        });
+      }
+      case "/projects/46/model-binding":
+        return Response.json(null);
+      case "/projects/47/model-binding":
+        return Response.json({ model_id: 11 });
+      default:
+        throw new Error(`Unexpected request: ${path}`);
+    }
+  }) as typeof fetch;
+
+  try {
+    render(
+      <QueryClientProvider client={client}>
+        <MzsAntProvider>
+          <ModelRegistryPage />
+        </MzsAntProvider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByTestId("mzs-model-bind-11"));
+    const select = await screen.findByTestId("mzs-model-bind-project");
+    await waitFor(() =>
+      expect(requests).toEqual(
+        expect.arrayContaining([
+          "/models/11/compatibility",
+          "/projects/46/model-binding",
+          "/projects/47/model-binding",
+        ]),
+      ),
+    );
+    fireEvent.mouseDown(within(select).getByRole("combobox"));
+    const optionClass = (node: HTMLElement) => {
+      let current: HTMLElement | null = node;
+      while (current) {
+        if (
+          typeof current.className === "string" &&
+          current.className.includes("select-item-option") &&
+          !current.className.includes("content")
+        ) {
+          return current.className;
+        }
+        current = current.parentElement;
+      }
+      return "";
+    };
+    const incompatible = await screen.findByText(/Text project（不兼容：/);
+    expect(optionClass(incompatible)).toContain("disabled");
+    const bound = await screen.findByText(/Bound drifted project（不兼容：/);
+    expect(optionClass(bound)).not.toContain("disabled");
+    expect(screen.getByText("Compatible project")).toBeTruthy();
+  } finally {
+    globalThis.fetch = originalFetch;
+    client.clear();
+    I18nModule.setLocale(initialLocale);
     window.localStorage.removeItem("mzs.api.mode");
   }
 });
