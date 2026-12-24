@@ -12,6 +12,7 @@
 | [evidence/README.md](./evidence/README.md) | 证据目录结构与命名规则（目录在放入第一份证据时创建） |
 | [records/acceptance-record-template.md](./records/acceptance-record-template.md) | 单次验收 / 演练的记录与签收单模板 |
 | [records/2026-12-22-local-spot-check.md](./records/2026-12-22-local-spot-check.md) | 2026-12-22 本地抽查记录（品牌、侧栏、项目设置路由、演示数据统计、交付下载） |
+| [records/2026-12-24-cp01-global-experience-review.md](./records/2026-12-24-cp01-global-experience-review.md) | 原始考核点 1 整体复核：现有实现与证据、测试阻塞及未通过原因 |
 
 ## 2. 用例编号与状态
 
