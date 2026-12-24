@@ -1,0 +1,12 @@
+      at requirePermission (/Users/a111/hapi/label-studio/.cindy-worktrees/wise-noether/web/apps/labelstudio/src/mzs/api/mock/store.ts:283:45)
+      at roles (/Users/a111/hapi/label-studio/.cindy-worktrees/wise-noether/web/apps/labelstudio/src/mzs/api/mock/store.ts:1614:10)
+      at handle (/Users/a111/hapi/label-studio/.cindy-worktrees/wise-noether/web/apps/labelstudio/src/mzs/api/mock/store.ts:385:25)
+      at <anonymous> (/Users/a111/hapi/label-studio/.cindy-worktrees/wise-noether/web/apps/labelstudio/src/mzs/api/index.ts:148:23)
+
+(pass) mzs pages > lists organization members and blocks the page without permission [125.14ms]
+(pass) mzs pages > lists roles and menus for an administrator [464.05ms]
+
+ 42 pass
+ 0 fail
+ 208 expect() calls
+Ran 42 tests across 5 files. [4.55s]

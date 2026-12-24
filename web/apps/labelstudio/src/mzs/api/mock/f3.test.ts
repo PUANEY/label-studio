@@ -197,6 +197,32 @@ describe("mzs mock server · 任务中心", () => {
     expect(maintenance.data.results[0].number).toBe("MT-031");
   });
 
+  it("blocks job reads and actions without jobs.view", async () => {
+    mockServer.setScenario("annotator");
+    await expectApiError(call("GET", "/jobs"), 403, "PERMISSION_DENIED");
+    await expectApiError(
+      call("POST", "/jobs/00000000-0000-4000-8000-000000000011/actions", { body: { action: "pause" } }),
+      403,
+      "PERMISSION_DENIED",
+    );
+  });
+
+  it("refuses actions outside the job state", async () => {
+    await expectApiError(
+      call("POST", "/jobs/00000000-0000-4000-8000-000000000029/actions", { body: { action: "pause" } }),
+      409,
+      "INVALID_JOB_STATE",
+    );
+    await expectApiError(
+      call("POST", "/jobs/00000000-0000-4000-8000-000000000032/actions", {
+        body: { action: "retry" },
+        idempotencyKey: "job-retry-succeeded",
+      }),
+      409,
+      "INVALID_JOB_STATE",
+    );
+  });
+
   it("only allows the actions the job exposes", async () => {
     await expectApiError(
       call("POST", "/jobs/00000000-0000-4000-8000-000000000013/actions", { body: { action: "retry" } }),

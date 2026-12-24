@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Alert, Button, Card, Flex, Pagination, Progress, Spin, Typography, notification } from "antd5";
 import { Link } from "react-router-dom";
-import { useDismissTerminalJobs, useJobAction, useJobs, usePermissions } from "../../api/hooks";
+import { useDismissTerminalJobs, useJobAction, useJobs, usePermissions, useProjects } from "../../api/hooks";
 import { translateErrorCode, useI18n, type I18nKey } from "../../i18n";
 import { zhCN } from "../../i18n/dictionary";
 import type { Job, JobActionCode, JobKind, JobState } from "../../types";
@@ -105,10 +105,13 @@ export const TaskCenterContent = ({ compact = false }: { compact?: boolean }) =>
   const { has } = usePermissions();
   const canView = has("jobs.view");
   const canSeeMaintenance = has("projects.purge");
+  const canSeeProjects = canView && has("projects.view");
   const [state, setState] = useState<StateFilter>("all");
   const [kind, setKind] = useState<JobKind | "all">("all");
   const [page, setPage] = useState(1);
   const selectedKind = kind === "maintenance" && !canSeeMaintenance ? "all" : kind;
+  const projects = useProjects({ page_size: 100 }, { enabled: canSeeProjects });
+  const projectTitles = new Map((projects.data?.results ?? []).map((project) => [project.id, project.title]));
   const jobs = useJobs(
     {
       state: stateFilters[state],
@@ -223,9 +226,13 @@ export const TaskCenterContent = ({ compact = false }: { compact?: boolean }) =>
           <EmptyState description={t("jobs.empty")} data-testid="mzs-jobs-empty" />
         ) : (
           jobs.data.results.map((job) => {
-            const result = has(job.result_ref?.type === "delivery" ? "deliveries.view" : "tasks.view")
+            const result = has(job.result_ref?.type === "delivery" ? "deliveries.view" : "projects.view")
               ? jobResult(job)
               : null;
+            const projectTitle = job.project_id ? projectTitles.get(job.project_id) : undefined;
+            const projectPath = job.project_id && projectTitle ? `/projects/${job.project_id}/data` : null;
+            const title = isZh ? localizedJobTitle(job, t) : job.title;
+            const project = job.project_id ? (projectTitle ?? `#${job.project_id}`) : null;
             const maxPercent = job.kind === "delivery" && job.state !== "succeeded" ? 99 : 100;
             const percent =
               job.progress.total > 0
@@ -249,8 +256,25 @@ export const TaskCenterContent = ({ compact = false }: { compact?: boolean }) =>
                     <Typography.Text type="secondary">{job.number}</Typography.Text>
                     <StatusTag tone={stateTones[job.state]}>{t(`jobs.state.${job.state}`)}</StatusTag>
                   </Flex>
-                  <Typography.Text strong>{isZh ? localizedJobTitle(job, t) : job.title}</Typography.Text>
-                  {job.project_id && <Typography.Text type="secondary">#{job.project_id}</Typography.Text>}
+                  <Typography.Text strong>
+                    {result && job.kind === "prelabel" ? (
+                      <Link to={result.to} data-testid={`mzs-job-title-${job.number}`}>
+                        {title}
+                      </Link>
+                    ) : (
+                      <span data-testid={`mzs-job-title-${job.number}`}>{title}</span>
+                    )}
+                  </Typography.Text>
+                  {project &&
+                    (projectPath ? (
+                      <Link to={projectPath} data-testid={`mzs-job-project-${job.number}`}>
+                        <Typography.Text type="secondary">{project}</Typography.Text>
+                      </Link>
+                    ) : (
+                      <Typography.Text type="secondary" data-testid={`mzs-job-project-${job.number}`}>
+                        {project}
+                      </Typography.Text>
+                    ))}
                   <Flex align="center" gap={8}>
                     <Progress
                       percent={percent}
