@@ -57,8 +57,34 @@
   min-inline-size: 0;
 }
 
+.filterBar .filters {
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.filterBar .filters > * {
+  flex: 0 0 auto;
+}
+
+@media (min-width: 768px) {
+  .headerFilters,
+  .headerFilters .filterBar {
+    width: 100%;
+    min-inline-size: 0;
+  }
+
+  .headerFilters .filters {
+    width: max-content;
+    max-width: 100%;
+  }
+}
+
 .filterBar {
   align-items: center;
+  width: 100%;
 }
 
 .listPage {

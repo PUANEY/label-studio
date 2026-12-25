@@ -198,6 +198,14 @@ export const TaskSourceViewer: FC<TaskSourceViewerProps> = ({ content, onTaskLoa
                   viewOnly={true}
                   showSearch={true}
                   customFilters={TASK_SOURCE_FILTERS}
+                  labels={{
+                    search: t("dm.tasks.source_search"),
+                    all: t("dm.tasks.source_all"),
+                    clear: t("dm.tasks.source_clear"),
+                    reset: t("dm.tasks.source_reset"),
+                    copy: t("dm.tasks.source_copy"),
+                    copied: t("dm.tasks.source_copied"),
+                  }}
                   collapse={collapseDepth}
                   readerViewThreshold={100}
                   storageKey={storageKey}

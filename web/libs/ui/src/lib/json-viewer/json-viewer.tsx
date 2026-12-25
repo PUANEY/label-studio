@@ -56,6 +56,7 @@ export const JsonViewer: FC<JsonViewerProps> = ({
   showCopyButton = true,
   // Features
   customFilters = [],
+  labels,
   readerViewThreshold = 100,
   storageKey,
   toolbarExtra,
@@ -90,12 +91,12 @@ export const JsonViewer: FC<JsonViewerProps> = ({
     () => [
       {
         id: "all",
-        label: "All",
+        label: labels?.all ?? "All",
         filterFn: () => true,
       },
       ...customFilters,
     ],
-    [customFilters],
+    [customFilters, labels?.all],
   );
 
   // Format JSON for copying
@@ -237,14 +238,14 @@ export const JsonViewer: FC<JsonViewerProps> = ({
                 <IconSearch className={styles.searchIcon} />
                 <input
                   type="text"
-                  placeholder="Search keys or values"
+                  placeholder={labels?.search ?? "Search keys or values"}
                   value={searchText}
                   onChange={(e: React.ChangeEvent<HTMLInputElement>) => setSearchText(e.target.value)}
                   className={styles.searchInput}
-                  aria-label="Search JSON"
+                  aria-label={labels?.search ?? "Search JSON"}
                 />
                 {searchText && (
-                  <Tooltip title="Clear Search">
+                  <Tooltip title={labels?.clear ?? "Clear Search"}>
                     <Button
                       look="ghost"
                       variant="primary"
@@ -252,7 +253,7 @@ export const JsonViewer: FC<JsonViewerProps> = ({
                       onClick={() => setSearchText("")}
                       className={styles.searchClear}
                       leading={<IconClose width={20} height={20} />}
-                      aria-label="Clear Search"
+                      aria-label={labels?.clear ?? "Clear Search"}
                     />
                   </Tooltip>
                 )}
@@ -272,7 +273,7 @@ export const JsonViewer: FC<JsonViewerProps> = ({
                   </Button>
                 ))}
                 {activeFilter && (
-                  <Tooltip title="Reset filters">
+                  <Tooltip title={labels?.reset ?? "Reset filters"}>
                     <Button
                       look="outlined"
                       variant="neutral"
@@ -296,7 +297,7 @@ export const JsonViewer: FC<JsonViewerProps> = ({
         )}
       >
         {showCopyButton && (
-          <Tooltip title={copied ? "Copied!" : "Copy JSON"}>
+          <Tooltip title={copied ? (labels?.copied ?? "Copied!") : (labels?.copy ?? "Copy JSON")}>
             <Button
               look="outlined"
               variant="neutral"

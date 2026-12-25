@@ -119,6 +119,7 @@ export const SystemRolesPage = () => {
     {
       key: "name",
       title: t("system.roles.column.name"),
+      width: 190,
       render: (_, role) => (
         <Flex align="center" gap="small" wrap>
           <Typography.Text strong>{role.name}</Typography.Text>
@@ -129,18 +130,21 @@ export const SystemRolesPage = () => {
     {
       key: "key",
       title: t("system.roles.column.key"),
+      width: 180,
       render: (_, role) => <Typography.Text code>{role.key}</Typography.Text>,
     },
     {
       key: "description",
       title: t("system.roles.column.description"),
       dataIndex: "description",
-      ellipsis: true,
+      width: 300,
+      ellipsis: { showTitle: true },
     },
-    { key: "members", title: t("system.roles.column.members"), dataIndex: "member_count" },
+    { key: "members", title: t("system.roles.column.members"), dataIndex: "member_count", width: 100 },
     {
       key: "enabled",
       title: t("common.status"),
+      width: 110,
       render: (_, role) => (
         <Switch
           size="small"
@@ -156,11 +160,14 @@ export const SystemRolesPage = () => {
     {
       key: "created_at",
       title: t("system.roles.column.createdAt"),
+      width: 150,
       render: (_, role) => (role.created_at ? formatDateTime(role.created_at) : "—"),
     },
     {
       key: "actions",
       title: t("common.actions"),
+      width: 220,
+      fixed: "right",
       render: (_, role) => (
         <Flex wrap>
           <Button
@@ -203,7 +210,7 @@ export const SystemRolesPage = () => {
         allowClear
         value={query}
         placeholder={t("system.roles.search")}
-        style={{ width: "min(200px, 100%)" }}
+        style={{ width: "min(260px, 100%)" }}
         aria-label={t("system.roles.search")}
         onChange={(event) => {
           setQuery(event.target.value);
@@ -250,7 +257,7 @@ export const SystemRolesPage = () => {
             <DataTable
               dataSource={data?.results ?? []}
               columns={columns}
-              scroll={{ x: 900 }}
+              scroll={{ x: 1250 }}
               rowKey="id"
               locale={{ emptyText: <EmptyState description={t("state.empty.title")} /> }}
               data-testid="mzs-roles-table"

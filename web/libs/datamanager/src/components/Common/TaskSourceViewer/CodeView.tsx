@@ -3,6 +3,7 @@ import { FixedSizeList as List } from "react-window";
 import AutoSizer from "react-virtualized-auto-sizer";
 import { Button, Tooltip } from "@humansignal/ui";
 import { IconCopyOutline } from "@humansignal/icons";
+import { useI18n } from "../../../i18n";
 import styles from "./CodeView.module.css";
 
 interface CodeViewProps {
@@ -21,6 +22,7 @@ const LINE_HEIGHT = 20;
  * tasks with thousands of annotations.
  */
 export const CodeView: FC<CodeViewProps> = ({ data }) => {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const listRef = useRef<List>(null);
 
@@ -48,7 +50,7 @@ export const CodeView: FC<CodeViewProps> = ({ data }) => {
 
   return (
     <div className={styles.codeView}>
-      <Tooltip title={copied ? "Copied!" : "Copy JSON"}>
+      <Tooltip title={t(copied ? "dm.tasks.source_copied" : "dm.tasks.source_copy")}>
         <Button
           look="outlined"
           variant="neutral"

@@ -325,6 +325,20 @@ def _accept(run, task, pending, outcome, prediction, author):
 def _store(run, task, pending, outcome, author):
     """Move the model's current prediction pointer and, with a verified author, accept it."""
     bound = run.bound
+    if author is not None:
+        # Auto-acceptance is a human-facing commitment: re-read the media at the point of
+        # writing so a replacement between the publication recheck and this insert cannot
+        # turn a stale prediction into a formal annotation.
+        try:
+            verify_inputs = item_inputs(task, run.controls, project=run.project)
+        except InputError:
+            author = None
+        else:
+            if input_revision(task, verify_inputs.payload) != pending.revision or (
+                pending.inputs.immutable_versions is not None
+                and verify_inputs.immutable_versions != pending.inputs.immutable_versions
+            ):
+                author = None
     previous = (
         PrelabelOutput.objects.filter(task_id=task.pk, model_endpoint_id=bound.model_id)
         .select_related('prediction')
@@ -337,6 +351,9 @@ def _store(run, task, pending, outcome, author):
         score=outcome.score,
         model_version=bound.model_version,
     )
+    if run.project.model_version != bound.model_version:
+        Project.objects.filter(pk=run.project.pk).update(model_version=bound.model_version)
+        run.project.model_version = bound.model_version
     annotation = _accept(run, task, pending, outcome, prediction, author) if author is not None else None
     fields = {
         'binding_version': bound.binding_version,

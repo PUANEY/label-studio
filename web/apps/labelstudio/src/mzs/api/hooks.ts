@@ -638,14 +638,11 @@ export const useModelProjectCompatibilities = (
     queries: projectIds.map((projectId) => ({
       queryKey: mzsKeys.modelCompatibility(modelId ?? 0, projectId),
       queryFn: async () => {
-        const compatibility = await request<Compatibility>("POST", `/models/${modelId}/compatibility`, {
-          body: { project_id: projectId },
-        });
-        let alreadyBound = false;
-        if (!compatibility.compatible) {
-          const binding = await request<ModelBinding | null>("GET", `/projects/${projectId}/model-binding`);
-          alreadyBound = binding?.model_id === modelId;
-        }
+        const [compatibility, binding] = await Promise.all([
+          request<Compatibility>("POST", `/models/${modelId}/compatibility`, { body: { project_id: projectId } }),
+          request<ModelBinding | null>("GET", `/projects/${projectId}/model-binding`),
+        ]);
+        const alreadyBound = binding?.model_id === modelId;
         return { compatibility, alreadyBound };
       },
       enabled: (options.enabled ?? true) && modelId !== undefined,

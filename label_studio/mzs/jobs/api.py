@@ -101,6 +101,15 @@ def serialize(job, codes):
     for name in ('result_ref', 'error_code'):
         if getattr(job, name):
             data[name] = getattr(job, name)
+    if job.failed:
+        reason_counts = {}
+        for reason in job.items.filter(state=ItemState.FAILED).values_list('terminal_reason', flat=True):
+            code = reason or 'UPSTREAM_ITEM_ERROR'
+            reason_counts[code] = reason_counts.get(code, 0) + 1
+        if reason_counts:
+            data['failure_reasons'] = [
+                {'code': code, 'count': count} for code, count in sorted(reason_counts.items())
+            ]
     if job.kind == Kind.DELIVERY:
         status = delivery_state(job)
         data['snapshot_status'] = (

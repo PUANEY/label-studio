@@ -146,7 +146,8 @@ export const SystemUsersPage = () => {
     {
       title: t("system.users.column.user"),
       key: "user",
-      width: 168,
+      width: 220,
+      ellipsis: { showTitle: true },
       render: (_, user) => (
         <Flex vertical>
           <Typography.Text strong ellipsis>
@@ -158,7 +159,7 @@ export const SystemUsersPage = () => {
         </Flex>
       ),
     },
-    { title: t("system.users.column.email"), dataIndex: "email", width: 205, ellipsis: true },
+    { title: t("system.users.column.email"), dataIndex: "email", width: 250, ellipsis: { showTitle: true } },
     {
       title: t("system.users.column.roles"),
       key: "roles",
@@ -204,6 +205,7 @@ export const SystemUsersPage = () => {
       title: t("common.actions"),
       key: "actions",
       width: 140,
+      fixed: "right",
       render: (_, user) =>
         canManageUsers && (
           <Flex gap={4}>
@@ -271,7 +273,7 @@ export const SystemUsersPage = () => {
         value={query}
         aria-label={t("system.users.search")}
         placeholder={t("system.users.search")}
-        style={{ width: "min(200px, 100%)" }}
+        style={{ width: "min(260px, 100%)" }}
         onChange={(event) => {
           setQuery(event.target.value);
           setPage(1);
@@ -351,7 +353,7 @@ export const SystemUsersPage = () => {
                 dataSource={data?.results ?? []}
                 columns={columns}
                 loading={usersQuery.isFetching}
-                scroll={{ x: 951 }}
+                scroll={{ x: 1048 }}
                 locale={{
                   emptyText: usersQuery.isLoading ? null : (
                     <EmptyState

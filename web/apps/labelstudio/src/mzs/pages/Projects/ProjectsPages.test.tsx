@@ -3,7 +3,7 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Router } from "react-router-dom";
 import { createMemoryHistory } from "history";
@@ -318,6 +318,19 @@ describe("mzs project pages", () => {
     expect(screen.queryByTestId("mzs-project-settings")).toBeNull();
   });
 
+  it.each([
+    "storage?open=source",
+    "webhooks",
+    "ml",
+    "labeling",
+  ])("routes legacy %s to modal settings", async (section) => {
+    const { history } = await renderPage(await productionProjectRoutes(), `/projects/44/settings/${section}`);
+    expect(await screen.findByTestId("mzs-settings-general")).toBeTruthy();
+    expect(history.location.pathname).toBe("/projects/44/settings");
+    expect(screen.queryByTestId("mzs-settings-native-storage")).toBeNull();
+    expect(screen.queryByTestId("mzs-settings-native-webhooks")).toBeNull();
+  });
+
   it("walks the danger zone from clear confirmation to a maintenance job", async () => {
     await renderPage(await productionProjectRoutes(), "/projects/44/settings");
 
@@ -420,6 +433,76 @@ describe("mzs project pages", () => {
     const enable = screen.getByRole("switch", { name: "开启智能预标注" });
     expect(enable).toBeDisabled();
     expect(enable).toHaveAttribute("aria-checked", "false");
+  });
+
+  it("lets project settings unbind its current model and keeps the confirmation explicit", async () => {
+    const { ProjectSettingsModal } = await import("./ProjectSettingsModal");
+    const { mzsKeys } = await import("../../api/hooks");
+    const original = globalThis.fetch;
+    const writes: Array<{ path: string; version: string | null; body: unknown }> = [];
+    globalThis.fetch = (async (input, init) => {
+      const path = new URL(String(input), window.location.href).pathname;
+      if (path.endsWith("/model-binding") && init?.method === "PUT") {
+        writes.push({ path, version: new Headers(init.headers).get("If-Match"), body: JSON.parse(String(init.body)) });
+        return Response.json(null);
+      }
+      if (path.endsWith("/model-binding"))
+        return Response.json({ model_id: 11, endpoint_revision: 17, config_digest: "current" });
+      if (path.endsWith("/prelabel-policy"))
+        return Response.json({
+          enabled: false,
+          trigger: "manual",
+          display_threshold: 0.35,
+          accept_threshold: 0.9,
+          auto_accept: false,
+          version: 7,
+        });
+      if (path.endsWith("/compatibility"))
+        return Response.json({
+          compatible: true,
+          endpoint_revision: 17,
+          config_revision: "current",
+          capabilities: { modes: ["batch"] },
+        });
+      if (path.endsWith("/models")) return Response.json({ results: [{ id: 11, name: "Bound model" }] });
+      return Response.json({
+        project: { id: 44, title: "Project", version: 92 },
+        model_binding: { model_id: 11, endpoint_revision: 17, config_digest: "current" },
+        prelabel_policy: {
+          enabled: false,
+          trigger: "manual",
+          display_threshold: 0.35,
+          accept_threshold: 0.9,
+          auto_accept: false,
+          version: 7,
+        },
+      });
+    }) as typeof fetch;
+    try {
+      await renderPage(<ProjectSettingsModal projectId={44} onClose={() => undefined} />, "/", "real", (client) => {
+        client.setQueryData(mzsKeys.access, {
+          permissions: ["projects.view", "projects.change", "prelabel.manage", "models.view", "models.bind"],
+        });
+      });
+      fireEvent.click(await screen.findByTestId("mzs-settings-tab-prelabel"));
+      expect(await screen.findByTestId("mzs-settings-bound-model")).toBeTruthy();
+      expect(screen.getByTestId("mzs-settings-bound-model").textContent).toContain("Bound model");
+      fireEvent.click(screen.getByTestId("mzs-settings-unbind-model"));
+      const confirmation = await screen.findByText(/确认解除项目/);
+      const dialog = confirmation.closest<HTMLElement>('[role="dialog"]')!;
+      fireEvent.click(within(dialog).getByRole("button", { name: "解除绑定" }));
+      await waitFor(() =>
+        expect(writes).toEqual([
+          {
+            path: expect.stringMatching(/\/projects\/44\/model-binding$/),
+            version: '"92"',
+            body: { model_id: null },
+          },
+        ]),
+      );
+    } finally {
+      globalThis.fetch = original;
+    }
   });
 
   it("keeps the policy draft on conflict and retries using the reloaded version", async () => {

@@ -1,3 +1,4 @@
+import { useI18n } from "../../../i18n";
 import { type ReactNode, useRef, useState } from "react";
 import { ModalWindow, Typography } from "@humansignal/ui";
 import { type TaskLoadOptions, TaskSourceViewer } from "./TaskSourceViewer";
@@ -22,8 +23,8 @@ export const TaskSourceDialog = ({
   const [toggle, setToggle] = useState<ReactNode>(null);
   const shown = useRef(source);
   if (source) shown.current = source;
-  const title = `Source for task ${shown.current?.task?.id ?? ""}`;
-
+  const { t } = useI18n();
+  const title = t("dm.tasks.source_title", { id: shown.current?.task?.id ?? "" });
   return (
     <ModalWindow
       open={source !== null}

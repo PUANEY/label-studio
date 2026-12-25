@@ -275,18 +275,37 @@ export const TaskCenterContent = ({ compact = false }: { compact?: boolean }) =>
                         {project}
                       </Typography.Text>
                     ))}
-                  <Flex align="center" gap={8}>
+                  <Flex align="center" gap={8} wrap={false} className="mzs-job-progress-row">
                     <Progress
                       percent={percent}
                       size="small"
                       format={() => `${percent}%`}
                       status={job.state === "succeeded" ? "success" : "normal"}
+                      style={{ minWidth: 0, flex: "1 1 0%" }}
                     />
-                    <Typography.Text type="secondary">
+                    <Typography.Text
+                      type="secondary"
+                      className="mzs-job-progress-count"
+                      style={{ flex: "none", whiteSpace: "nowrap", minWidth: 28, textAlign: "right" }}
+                    >
                       {t("jobs.progress", { processed: job.progress.processed, total: job.progress.total })}
                     </Typography.Text>
                   </Flex>
                   {details && <Typography.Text type="secondary">{details}</Typography.Text>}
+                  {job.state === "failed" && job.failure_reasons?.length ? (
+                    <Alert
+                      showIcon
+                      type="error"
+                      data-testid={"mzs-job-failure-details-" + job.number}
+                      message={job.failure_reasons
+                        .map(({ code, count }) =>
+                          code === "UPSTREAM_UNREACHABLE"
+                            ? t("jobs.failure.upstream", { count })
+                            : t("jobs.failure.itemCode", { code, count }),
+                        )
+                        .join(" · ")}
+                    />
+                  ) : null}
                   <Flex align="center" wrap="wrap" gap={8}>
                     {result && (
                       <Link to={result.to} data-testid={`mzs-job-result-${job.number}`}>

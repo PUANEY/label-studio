@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { getLocale, setLocale } from "../../../i18n";
 import * as codeViewModule from "./CodeView";
 import { TaskSourceDialog } from "./TaskSourceDialog";
 
@@ -23,6 +24,19 @@ describe("TaskSourceDialog", () => {
     expect(screen.getByRole("dialog", { name: "Source for task 42" })).toBe(dialog);
     expect(screen.getByTestId("modal-window-header")).toHaveTextContent("Source for task 42");
     await waitFor(() => expect(screen.getByTestId("modal-window-header").querySelector("button")).not.toBeNull());
+  });
+
+  it("localizes the title, search and filter in Chinese", async () => {
+    const locale = getLocale();
+    try {
+      setLocale("zh-CN");
+      render(<TaskSourceDialog source={source} onClose={() => {}} />);
+      expect(await screen.findByRole("dialog", { name: "任务 #42 的源数据" })).toBeTruthy();
+      expect(await screen.findByPlaceholderText("搜索键或值")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "全部" })).toBeTruthy();
+    } finally {
+      setLocale(locale);
+    }
   });
 
   it("stays closed without a task and reports the close", async () => {

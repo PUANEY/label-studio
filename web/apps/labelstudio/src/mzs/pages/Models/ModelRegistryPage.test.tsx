@@ -53,6 +53,83 @@ it("uses the M0 table and keeps cached endpoints out of the bind-only view", asy
   }
 });
 
+it("shows the bound project name and opens the existing unbind confirmation", async () => {
+  const originalFetch = globalThis.fetch;
+  window.localStorage.setItem("mzs.api.mode", "real");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const writes: unknown[] = [];
+  let binding: { model_id: number } | null = { model_id: 11 };
+  globalThis.fetch = (async (input, init) => {
+    const path = new URL(String(input), window.location.href).pathname.replace("/api/mzs/v1", "");
+    if (path === "/me/access")
+      return Response.json({ permissions: ["models.view", "models.bind", "projects.view", "projects.change"] });
+    if (path === "/models")
+      return Response.json({
+        count: 1,
+        results: [
+          {
+            id: 11,
+            name: "Detector",
+            adapter: "native_v1",
+            model_key: "detector",
+            model_version: "1.0",
+            runtime: null,
+            capabilities: { modalities: ["image"], control_types: ["RectangleLabels"], modes: ["batch"] },
+            health: "healthy",
+            checked_at: null,
+            latency_ms: 20,
+            bound_project_count: binding ? 1 : 0,
+            bound_projects: binding ? [{ id: 45, title: "Vehicle project" }] : [],
+            enabled: true,
+            version: 1,
+          },
+        ],
+      });
+    if (path === "/projects") return Response.json({ results: [{ id: 45, title: "Vehicle project", version: 7 }] });
+    if (path === "/projects/45") return Response.json({ project: { id: 45, title: "Vehicle project", version: 42 } });
+    if (path === "/projects/45/model-binding") {
+      if (init?.method === "PUT") {
+        writes.push({ version: new Headers(init.headers).get("If-Match"), body: JSON.parse(String(init.body)) });
+        binding = null;
+      }
+      return Response.json(binding);
+    }
+    if (path === "/models/11/compatibility")
+      return Response.json({
+        compatible: true,
+        endpoint_revision: 1,
+        config_revision: "current",
+        capabilities: { modalities: ["image"], control_types: ["RectangleLabels"], modes: ["batch"] },
+        proposed_label_map: {},
+      });
+    throw new Error(`Unexpected request: ${path}`);
+  }) as typeof fetch;
+
+  try {
+    render(
+      <QueryClientProvider client={client}>
+        <MzsAntProvider>
+          <ModelRegistryPage />
+        </MzsAntProvider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByTestId("mzs-model-bound-projects-11"));
+    expect(await screen.findByText("Vehicle project")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("mzs-model-bound-project-unbind-45"));
+    const unbind = await screen.findByTestId<HTMLButtonElement>("mzs-model-unbind");
+    await waitFor(() => expect(unbind.disabled).toBe(false));
+    fireEvent.click(unbind);
+    const confirmation = await screen.findByText(/Unbind model .*Vehicle project/);
+    const dialog = confirmation.closest<HTMLElement>('[role="dialog"]')!;
+    fireEvent.click(within(dialog).getByRole("button", { name: /^(解除绑定|Unbind)$/ }));
+    await waitFor(() => expect(writes).toEqual([{ version: '"42"', body: { model_id: null } }]));
+  } finally {
+    globalThis.fetch = originalFetch;
+    client.clear();
+    window.localStorage.removeItem("mzs.api.mode");
+  }
+});
+
 it("uses the project version and compatibility revision for binding and the new project version for unbinding", async () => {
   const originalFetch = globalThis.fetch;
   window.localStorage.setItem("mzs.api.mode", "real");
@@ -69,7 +146,20 @@ it("uses the project version and compatibility revision for binding and the new 
       case "/me/access":
         return Response.json({ permissions: ["models.view", "models.bind", "projects.view", "projects.change"] });
       case "/models":
-        return Response.json({ results: [{ id: 11, name: "Detector", version: 3, health: "healthy", capabilities }] });
+        return Response.json({
+          results: [
+            {
+              id: 11,
+              name: "Detector",
+              version: 3,
+              health: "healthy",
+              enabled: true,
+              bound_project_count: binding ? 1 : 0,
+              bound_projects: binding ? [{ id: 45, title: "Vehicle project" }] : [],
+              capabilities,
+            },
+          ],
+        });
       case "/projects":
         return Response.json({ results: [{ id: 45, title: "Vehicle project", version: 7 }] });
       case "/projects/45":
@@ -127,7 +217,8 @@ it("uses the project version and compatibility revision for binding and the new 
       ]),
     );
 
-    await selectProject();
+    fireEvent.click(await screen.findByTestId("mzs-model-bound-projects-11"));
+    fireEvent.click(await screen.findByTestId("mzs-model-bound-project-unbind-45"));
     const unbind = await screen.findByTestId<HTMLButtonElement>("mzs-model-unbind");
     await waitFor(() => expect(unbind.disabled).toBe(false));
     fireEvent.click(unbind);
@@ -229,7 +320,7 @@ it("normalizes capability casing, shows modes and runtime, and reports check fai
   }
 });
 
-it("disables incompatible unbound projects with a reason while keeping already-bound projects selectable", async () => {
+it("keeps unavailable models disabled and allows revalidating an already bound project", async () => {
   const originalFetch = globalThis.fetch;
   window.localStorage.setItem("mzs.api.mode", "real");
   I18nModule.setLocale("zh-CN");
@@ -257,7 +348,8 @@ it("disables incompatible unbound projects with a reason while keeping already-b
               health: "healthy",
               checked_at: "2026-12-24T03:00:00Z",
               latency_ms: 10,
-              bound_project_count: 0,
+              bound_project_count: 1,
+              bound_projects: [{ id: 47, title: "Bound drifted project" }],
               enabled: true,
               version: 1,
             },
@@ -332,7 +424,7 @@ it("disables incompatible unbound projects with a reason while keeping already-b
     };
     const incompatible = await screen.findByText(/Text project（不兼容：/);
     expect(optionClass(incompatible)).toContain("disabled");
-    const bound = await screen.findByText(/Bound drifted project（不兼容：/);
+    const bound = await screen.findByText(/已绑定该模型：Bound drifted project（可重新校验）/);
     expect(optionClass(bound)).not.toContain("disabled");
     expect(screen.getByText("Compatible project")).toBeTruthy();
   } finally {

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Router } from "react-router-dom";
 import { createMemoryHistory } from "history";
@@ -18,7 +18,7 @@ const { mzsKeys } = await import("../../api/hooks");
 const { ProjectSettingsModal } = await import("./ProjectSettingsModal");
 const { ProjectsListPage } = await import("./ProjectsListPage");
 const { ProjectContext } = await import("../../../providers/ProjectProvider");
-const { DataManagerPage } = await import("../../../pages/DataManager/DataManager");
+const { DataManagerPage, DmFocusBar } = await import("../../../pages/DataManager/DataManager");
 
 const authState = {
   user: { id: 3, email: "admin@mzs.local", first_name: "王", last_name: "十九" },
@@ -75,6 +75,27 @@ describe("project settings modal entry points", () => {
     expect(history.location.pathname).toBe("/projects");
     expect(await screen.findByRole("dialog")).toBeTruthy();
     expect(screen.getByTestId("mzs-project-settings")).toBeTruthy();
+  });
+
+  it("jumps via the focus guard and ignores navigation keys in text inputs", async () => {
+    const move = mock();
+    const focus = { rows: [{ id: 1 }, { id: 2 }, { id: 3 }], neighbor: () => ({ id: 2 }), move };
+    const store = { SDK: { focus }, taskStore: { selected: { id: 1 } } };
+    renderNode(
+      <>
+        <DmFocusBar store={store} />
+        <input data-testid="edit-label" />
+      </>,
+      "/projects/44/data",
+    );
+    const key = { altKey: true, code: "BracketRight" };
+    fireEvent.keyDown(screen.getByTestId("edit-label"), key);
+    expect(move).not.toHaveBeenCalled();
+    fireEvent.keyDown(document, key);
+    expect(move).toHaveBeenCalledWith(1);
+    fireEvent.click(screen.getByTestId("mzs-focus-list"));
+    fireEvent.click(await screen.findByTestId("mzs-focus-task-3"));
+    expect(move).toHaveBeenLastCalledWith(2);
   });
 
   it("uses the same settings callback from the data manager entry", async () => {

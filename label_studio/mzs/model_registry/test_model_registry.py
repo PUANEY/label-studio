@@ -220,6 +220,19 @@ def test_create_checks_connectivity_and_scopes_the_endpoint(actor, routes):
     assert manager.post(f'{BASE}/models', {}, format='json').status_code == 403
 
 
+def test_model_list_reports_the_projects_bound_to_each_endpoint(actor, routes):
+    org, user, client = actor
+    endpoint = create_model(client).json()
+    project = make_project(org, user)
+    response = bind(client, project, endpoint['id'], {'red': 'red'}, 1)
+    assert response.status_code == 200, response.content
+
+    listed = client.get(f'{BASE}/models').json()['results']
+    model = next(item for item in listed if item['id'] == endpoint['id'])
+    assert model['bound_project_count'] == 1
+    assert model['bound_projects'] == [{'id': project.pk, 'title': project.title}]
+
+
 def test_ls_ml_adapter_probes_health_setup_versions_with_credentials(actor, routes, monkeypatch):
     _, _, client = actor
     monkeypatch.setenv('MZS_TEST_INFERENCE_TOKEN', 's3cr3t-value')

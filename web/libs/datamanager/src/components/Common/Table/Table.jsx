@@ -8,6 +8,7 @@ import { AutoSizerTable, Button, useContextMenu } from "@humansignal/ui";
 import "./Table.prefix.css";
 import { TableCheckboxCell } from "./TableCheckbox";
 import { RowActions } from "./RowActions";
+import { TaskResultsCell } from "./TaskResultsCell";
 import { tableCN, TableContext } from "./TableContext";
 import { TableHead } from "./TableHead/TableHead";
 import { TableRow } from "./TableRow/TableRow";
@@ -162,7 +163,52 @@ export const Table = observer(
       [props.onSelectRow, selectedItems, data, onRangeSelect, t],
     );
 
+    // Keep the confirmation mounted across background refreshes, but never recycle it for another task.
+    const rowActionsCell = useCallback(
+      ({ data }) => {
+        const taskId = JSON.parse(data.source ?? "{}").id;
+        return <RowActions key={taskId} taskId={taskId} view={view} api={api} />;
+      },
+      [view, api],
+    );
+
+    const openTaskResults = useCallback(
+      async (row) => {
+        const taskId = row.id ?? row.task_id;
+        const onTaskLoad = async () => (await api.task({ taskID: taskId })) ?? {};
+        try {
+          const fullTask = await onTaskLoad();
+          if (fullTask?.error) throw new Error(fullTask.error);
+          setSourceTask({
+            task: {
+              id: taskId,
+              data: fullTask.data ?? {},
+              annotations: fullTask.annotations ?? [],
+              predictions: fullTask.predictions ?? [],
+            },
+            onTaskLoad,
+          });
+        } catch (error) {
+          getRoot(view)?.SDK?.invoke?.("toast", {
+            message: [t("dm.tasks.results_load_failed"), String(error?.message ?? error)].join(": "),
+            type: "error",
+          });
+        }
+      },
+      [api, t, view],
+    );
+
     const columns = prepareColumns(props.columns, props.hiddenColumns);
+
+    columns.forEach((column) => {
+      const alias = column.id?.split(":").pop();
+      if (alias !== "annotations_results" && alias !== "predictions_results") return;
+      const label = t("dm.tasks.results_view_full");
+      column.cellClassName = "dm-results-column";
+      column.Cell = ({ data: rowData }) => (
+        <TaskResultsCell value={rowData?.[alias]} label={label} onView={() => openTaskResults(rowData)} />
+      );
+    });
 
     columns.unshift({
       id: "select",
@@ -216,7 +262,8 @@ export const Table = observer(
             className="w-6 p-0 text-primary-content hover:text-primary-content-hover"
             onClick={() => setSourceTask({ task: out, onTaskLoad })}
             leading={<BracketsCurlyIcon size={20} className="w-5 h-5 shrink-0" />}
-            tooltip="View Task Source"
+            tooltip={t("dm.tasks.view_task_source")}
+            aria-label={t("dm.tasks.view_task_source")}
             data-testid="view-task-source"
           />
         );
@@ -237,11 +284,7 @@ export const Table = observer(
         Header() {
           return <span className="text-xs text-neutral-content-subtle">{t("dm.row_actions.header")}</span>;
         },
-        Cell({ data }) {
-          const task = JSON.parse(data.source ?? "{}");
-
-          return <RowActions taskId={task?.id} view={view} api={api} />;
-        },
+        Cell: rowActionsCell,
       });
     }
 

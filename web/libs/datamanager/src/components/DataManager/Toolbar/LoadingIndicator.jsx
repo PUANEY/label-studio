@@ -1,5 +1,5 @@
 import { inject } from "mobx-react";
-import { Spinner } from "../../Common/Spinner";
+import { Skeleton } from "@humansignal/ui";
 
 const injector = inject(({ store }) => {
   const { dataStore, currentView } = store;
@@ -10,5 +10,6 @@ const injector = inject(({ store }) => {
 });
 
 export const LoadingIndicator = injector(({ loading }) => {
-  return <Spinner size="small" visible={loading} />;
+  if (!loading) return null;
+  return <Skeleton className="h-4 w-16 rounded-smaller" role="status" aria-label="Loading" />;
 });

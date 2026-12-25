@@ -105,7 +105,7 @@ def _read_path(path, root):
 
 
 def _resolve_image(project, reference):
-    """Read a project-owned reference. Both currently supported backends resolve mutable paths."""
+    """Read a project-owned reference. Uploads are pinned; local-files paths stay mutable."""
     if not isinstance(reference, str) or not reference.strip():
         raise InputError('INVALID_INPUT')
     try:
@@ -134,7 +134,15 @@ def _resolve_image(project, reference):
             local = upload.file.storage.path(upload.file.name)
         except (NotImplementedError, ValueError):
             raise InputError('UNSUPPORTED_INPUT') from None
-        return ResolvedImage(_read_path(local, settings.MEDIA_ROOT))
+        # Uploaded files are written once under a unique name per FileUpload row, so the row
+        # identity plus the exact payload digest is a stable pinned version. Publication and
+        # auto-acceptance still re-read the file and compare the revision, so an in-place
+        # replacement between reads is caught.
+        payload = _read_path(local, settings.MEDIA_ROOT)
+        return ResolvedImage(
+            payload,
+            immutable_version=f'upload:{upload.pk}:{_digest(payload)}',
+        )
     raise InputError('UNSUPPORTED_INPUT')
 
 

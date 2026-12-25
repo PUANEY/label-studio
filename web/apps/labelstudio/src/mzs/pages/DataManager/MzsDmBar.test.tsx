@@ -107,7 +107,7 @@ describe("MzsDmBar 快捷筛选", () => {
       undefined,
       {},
       mock(() => undefined),
-      ["projects.view", "deliveries.create", "prelabel.run"],
+      ["projects.view", "deliveries.create", "prelabel.run", "annotations.create"],
     );
     for (const testId of ["mzs-dm-start", "mzs-dm-prelabel", "mzs-dm-create-delivery"]) {
       const icon = (await screen.findByTestId(testId)).querySelector("svg");

@@ -1,37 +1,38 @@
 import { types } from "mobx-state-tree";
-import { User } from "./Users";
 import { StringOrNumberID } from "./types";
 
-// Create a union type that can handle both user references and direct user objects
-const UserOrReference = types.union({
-  dispatcher: (snapshot) => {
-    // If it's a full user object (has firstName, email, etc.), use User model
-    if (snapshot && typeof snapshot === "object" && (snapshot.firstName || snapshot.email || snapshot.username)) {
-      return User;
-    }
-    // Otherwise, it's a reference to a user ID
-    return types.reference(User);
-  },
-  cases: {
-    [User.name]: User,
-    reference: types.reference(User),
-  },
-});
+// User profiles embedded in task rows are immutable snapshots. Modeling each inline profile
+// as a User node creates duplicate identifier candidates when the same annotator is in
+// multiple rows. Keep task-row profile snapshots independent of that user registry.
+const EmbeddedUserSnapshot = types.frozen();
+const embeddedUser = (value, id) => {
+  const user = value && typeof value === "object" ? value : {};
+  return {
+    id: user.id ?? id,
+    firstName: user.firstName ?? user.first_name ?? "",
+    lastName: user.lastName ?? user.last_name ?? "",
+    username: user.username ?? "",
+    email: user.email ?? "",
+    lastActivity: user.lastActivity ?? user.last_activity ?? "",
+    avatar: user.avatar ?? null,
+    initials: user.initials ?? "",
+  };
+};
 
 export const Assignee = types
   .model("Assignee", {
     id: StringOrNumberID,
-    user: types.late(() => UserOrReference),
+    user: EmbeddedUserSnapshot,
     review: types.maybeNull(types.enumeration(["accepted", "rejected", "fixed"])),
     reviewed: types.maybeNull(types.boolean),
     annotated: types.maybeNull(types.boolean),
   })
   .views((self) => ({
     get firstName() {
-      return self.user.firstName;
+      return self.user.firstName ?? self.user.first_name ?? "";
     },
     get lastName() {
-      return self.user.lastName;
+      return self.user.lastName ?? self.user.last_name ?? "";
     },
     get username() {
       return self.user.username;
@@ -40,7 +41,7 @@ export const Assignee = types
       return self.user.email;
     },
     get lastActivity() {
-      return self.user.lastActivity;
+      return self.user.lastActivity ?? self.user.last_activity ?? "";
     },
     get avatar() {
       return self.user.avatar;
@@ -49,7 +50,7 @@ export const Assignee = types
       return self.user.initials;
     },
     get fullName() {
-      return self.user.fullName;
+      return self.user.fullName ?? [self.firstName, self.lastName].filter(Boolean).join(" ");
     },
   }))
   .preProcessSnapshot((sn) => {
@@ -58,7 +59,7 @@ export const Assignee = types
     if (typeof sn === "number") {
       result = {
         id: sn,
-        user: sn,
+        user: embeddedUser(null, sn),
         annotated: true,
         review: null,
         reviewed: false,
@@ -67,14 +68,7 @@ export const Assignee = types
       const { user_id, user: nestedUser, annotated, review, reviewed, ...user } = sn;
       const id = user_id ?? sn.id;
 
-      const hasUserProperties = Object.keys(user).length > 0;
-
-      let resolvedUser = id;
-      if (nestedUser && typeof nestedUser === "object") {
-        resolvedUser = nestedUser;
-      } else if (hasUserProperties) {
-        resolvedUser = { id, ...user };
-      }
+      const resolvedUser = embeddedUser(nestedUser && typeof nestedUser === "object" ? nestedUser : user, id);
 
       result = {
         id,

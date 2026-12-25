@@ -15,12 +15,11 @@ const injector = inject(({ store }) => {
 export const RefreshButton = injector(
   ({ store, needsDataFetch, backgroundActionPending, projectFetch, size, style, ...rest }) => {
     const { t } = useI18n();
-    const highlight = needsDataFetch || backgroundActionPending;
     return (
       <Button
         size={size ?? "small"}
-        look={highlight ? "filled" : "outlined"}
-        variant={highlight ? "primary" : "neutral"}
+        look="outlined"
+        variant="neutral"
         waiting={projectFetch}
         aria-label={t("dm.toolbar.refresh_data")}
         onClick={async () => {

@@ -201,7 +201,15 @@ class MockServer {
       menus: clone(MOCK_MENUS),
       projects,
       policies,
-      bindings: {},
+      bindings: {
+        45: {
+          model_id: 11,
+          config_digest: "mock-config-digest",
+          endpoint_revision: 3,
+          model_version: "yolo11n-onnx (cpu)",
+          label_map: { red: "车辆", green: "行人" },
+        },
+      },
       jobs: clone(MOCK_JOBS),
       models: clone(MOCK_MODELS),
       deliveries: clone(MOCK_DELIVERIES),
@@ -767,6 +775,11 @@ class MockServer {
         if (modelId === null) {
           // 解绑：历史预测/标注不删，仅停止新任务。
           this.state.bindings[project.id] = null;
+          for (const model of this.state.models) {
+            model.bound_project_count = Object.values(this.state.bindings).filter(
+              (item) => item?.model_id === model.id,
+            ).length;
+          }
           return { status: 200, data: null, version: null };
         }
 
@@ -863,6 +876,15 @@ class MockServer {
   private visibleModel(model: ModelEndpoint): ModelEndpoint {
     const copy = clone(model);
     if (!this.permissions().includes("models.manage")) delete copy.endpoint;
+    const projects = Object.entries(this.state.bindings)
+      .filter(([, binding]) => binding?.model_id === model.id)
+      .map(([projectId]) => this.state.projects.find((project) => project.id === Number(projectId)))
+      .filter((project): project is MockProject => project !== undefined)
+      .map(({ id, title }) => ({ id, title }))
+      .sort((left, right) => left.title.localeCompare(right.title));
+    copy.bound_project_count = projects.length;
+    if (this.permissions().includes("projects.view")) copy.bound_projects = projects;
+    else delete copy.bound_projects;
     return copy;
   }
 

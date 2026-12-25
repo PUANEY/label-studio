@@ -216,6 +216,7 @@ export const SystemMenusPage = () => {
       key: "name",
       title: t("system.menus.column.name"),
       width: 194,
+      ellipsis: { showTitle: true },
       render: (_, node) => {
         const title = pickTitle(node, locale);
         const expanded = !collapsed.has(node.id);
@@ -243,27 +244,32 @@ export const SystemMenusPage = () => {
     {
       key: "type",
       title: t("system.menus.column.type"),
+      width: 120,
       render: (_, node) => <Tag color={TYPE_COLOR[node.type]}>{t(`system.menus.type.${node.type}`)}</Tag>,
     },
     {
       key: "route",
       title: t("system.menus.column.route"),
+      width: 190,
       render: (_, node) =>
         node.route_key ? <CodeChip>{ROUTES[node.route_key]?.path ?? node.route_key}</CodeChip> : "—",
     },
     {
       key: "permission",
       title: t("system.menus.column.permission"),
+      width: 190,
       render: (_, node) => (node.permission ? <CodeChip>{node.permission}</CodeChip> : "—"),
     },
     {
       key: "order",
       title: t("system.menus.column.order"),
       dataIndex: "order",
+      width: 80,
     },
     {
       key: "enabled",
       title: t("common.status"),
+      width: 110,
       render: (_, node) => (
         <StatusTag tone={node.enabled === false ? "neutral" : "success"}>
           {t(node.enabled === false ? "common.disabled" : "common.enabled")}
@@ -273,6 +279,8 @@ export const SystemMenusPage = () => {
     {
       key: "actions",
       title: t("common.actions"),
+      width: 245,
+      fixed: "right",
       render: (_, node) => (
         <Flex align="center" gap={4}>
           <RowAction onClick={() => openCreate(node)} testId={`mzs-menu-add-child-${node.key}`}>
@@ -320,7 +328,7 @@ export const SystemMenusPage = () => {
             prefix={<SearchOutlined />}
             value={query}
             placeholder={t("system.menus.search")}
-            style={{ width: "min(200px, 100%)" }}
+            style={{ width: "min(260px, 100%)" }}
             aria-label={t("system.menus.search")}
             onChange={(event) => setQuery(event.target.value)}
             data-testid="mzs-menu-search"
@@ -347,7 +355,7 @@ export const SystemMenusPage = () => {
             dataSource={rows}
             columns={columns}
             rowKey="id"
-            scroll={{ x: 960 }}
+            scroll={{ x: 1129 }}
             locale={{
               emptyText: (
                 <EmptyState

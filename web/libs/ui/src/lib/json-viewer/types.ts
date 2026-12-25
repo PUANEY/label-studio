@@ -24,6 +24,7 @@ export interface JsonViewerProps {
   // Features
   /** Optional custom filter buttons */
   customFilters?: FilterConfig[];
+  labels?: Partial<Record<"search" | "all" | "clear" | "reset" | "copy" | "copied", string>>;
   /** Threshold (in characters) for showing Reader View button on strings. Set to 0 to disable. Default: 100 */
   readerViewThreshold?: number;
   /** Storage key for localStorage persistence of filters and search state */

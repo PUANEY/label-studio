@@ -192,6 +192,7 @@ export interface Job {
   updated_at: string;
   version: number;
   allowed_actions: JobActionCode[];
+  failure_reasons?: Array<{ code: string; count: number }>;
   result_ref?: { type: "project" | "task" | "delivery"; id: number | string };
   error_code?: string;
   /** 仅交付类任务下发（openapi.yaml Job.snapshot_status）。 */
@@ -230,6 +231,8 @@ export interface ModelEndpoint {
   checked_at: string | null;
   latency_ms: number | null;
   bound_project_count: number;
+  /** Included in model lists only for users who can view projects. */
+  bound_projects?: Array<Pick<ProjectSummary, "id" | "title">>;
   enabled: boolean;
   version: number;
 }

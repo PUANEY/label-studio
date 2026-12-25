@@ -1,6 +1,7 @@
-import { Button, ModalWindow, ToastContext, ToastType, Spinner } from "@humansignal/ui";
-import { Button as AntButton, Layout, Modal as AntModal, Tooltip as AntTooltip } from "antd5";
-import { ArrowLeftIcon, CaretLeftIcon, CaretRightIcon } from "@phosphor-icons/react";
+import { DataManagerShellSkeleton } from "@humansignal/app-common";
+import { Button, ModalWindow, ToastContext, ToastType } from "@humansignal/ui";
+import { Button as AntButton, Layout, Drawer, Popover, Modal as AntModal, Tooltip as AntTooltip } from "antd5";
+import { ArrowLeftIcon, CaretLeftIcon, CaretRightIcon, ListBulletsIcon, KeyboardIcon } from "@phosphor-icons/react";
 import keymaster from "keymaster";
 import { observer } from "mobx-react-lite";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -46,40 +47,133 @@ const DmSdkProvider = ({ children }) => {
   );
 };
 
-const DmFocusBar = observer(({ store }) => {
+export const DmFocusBar = observer(({ store }) => {
   const { t, isZh } = useSdkI18n();
   const { focus } = store.SDK;
   const current = store.taskStore.selected?.id;
+  const [listOpen, setListOpen] = useState(false);
+  const stream = store.SDK.isLabelStream;
+  const editor = store.SDK.lsf?.lsf;
+  const rows = stream ? (editor?.taskHistory ?? []) : focus.rows;
+  const idOf = (row) => (stream ? row.taskId : (row.task_id ?? row.id));
+  const position = rows.findIndex((row) => idOf(row) === current);
+  const listLabel = stream ? (isZh ? "标注历史" : "Task history") : isZh ? "任务列表" : "Task list";
   const promptOpen = !!focus.prompt;
+  const shortcutsEnabled = editor?.settings?.enableHotkeys !== false;
+  const listDisabled = position < 0 || (stream && window.APP_SETTINGS?.label_stream_navigation_disabled);
+  const previous = focus.neighbor(-1);
+  const next = focus.neighbor(1);
   useEffect(() => {
-    if (!promptOpen) return;
+    if (listOpen || promptOpen || !shortcutsEnabled) return;
+    const navigate = (event) => {
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.repeat || event.defaultPrevented)
+        return;
+      if (
+        event.target.closest?.('input, textarea, select, [contenteditable=true], [role="textbox"]') ||
+        Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]')).some(
+          (dialog) => dialog.getClientRects().length > 0 && getComputedStyle(dialog).visibility !== "hidden",
+        )
+      )
+        return;
+      const step = event.code === "BracketLeft" ? -1 : event.code === "BracketRight" ? 1 : 0;
+      if (!step || !focus.neighbor(step)) return;
+      event.preventDefault();
+      focus.move(step);
+    };
+    document.addEventListener("keydown", navigate);
+    return () => document.removeEventListener("keydown", navigate);
+  }, [focus, listOpen, promptOpen, shortcutsEnabled]);
+  useEffect(() => {
+    if (!promptOpen && !listOpen) return;
     const previousScope = keymaster.getScope();
     keymaster.setScope("__none__");
     return () => {
       if (keymaster.getScope() === "__none__") keymaster.setScope(previousScope);
     };
-  }, [promptOpen]);
+  }, [promptOpen, listOpen]);
   return (
     <nav className="mzs-workbench-nav" aria-label={t("dm.labeling")} data-testid="mzs-focus">
       <AntButton type="text" icon={<ArrowLeftIcon />} onClick={() => focus.leave()}>
         {t("dm.focus.back")}
       </AntButton>
-      <span className="mzs-workbench-nav__task" aria-live="polite">
-        {current != null && t("dm.focus.task", { id: current })}
+      <span className="mzs-workbench-nav__task" aria-live="polite" aria-busy={focus.busy}>
+        {current != null && <strong>{t("dm.focus.task", { id: current })}</strong>}
+        {position >= 0 && !listDisabled && (
+          <span>
+            {position + 1} / {rows.length}
+          </span>
+        )}
       </span>
       <div className="mzs-workbench-nav__steps">
-        <AntButton icon={<CaretLeftIcon />} disabled={!focus.neighbor(-1)} onClick={() => focus.move(-1)}>
+        <AntButton icon={<CaretLeftIcon />} disabled={!previous} onClick={() => focus.move(-1)}>
           {t("dm.focus.previous")}
         </AntButton>
-        <AntButton
-          icon={<CaretRightIcon />}
-          iconPosition="end"
-          disabled={!focus.neighbor(1)}
-          onClick={() => focus.move(1)}
-        >
+        <AntButton icon={<CaretRightIcon />} iconPosition="end" disabled={!next} onClick={() => focus.move(1)}>
           {t("dm.focus.next")}
         </AntButton>
       </div>
+      <div className="mzs-workbench-nav__tools">
+        {shortcutsEnabled && (
+          <Popover
+            trigger={["click", "hover"]}
+            title={isZh ? "切换任务" : "Switch tasks"}
+            content={
+              <div className="mzs-task-keys">
+                <span>{t("dm.focus.previous")}</span>
+                <kbd>Alt + [</kbd>
+                <span>{t("dm.focus.next")}</span>
+                <kbd>Alt + ]</kbd>
+              </div>
+            }
+          >
+            <AntButton type="text" aria-label={isZh ? "快捷键" : "Shortcuts"} icon={<KeyboardIcon size={19} />} />
+          </Popover>
+        )}
+        <AntButton
+          icon={<ListBulletsIcon size={17} />}
+          disabled={listDisabled || focus.busy}
+          onClick={() => setListOpen(true)}
+          data-testid="mzs-focus-list"
+        >
+          {listLabel}
+        </AntButton>
+      </div>
+      <Drawer destroyOnHidden title={listLabel} width={320} open={listOpen} onClose={() => setListOpen(false)}>
+        <div className="mzs-focus-list">
+          <span>
+            {stream
+              ? isZh
+                ? "当前队列已访问的任务"
+                : "Visited in this queue"
+              : isZh
+                ? "当前视图已加载的任务"
+                : "Loaded in this view"}
+          </span>
+          {listOpen &&
+            rows.map((row, index) => (
+              <AntButton
+                key={row.id ?? row.taskId}
+                aria-current={index === position ? "step" : undefined}
+                disabled={listDisabled || focus.busy}
+                data-testid={`mzs-focus-task-${idOf(row)}`}
+                onClick={() => {
+                  setListOpen(false);
+                  if (index !== position) focus.move(index - position);
+                }}
+              >
+                <span>{t("dm.focus.task", { id: idOf(row) })}</span>
+                {index === position ? (
+                  <strong>{isZh ? "当前" : "Current"}</strong>
+                ) : (
+                  !stream &&
+                  row.completed_at !== undefined && (
+                    <span>{row.completed_at ? (isZh ? "已标注" : "Labeled") : isZh ? "未标注" : "Unlabeled"}</span>
+                  )
+                )}
+              </AntButton>
+            ))}
+        </div>
+      </Drawer>
       <AntModal
         open={promptOpen}
         maskClosable={false}
@@ -165,9 +259,8 @@ export const DataManagerPage = ({ ...props }) => {
   // Discovery needs models.view, and the capabilities probe itself calls interactive-annotating.
   const canUseInteractiveML =
     !accessError && hasAll(["models.view", "tasks.view", "prelabel.run", "predictions.manage"]);
-  const canManageStorage = !accessError && has("storages.manage");
-  const settingsAccess = useRef({ canChangeSettings, canManageStorage });
-  settingsAccess.current = { canChangeSettings, canManageStorage };
+  const settingsAccess = useRef({ canChangeSettings });
+  settingsAccess.current = { canChangeSettings };
   const setContextProps = useContextProps();
   const [crashed, _setCrashed] = useState(false);
   const [dmInstance, setDmInstance] = useState(null);
@@ -226,7 +319,8 @@ export const DataManagerPage = ({ ...props }) => {
           mzsRowLabel: has("annotations.create"),
           mzsRowDelete: has("tasks.delete"),
           projectSettings: settingsAccess.current.canChangeSettings,
-          connectSourceStorage: settingsAccess.current.canManageStorage,
+          connectSourceStorage: false,
+          labelButton: false,
         },
       },
       {
@@ -278,16 +372,6 @@ export const DataManagerPage = ({ ...props }) => {
 
     dataManager.on("importClicked", () => {
       history.push(buildLink("/data/import", { id: params?.id ?? project?.id }));
-    });
-
-    // Navigate to Storage Settings and auto-open Add Source Storage modal
-    dataManager.on("openSourceStorageModal", () => {
-      if (settingsAccess.current.canManageStorage) {
-        history.push({
-          pathname: buildLink("/settings/storage", { id: params?.id ?? project?.id }),
-          search: "?open=source",
-        });
-      }
     });
 
     dataManager.on("exportClicked", () => {
@@ -388,7 +472,7 @@ export const DataManagerPage = ({ ...props }) => {
     <>
       {loading && (
         <div className="flex-1 absolute inset-0">
-          <Spinner size="large" fill />
+          <DataManagerShellSkeleton />
         </div>
       )}
       <Layout className="mzs-dm-wrapper" data-mzs-workbench={dmInstance && dmMode !== "explorer" ? dmMode : undefined}>

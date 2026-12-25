@@ -1,14 +1,15 @@
 import { QuestionIcon, SlidersHorizontalIcon } from "@humansignal/icons";
 import { Tooltip, Badge, EnterpriseBadge } from "@humansignal/ui";
+import { DataManagerTableRowsSkeleton } from "@humansignal/app-common";
 import { inject, observer } from "mobx-react";
 import { getRoot } from "mobx-state-tree";
 import { useCallback, useMemo } from "react";
 import { useShortcut } from "../../../sdk/hotkeys";
+import { useI18n } from "../../../i18n";
 import { cn } from "../../../utils/bem";
 import { FF_DEV_2536, isFF } from "../../../utils/feature-flags";
 import { isActive, FF_UTC_428_CONSENSUS_CONTROL_TAG_AGREEMENT } from "@humansignal/core/lib/utils/feature-flags";
 import * as CellViews from "../../CellViews";
-import { Spinner } from "../../Common/Spinner";
 import { Table } from "../../Common/Table/Table";
 import { GridView } from "../GridView/GridView";
 import "./Table.prefix.css";
@@ -85,6 +86,7 @@ function DataViewInner({
   RowContextMenuComponent,
   ...props
 }) {
+  const { t } = useI18n();
   const [density, setDensity] = useState(() => {
     return localStorage.getItem(DENSITY_STORAGE_KEY) ?? DENSITY_COMFORTABLE;
   });
@@ -214,8 +216,8 @@ function DataViewInner({
     (content) => {
       if (isLoading && total === 0 && !isLabeling) {
         return (
-          <div className={cn("fill-container").toClassName()}>
-            <Spinner size="large" fill />
+          <div className={cn("fill-container").toClassName()} data-testid="dm-filter-loading">
+            <DataManagerTableRowsSkeleton rowCount={8} showHeader label={t("common.loading")} />
           </div>
         );
       }

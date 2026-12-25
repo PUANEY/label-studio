@@ -76,7 +76,7 @@ class RegistryView(AccessView):
         }
 
 
-def model_data(endpoint, *, manage, bound_project_count=None):
+def model_data(endpoint, *, manage, bound_project_count=None, bound_projects=None):
     capabilities = endpoint.capabilities if isinstance(endpoint.capabilities, dict) else {}
     data = {
         'id': endpoint.pk,
@@ -101,11 +101,23 @@ def model_data(endpoint, *, manage, bound_project_count=None):
     }
     if manage:
         data['endpoint'] = endpoint.endpoint
+    if bound_projects is not None:
+        data['bound_projects'] = bound_projects
     return data
 
 
 def bound_count(endpoint):
     return ProjectModelBinding.objects.filter(model_endpoint=endpoint).count()
+
+
+def bound_projects(endpoint, org_id):
+    rows = (
+        ProjectModelBinding.objects.filter(organization_id=org_id, model_endpoint=endpoint, project__is_draft=False)
+        .select_related('project')
+        .order_by('project__title', 'project_id')
+        .values('project_id', 'project__title')
+    )
+    return [{'id': row['project_id'], 'title': row['project__title']} for row in rows]
 
 
 def binding_data(binding):
@@ -178,6 +190,7 @@ class ModelList(RegistryView):
 
     def get(self, request):
         manage = 'models.manage' in self.codes
+        can_view_projects = 'projects.view' in self.codes
         endpoints = ModelEndpoint.objects.filter(organization_id=self.org_id).annotate(
             bound_project_count=Count('bindings')
         )
@@ -203,7 +216,12 @@ class ModelList(RegistryView):
             endpoints = endpoints.filter(self.status_filter(status))
         return self.page(
             endpoints.order_by('name', 'pk'),
-            lambda endpoint: model_data(endpoint, manage=manage, bound_project_count=endpoint.bound_project_count),
+            lambda endpoint: model_data(
+                endpoint,
+                manage=manage,
+                bound_project_count=endpoint.bound_project_count,
+                bound_projects=bound_projects(endpoint, self.org_id) if can_view_projects else None,
+            ),
         )
 
     @staticmethod

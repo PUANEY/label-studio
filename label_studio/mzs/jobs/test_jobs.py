@@ -73,6 +73,20 @@ def test_actions_replay_before_version_and_dismiss_only_hides(actor, job):
     assert JobItem.objects.filter(job=job).count() == 2
 
 
+@override_settings(MZS_ACCESS_ENFORCED=True)
+def test_failed_job_reports_grouped_item_failure_reasons(actor, job):
+    from mzs.jobs.models import ItemState, Job, JobItem
+
+    _, _, client, _ = actor
+    JobItem.objects.filter(job=job).update(state=ItemState.FAILED, terminal_reason='UPSTREAM_UNREACHABLE')
+    Job.objects.filter(pk=job.pk).update(state='failed', processed=2, failed=2)
+
+    response = client.get(f'{BASE}/{job.pk}')
+
+    assert response.status_code == 200
+    assert response.json()['failure_reasons'] == [{'code': 'UPSTREAM_UNREACHABLE', 'count': 2}]
+
+
 @pytest.mark.django_db(transaction=True)
 def test_redis_failure_unclaimed_and_expired_lease_recover(job):
     from mzs.jobs.dispatcher import dispatch, reconcile

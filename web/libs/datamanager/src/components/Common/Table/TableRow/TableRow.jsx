@@ -11,9 +11,20 @@ const CellRenderer = observer(({ col: colInput, data, decoration, cellViews }) =
 
   if (Cell instanceof Function) {
     const { headerClassName: _, cellClassName, ...rest } = col;
+    const isFixedResultColumn = cellClassName === "dm-results-column";
+    const style = isFixedResultColumn ? getStyle(cellViews, col, decoration?.get?.(col)) : rest.style;
 
     return (
-      <span className={tableCN.elem("cell").mix(cellClassName).toClassName()} {...rest} key={id}>
+      <span
+        className={tableCN.elem("cell").mix(cellClassName).toClassName()}
+        {...rest}
+        style={
+          isFixedResultColumn
+            ? { ...style, minWidth: style?.width, maxWidth: style?.width, flex: "0 0 auto" }
+            : rest.style
+        }
+        key={id}
+      >
         <Cell data={data} />
       </span>
     );

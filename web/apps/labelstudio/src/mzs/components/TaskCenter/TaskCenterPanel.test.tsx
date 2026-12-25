@@ -124,6 +124,40 @@ it("shows project names and links prelabel tasks and project labels to the data 
   );
 });
 
+it("keeps refresh primary and displays item-level prelabel failures in the failed job", async () => {
+  const { client, wrapper } = setup();
+  const job: Job = {
+    id: "JOB-UPSTREAM-FAIL",
+    number: "JOB-UPSTREAM-FAIL",
+    kind: "prelabel",
+    project_id: 45,
+    title: "Prelabel all tasks",
+    state: "failed",
+    progress: { total: 6, processed: 6, succeeded: 0, failed: 6, skipped: 0, phase: "" },
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+    version: 1,
+    allowed_actions: ["retry", "dismiss"],
+    failure_reasons: [{ code: "UPSTREAM_UNREACHABLE", count: 6 }],
+  };
+  client.setQueryData(mzsKeys.jobs({ state: undefined, page_size: 50 }), { count: 1, results: [job] });
+
+  render(<TaskCenterPanel />, { wrapper });
+
+  expect(await screen.findByTestId("mzs-job-JOB-UPSTREAM-FAIL")).toBeTruthy();
+  expect(screen.getByTestId("mzs-job-failure-details-JOB-UPSTREAM-FAIL").textContent).toContain(
+    "6 tasks could not reach the upstream inference service",
+  );
+  const progressCount = screen.getByTestId("mzs-job-JOB-UPSTREAM-FAIL").querySelector(".mzs-job-progress-count");
+  expect(progressCount?.textContent).toBe("6/6");
+  expect(progressCount).toHaveStyle({ whiteSpace: "nowrap", flexShrink: "0" });
+  expect(screen.getByTestId("mzs-jobs-refresh").className).not.toContain("btn-primary");
+  expect(screen.getByTestId("mzs-job-JOB-UPSTREAM-FAIL").querySelector(".mzs-job-progress-count")).toHaveStyle({
+    whiteSpace: "nowrap",
+    flexShrink: "0",
+  });
+});
+
 it("maps every status filter to its documented server states", async () => {
   const { client, wrapper } = setup();
   const base = (number: string, state: Job["state"]): Job => ({

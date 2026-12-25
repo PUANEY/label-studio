@@ -142,12 +142,15 @@ const MixinBase = types
     },
 
     clear() {
+      // Invalidate an in-flight response before clearing rows. Otherwise an older
+      // filter response can briefly publish a zero total while the next view loads.
+      self.requestId = guidGenerator();
       self.highlighted = undefined;
       self.list = [];
       self.itemsOutsidePages.clear();
       self.page = 0;
       self.total = 0;
-      // FIT-2376: keep Spinner (not EmptyState) while tab switch fetch is in flight
+      // FIT-2376: keep the loading skeleton (not EmptyState) while a tab switch fetch is in flight
       self.loading = true;
     },
   }));
@@ -330,6 +333,10 @@ export const DataStore = (modelName, { listItemType, apiMethod, properties, asso
         }
 
         self.initDebouncedFetch();
+        // Keep the table in its loading state throughout the debounce window and
+        // fence off any request for the previous filter/order.
+        self.loading = true;
+        self.requestId = guidGenerator();
         return self.debouncedFetch(params);
       },
 

@@ -391,7 +391,7 @@ export function ColumnPicker({
       onChange={handleChange}
       multiple={multiple}
       searchable
-      searchPlaceholder="Search columns"
+      searchPlaceholder={t("dm.columns.search")}
       searchFilter={searchFilterByLabel}
       groupBy="group"
       optionRenderer={ColumnPickerOptionContent}

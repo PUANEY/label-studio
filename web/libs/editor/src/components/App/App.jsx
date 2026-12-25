@@ -25,7 +25,8 @@ import "../../tags/Custom";
  * Utils and common components
  */
 import { Space } from "../../common/Space/Space";
-import { Button, EmptyState, Spinner } from "@humansignal/ui";
+import { DataManagerShellSkeleton } from "@humansignal/app-common";
+import { Button, EmptyState } from "@humansignal/ui";
 import { AnnotationSubmittedIcon, IconCheck } from "@humansignal/icons";
 import { isStarterCloudPlan, ff } from "@humansignal/core";
 import { useI18n } from "../../i18n";
@@ -127,8 +128,7 @@ const EditorStatus = observer(({ store, status }) => {
 });
 
 const TaskLoader = () => {
-  const { t } = useI18n();
-  return <Spinner size="large" fill label={t("editor.messages.loading")} />;
+  return <DataManagerShellSkeleton />;
 };
 
 const TaskName = ({ id }) => {

@@ -90,7 +90,7 @@ export const ModelRegistryPage = () => {
   const { has, isLoading: accessLoading } = usePermissions();
   const canView = !accessLoading && has("models.view");
   const canManage = canView && has("models.manage");
-  const canBind = canView && has("models.bind");
+  const canBind = canView && has("models.bind") && has("projects.view");
 
   const [query, setQuery] = useState("");
   const [adapter, setAdapter] = useState<ModelAdapter>();
@@ -100,6 +100,7 @@ export const ModelRegistryPage = () => {
   const [editing, setEditing] = useState<ModelEndpoint | null>();
   const [formError, setFormError] = useState<string>();
   const [deleting, setDeleting] = useState<ModelEndpoint>();
+  const [viewingBoundModel, setViewingBoundModel] = useState<ModelEndpoint>();
   const [bindModel, setBindModel] = useState<ModelEndpoint>();
   const [bindProjectId, setBindProjectId] = useState<number>();
   const [labelMapText, setLabelMapText] = useState("");
@@ -227,9 +228,10 @@ export const ModelRegistryPage = () => {
     }
   };
 
-  const openBinding = (model: ModelEndpoint) => {
+  const openBinding = (model: ModelEndpoint, projectId?: number) => {
+    if (projectId === undefined && (!model.enabled || model.health !== "healthy")) return;
     setBindModel(model);
-    setBindProjectId(undefined);
+    setBindProjectId(projectId);
     setLabelMapText("");
     setCompatibility(undefined);
   };
@@ -260,6 +262,7 @@ export const ModelRegistryPage = () => {
 
   const submitBinding = async (unbind: boolean) => {
     if (!canBind || !bindModel || bindProjectId === undefined || projectVersion == null) return;
+    const wasBound = !!currentBinding;
     try {
       if (unbind) {
         await updateBinding.mutateAsync({ id: bindProjectId, projectVersion, modelId: null });
@@ -273,7 +276,9 @@ export const ModelRegistryPage = () => {
           expectedEndpointRevision: endpointRevision,
         });
       }
-      notice.success({ message: t(unbind ? "models.unbound" : "models.bindDone") });
+      notice.success({
+        message: t(unbind ? "models.unbound" : wasBound ? "models.rebound" : "models.bindDone"),
+      });
       setUnbinding(false);
       setBindModel(undefined);
     } catch (error) {
@@ -298,14 +303,16 @@ export const ModelRegistryPage = () => {
   });
   const projectOptions = projects.map(({ id, title }) => {
     const entry = compatibilityByProject.get(id);
+    if (entry?.alreadyBound) {
+      return { value: id, label: t("models.projectAlreadyBoundRevalidate", { title }) };
+    }
     if (entry && !entry.compatibility.compatible) {
       const reason =
         (entry.compatibility.issues ?? []).map((issue) => issue.message).join("；") || t("error.INCOMPATIBLE_CONFIG");
       return {
         value: id,
         label: `${title}（${t("models.bindIncompatible", { reason })}）`,
-        // A project already bound to this model must stay selectable so it can be unbound.
-        disabled: !entry.alreadyBound,
+        disabled: true,
       };
     }
     return { value: id, label: title };
@@ -318,6 +325,7 @@ export const ModelRegistryPage = () => {
       title: t("models.column.name"),
       key: "name",
       width: 240,
+      ellipsis: { showTitle: true },
       render: (_, model) => (
         <Flex vertical>
           <Typography.Text strong>{model.name}</Typography.Text>
@@ -332,11 +340,13 @@ export const ModelRegistryPage = () => {
     {
       title: t("models.column.adapter"),
       key: "adapter",
+      width: 150,
       render: (_, model) => <StatusTag>{t(`models.adapter.${model.adapter}`)}</StatusTag>,
     },
     {
       title: t("models.column.capabilities"),
       key: "capabilities",
+      width: 260,
       render: (_, model) => {
         const controls = model.capabilities.control_types ?? [];
         const modes = model.capabilities.modes ?? [];
@@ -360,6 +370,7 @@ export const ModelRegistryPage = () => {
     {
       title: t("models.column.version"),
       key: "version",
+      width: 190,
       render: (_, model) => (
         <Flex vertical>
           <Typography.Text>{model.model_version ?? "—"}</Typography.Text>
@@ -368,13 +379,26 @@ export const ModelRegistryPage = () => {
               {[model.runtime.provider, model.runtime.device, model.runtime.arch].filter(Boolean).join(" · ")}
             </Typography.Text>
           )}
-          <Typography.Text type="secondary">{t("models.bound", { n: model.bound_project_count })}</Typography.Text>
+          {model.bound_project_count > 0 && model.bound_projects ? (
+            <Button
+              type="link"
+              size="small"
+              className="!h-auto !justify-start !px-0"
+              onClick={() => setViewingBoundModel(model)}
+              data-testid={`mzs-model-bound-projects-${model.id}`}
+            >
+              {t("models.viewBoundProjects", { n: model.bound_project_count })}
+            </Button>
+          ) : (
+            <Typography.Text type="secondary">{t("models.bound", { n: model.bound_project_count })}</Typography.Text>
+          )}
         </Flex>
       ),
     },
     {
       title: t("models.column.health"),
       key: "health",
+      width: 180,
       render: (_, model) => (
         <Flex vertical gap={4}>
           <Flex align="center" wrap gap={4}>
@@ -395,7 +419,8 @@ export const ModelRegistryPage = () => {
     columns.push({
       title: t("common.actions"),
       key: "actions",
-      width: canManage ? 220 : undefined,
+      width: canManage ? 220 : 140,
+      fixed: "right",
       render: (_, model) => (
         <Flex wrap align="center">
           {canManage && (
@@ -414,6 +439,8 @@ export const ModelRegistryPage = () => {
             <Button
               type="link"
               size="small"
+              disabled={!model.enabled || model.health !== "healthy"}
+              title={!model.enabled || model.health !== "healthy" ? t("models.bindRequiresHealthy") : undefined}
               onClick={() => openBinding(model)}
               data-testid={`mzs-model-bind-${model.id}`}
             >
@@ -453,7 +480,7 @@ export const ModelRegistryPage = () => {
         value={query}
         aria-label={t("models.search")}
         placeholder={t("models.search")}
-        style={{ width: "min(200px, 100%)" }}
+        style={{ width: "min(260px, 100%)" }}
         onChange={(event) => {
           setQuery(event.target.value);
           setPage(1);
@@ -524,7 +551,7 @@ export const ModelRegistryPage = () => {
                 dataSource={models}
                 columns={columns}
                 loading={modelsQuery.isFetching}
-                scroll={{ x: 850 }}
+                scroll={{ x: 1240 }}
                 locale={{
                   emptyText: modelsQuery.isLoading ? null : (
                     <EmptyState
@@ -553,6 +580,41 @@ export const ModelRegistryPage = () => {
           )}
         </Flex>
       </Card>
+
+      {viewingBoundModel && (
+        <Modal
+          open
+          title={t("models.boundProjectsTitle", { model: viewingBoundModel.name })}
+          onCancel={() => setViewingBoundModel(undefined)}
+          footer={<Button onClick={() => setViewingBoundModel(undefined)}>{t("common.close")}</Button>}
+          data-testid="mzs-model-bound-projects-dialog"
+        >
+          <Flex vertical gap={8}>
+            {(viewingBoundModel.bound_projects ?? []).map((project) => (
+              <Flex key={project.id} align="center" justify="space-between" gap={12}>
+                <Typography.Text ellipsis={{ tooltip: project.title }}>{project.title}</Typography.Text>
+                {canBind && (
+                  <Button
+                    type="link"
+                    danger
+                    size="small"
+                    onClick={() => {
+                      openBinding(viewingBoundModel, project.id);
+                      setViewingBoundModel(undefined);
+                    }}
+                    data-testid={`mzs-model-bound-project-unbind-${project.id}`}
+                  >
+                    {t("models.unbind")}
+                  </Button>
+                )}
+              </Flex>
+            ))}
+            {viewingBoundModel.bound_projects?.length === 0 && (
+              <Typography.Text type="secondary">{t("models.noBoundProjects")}</Typography.Text>
+            )}
+          </Flex>
+        </Modal>
+      )}
 
       {canManage && editing !== undefined && (
         <FormModal<ModelFormValues>
@@ -600,7 +662,7 @@ export const ModelRegistryPage = () => {
       {canBind && bindModel && (
         <Modal
           open
-          title={t("models.bindTitle")}
+          title={currentBinding ? t("models.rebindTitle") : t("models.bindTitle")}
           maskClosable={false}
           keyboard={!bindingBusy}
           closable={!bindingBusy}
@@ -621,18 +683,17 @@ export const ModelRegistryPage = () => {
               >
                 {t("models.unbind")}
               </Button>
-            ) : (
-              <Button
-                key="bind"
-                type="primary"
-                onClick={() => submitBinding(false)}
-                loading={updateBinding.isLoading}
-                disabled={projectVersion == null || !bindingQuery.isSuccess || bindingBusy || endpointRevision == null}
-                data-testid="mzs-model-bind-confirm"
-              >
-                {t("models.bindConfirm")}
-              </Button>
-            ),
+            ) : null,
+            <Button
+              key="bind"
+              type="primary"
+              onClick={() => submitBinding(false)}
+              loading={updateBinding.isLoading}
+              disabled={projectVersion == null || !bindingQuery.isSuccess || bindingBusy || endpointRevision == null}
+              data-testid="mzs-model-bind-confirm"
+            >
+              {t(currentBinding ? "models.rebindConfirm" : "models.bindConfirm")}
+            </Button>,
           ]}
         >
           <Form layout="vertical" disabled={bindingBusy}>
@@ -671,9 +732,6 @@ export const ModelRegistryPage = () => {
                 message={errorMessage(bindingQuery.error)}
                 action={<Button onClick={() => bindingQuery.refetch()}>{t("common.retry")}</Button>}
               />
-            )}
-            {currentBinding && (
-              <p data-testid="mzs-model-bind-current">{t("models.bindCurrent", { name: currentModelName })}</p>
             )}
             <Form.Item
               label={t("models.bindLabelMap")}

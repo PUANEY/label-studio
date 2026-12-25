@@ -6,7 +6,7 @@ import { usePermissions } from "../../mzs/api/hooks";
 import { LoadingState, NoPermissionState } from "../../mzs/components/StateViews";
 import { t } from "../../mzs/i18n";
 import { DataManagerPage } from "../DataManager/DataManager";
-import { SettingsPage } from "../Settings";
+import { ProjectSettingsPage } from "../../mzs/pages/Projects/ProjectSettingsPage";
 import "./Projects.prefix.css";
 
 export const ProjectsPage = () => {
@@ -40,7 +40,15 @@ ProjectsPage.routes = ({ store }) => [
     },
     pages: {
       DataManagerPage,
-      SettingsPage,
+      ProjectSettingsPage,
+      LegacySettingsRedirect: {
+        path: "/settings/:section+",
+        exact: true,
+        component: () => {
+          const { id } = useRouterParams();
+          return <Redirect to={`/projects/${id}/settings`} />;
+        },
+      },
     },
   },
 ];

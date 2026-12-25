@@ -11,8 +11,8 @@ import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } fro
 import { createPortal } from "react-dom";
 import { observer } from "mobx-react";
 import { ToastType, useToast } from "@humansignal/ui";
-import { Button, Tag } from "antd5";
-import { PackageIcon, PlayIcon, SparkleIcon } from "@phosphor-icons/react";
+import { Button, Dropdown, Tag } from "antd5";
+import { CaretDownIcon, PackageIcon, PlayIcon, SparkleIcon } from "@phosphor-icons/react";
 import { useJob, usePermissions, usePrelabelPolicy } from "../../api/hooks";
 import { mzsRequest } from "../../api";
 import type { Job } from "../../types";
@@ -45,6 +45,7 @@ interface DmView {
   availableFilters: Array<{ id: string }>;
   createFilter: () => void;
   save: (options?: { reload?: boolean; interaction?: string }) => unknown;
+  target?: string;
   isLockedByManager?: boolean;
   selected?: { snapshot?: { all?: boolean; included?: (number | string)[] } };
 }
@@ -298,12 +299,10 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle, onCreateDeliver
           focusBar &&
           createPortal(
             <Button
-              size="small"
-              look="outlined"
-              variant="neutral"
+              type="primary"
               disabled={!editorSession}
               onClick={() => setEditorDialog(editorSession)}
-              leading={<SparkleIcon size={DM_ACTION_ICON_SIZE} aria-hidden="true" />}
+              icon={<SparkleIcon size={DM_ACTION_ICON_SIZE} aria-hidden="true" />}
               data-testid="mzs-dm-editor-prelabel"
             >
               {t("dm.prelabel")}
@@ -341,6 +340,11 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle, onCreateDeliver
   }
 
   const selectedIds = getExplicitSelection(view);
+  const start = (scope: "all" | "filtered") => {
+    localStorage.setItem("dm:labelstream:mode", scope);
+    store?.startLabelStream?.();
+  };
+  const hasSelection = !!selectedIds?.length || !!view?.selected?.snapshot?.all;
   const createDelivery = () => {
     const ids = getExplicitSelection(dm.store?.currentView);
     if (canCreateDelivery && canDeliverSelection(ids)) onCreateDelivery?.(ids);
@@ -365,18 +369,52 @@ export const MzsDmBar = observer(({ dm, projectId, projectTitle, onCreateDeliver
         </div>
 
         <div className="mzs-dm-bar__actions">
-          <Button
-            size="small"
-            type="primary"
-            onClick={() => store?.startLabelStream?.()}
-            icon={<PlayIcon size={DM_ACTION_ICON_SIZE} aria-hidden="true" />}
-            data-testid="mzs-dm-start"
-          >
-            {t("dm.startLabeling")}
-          </Button>
+          {has("annotations.create") && (
+            <div className="mzs-dm-start">
+              <Button
+                type="primary"
+                disabled={view?.target === "annotations" || (!total && !hasSelection)}
+                onClick={() => start(hasSelection ? "all" : "filtered")}
+                icon={<PlayIcon size={DM_ACTION_ICON_SIZE} aria-hidden="true" />}
+                data-testid="mzs-dm-start"
+              >
+                {hasSelection ? (isZh ? "标注所选任务" : "Label selection") : t("dm.startLabeling")}
+              </Button>
+              <Dropdown
+                trigger={["click"]}
+                menu={{
+                  items: [
+                    {
+                      key: "all",
+                      label: hasSelection
+                        ? isZh
+                          ? "标注所选任务"
+                          : "Label selection"
+                        : isZh
+                          ? "标注全部任务"
+                          : "Label all tasks",
+                      onClick: () => start("all"),
+                    },
+                    {
+                      key: "filtered",
+                      label: isZh ? "按当前视图标注" : "Label tasks as displayed",
+                      disabled: !total,
+                      onClick: () => start("filtered"),
+                    },
+                  ],
+                }}
+              >
+                <Button
+                  type="primary"
+                  disabled={view?.target === "annotations" || (!project?.task_count && !total)}
+                  aria-label={isZh ? "标注范围" : "Labeling scope"}
+                  icon={<CaretDownIcon size={14} />}
+                />
+              </Dropdown>
+            </div>
+          )}
           {canRunPrelabel && (
             <Button
-              size="small"
               onClick={openPrelabel}
               icon={<SparkleIcon size={DM_ACTION_ICON_SIZE} aria-hidden="true" />}
               data-testid="mzs-dm-prelabel"

@@ -102,17 +102,18 @@ export function DeliveryCenterPage() {
 
   const columns: TableColumnsType<Delivery> = [
     { title: t("deliveries.column.number"), dataIndex: "number", width: 170, ellipsis: true },
-    { title: t("deliveries.column.name"), dataIndex: "name", ellipsis: true },
+    { title: t("deliveries.column.name"), dataIndex: "name", width: 240, ellipsis: { showTitle: true } },
     {
       title: t("deliveries.column.project"),
       width: 150,
-      ellipsis: true,
+      ellipsis: { showTitle: true },
       render: (_, item) => projectLabel(item.project_id),
     },
     {
       title: t("deliveries.column.format"),
       dataIndex: "format",
       width: 150,
+      ellipsis: { showTitle: true },
       render: (value) => <StatusTag>{value}</StatusTag>,
     },
     { title: t("deliveries.column.count"), dataIndex: "task_count", width: 78, align: "right" },
@@ -132,6 +133,7 @@ export function DeliveryCenterPage() {
       title: t("common.actions"),
       key: "actions",
       width: 186,
+      fixed: "right",
       render: (_, item) => (
         <Space size={0} wrap>
           <Button
@@ -256,7 +258,7 @@ export function DeliveryCenterPage() {
                 dataSource={deliveries.data?.results ?? []}
                 loading={deliveries.isLoading}
                 rowKey="id"
-                scroll={{ x: 1120 }}
+                scroll={{ x: 1323 }}
                 locale={{ emptyText: <EmptyState description={t("state.empty.title")} /> }}
                 pagination={{
                   current: scope.page,

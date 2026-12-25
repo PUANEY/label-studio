@@ -19,17 +19,16 @@ import {
   usePrelabelPolicy,
   usePurgePreview,
   useSubmitPurge,
+  useUpdateModelBinding,
   type useUpdatePrelabelPolicy,
 } from "../../api/hooks";
 import { ErrorState, LoadingState, NoPermissionState, useErrorMessage } from "../../components/StateViews";
 import { ProjectColorPicker } from "../../components/ProjectColor/ProjectColorPicker";
-import { ShellOverlay, StatusTag, useMzsAntApp } from "../../ui";
+import { DangerConfirm, ShellOverlay, StatusTag, useMzsAntApp } from "../../ui";
 import { Alert, Button, Card, Form, Input, Radio, Spin, Switch, Tabs } from "../../ui/antd";
 import { PrelabelPolicySection, type PrelabelPolicyDraft } from "../../features/prelabel";
 import styles from "./settings.module.css";
 import { useI18n, type I18nKey } from "../../i18n";
-import { mzsRoutes } from "../../routes";
-import { settingsTitle } from "../../../pages/Settings/titles";
 import type { Compatibility, Job, ModelBinding, ProjectDetail, PurgeKind, PurgePreview } from "../../types";
 import { parseLabels, validateLabelConfig } from "./templates";
 
@@ -418,14 +417,18 @@ const PrelabelTab = ({
   registerSave: TabProps["registerSave"];
 }) => {
   const { t } = useI18n();
+  const errorMessage = useErrorMessage();
+  const { message } = useMzsAntApp();
   const { has } = usePermissions();
   const queryClient = useQueryClient();
   const canViewModels = has("models.view");
   const canConfigure = has("projects.change") && has("prelabel.manage");
+  const canUnbindModel = has("projects.change") && canViewModels && has("models.bind");
   const canAutoAccept = canConfigure && has("prelabel.auto_accept");
   const projectId = detail.project.id;
   const policyQuery = usePrelabelPolicy(projectId);
   const modelsQuery = useModels({ page_size: 100 }, { enabled: canViewModels });
+  const updateBinding = useUpdateModelBinding();
   const { mutateAsync: checkCompatibility } = useCheckCompatibility();
   const binding = canViewModels ? detail.model_binding : null;
   const labelConfig = detail.project.label_config;
@@ -437,10 +440,47 @@ const PrelabelTab = ({
     result: Compatibility | null;
   }>();
   const [checkAttempt, retryCheck] = useState(0);
+  const [unbindConfirm, setUnbindConfirm] = useState(false);
+  const [unbindError, setUnbindError] = useState<unknown>();
+  const [revalidateError, setRevalidateError] = useState<unknown>();
+  const [revalidating, setRevalidating] = useState(false);
   const policy = policyQuery.data ?? detail.prelabel_policy;
+  const boundModelName = modelsQuery.data?.results.find((model) => model.id === binding?.model_id)?.name;
   const value = { ...(edit?.value ?? policy), model_id: binding?.model_id ?? null };
   const disabled = !canConfigure || !policyQuery.data || updatePolicy.isLoading || versionConflict;
   const currentCheck = check?.binding === binding && check?.labelConfig === labelConfig ? check : undefined;
+
+  const revalidateBinding = async () => {
+    if (!binding || !canUnbindModel || revalidating) return;
+    setRevalidateError(undefined);
+    setRevalidating(true);
+    try {
+      const result = await checkCompatibility({
+        id: binding.model_id,
+        projectId,
+        labelMap: binding.label_map ?? {},
+      });
+      setCheck({ binding, labelConfig, result });
+      if (!result.compatible || result.endpoint_revision !== binding.endpoint_revision) {
+        setRevalidateError(
+          new Error(result.issues?.[0]?.message ?? t("error.MODEL_REVISION_CHANGED")),
+        );
+        return;
+      }
+      await updateBinding.mutateAsync({
+        id: projectId,
+        projectVersion: detail.project.version,
+        modelId: binding.model_id,
+        labelMap: binding.label_map ?? {},
+        expectedEndpointRevision: result.endpoint_revision,
+      });
+      message.success(t("settings.prelabel.revalidated"));
+    } catch (error) {
+      setRevalidateError(error);
+    } finally {
+      setRevalidating(false);
+    }
+  };
 
   useEffect(() => {
     if (!canConfigure || !binding || binding.requires_revalidation) return;
@@ -539,6 +579,67 @@ const PrelabelTab = ({
         canAutoAccept={canAutoAccept}
         enableBlockedReason={enableBlockedReason}
       />
+      {canViewModels && binding && (
+        <Card size="small" title={t("settings.prelabel.boundModel")} data-testid="mzs-settings-bound-model">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span>{boundModelName ?? `#${binding.model_id}`}</span>
+            {canUnbindModel && (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  onClick={() => void revalidateBinding()}
+                  loading={revalidating}
+                  disabled={revalidating || updateBinding.isLoading}
+                  data-testid="mzs-settings-revalidate-binding"
+                >
+                  {t("settings.prelabel.revalidate")}
+                </Button>
+                <Button
+                  danger
+                  onClick={() => {
+                    setUnbindError(undefined);
+                    setUnbindConfirm(true);
+                  }}
+                  data-testid="mzs-settings-unbind-model"
+                >
+                  {t("models.unbind")}
+                </Button>
+              </div>
+            )}
+          </div>
+        </Card>
+      )}
+      {revalidateError && (
+        <Alert type="error" showIcon message={errorMessage(revalidateError)} data-testid="mzs-settings-revalidate-error" />
+      )}
+      {unbindError && <Alert type="error" showIcon message={errorMessage(unbindError)} />}
+      {canUnbindModel && binding && (
+        <DangerConfirm
+          open={unbindConfirm}
+          title={t("models.unbindTitle")}
+          confirmText={t("models.unbind")}
+          cancelText={t("common.cancel")}
+          loading={updateBinding.isLoading}
+          onCancel={() => setUnbindConfirm(false)}
+          onConfirm={async () => {
+            setUnbindError(undefined);
+            try {
+              await updateBinding.mutateAsync({
+                id: projectId,
+                projectVersion: detail.project.version,
+                modelId: null,
+              });
+              setUnbindConfirm(false);
+            } catch (error) {
+              setUnbindError(error);
+            }
+          }}
+        >
+          {t("models.unbindConfirm", {
+            model: boundModelName ?? `#${binding.model_id}`,
+            project: detail.project.title,
+          })}
+        </DangerConfirm>
+      )}
       {currentCheck?.result === null && (
         <Button
           onClick={() => {
@@ -782,24 +883,6 @@ export const ProjectSettingsContent = ({ controller }: { controller: ProjectSett
         }))}
       />
       {controller.saveError && !controller.pending && <Alert type="error" showIcon message={controller.saveError} />}
-      {!controller.saving && !controller.pending && (
-        <div className="flex flex-wrap gap-base">
-          {access.data?.permissions.includes("storages.manage") && (
-            <Link
-              to={mzsRoutes.projectSettings(detail.project.id, "storage")}
-              data-testid="mzs-settings-native-storage"
-            >
-              {settingsTitle("Cloud Storage")}
-            </Link>
-          )}
-          <Link
-            to={mzsRoutes.projectSettings(detail.project.id, "webhooks")}
-            data-testid="mzs-settings-native-webhooks"
-          >
-            {settingsTitle("Webhooks")}
-          </Link>
-        </div>
-      )}
     </Form>
   );
 };

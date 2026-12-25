@@ -27,6 +27,7 @@ const summaryInjector = inject(({ store }) => {
   const { project, taskStore } = store;
 
   return {
+    showCounts: !store.SDK?.hasInterface?.("mzsFocus"),
     totalTasks: project?.task_count ?? project?.task_number ?? 0,
     totalFoundTasks: taskStore?.total ?? 0,
     totalAnnotations: taskStore?.totalAnnotations ?? 0,
@@ -55,20 +56,22 @@ const ProjectSummary = summaryInjector((props) => {
           <Spinner size="small" />
         </Space>
       )}
-      <span style={{ display: "flex", alignItems: "center", fontSize: 12 }}>
-        <Space size="compact">
-          <span>
-            {t("dm.summary.tasks")}: <span title={t("dm.toolbar.filtered_tasks")}>{props.totalFoundTasks}</span> /{" "}
-            <span title={t("dm.toolbar.total_tasks_in_project")}>{props.totalTasks}</span>
-          </span>
-          <span>
-            {t("dm.summary.submitted_annotations")}: {props.totalAnnotations}
-          </span>
-          <span>
-            {t("dm.summary.predictions")}: {props.totalPredictions}
-          </span>
-        </Space>
-      </span>
+      {props.showCounts && (
+        <span style={{ display: "flex", alignItems: "center", fontSize: 12 }}>
+          <Space size="compact">
+            <span>
+              {t("dm.summary.tasks")}: <span title={t("dm.toolbar.filtered_tasks")}>{props.totalFoundTasks}</span> /{" "}
+              <span title={t("dm.toolbar.total_tasks_in_project")}>{props.totalTasks}</span>
+            </span>
+            <span>
+              {t("dm.summary.submitted_annotations")}: {props.totalAnnotations}
+            </span>
+            <span>
+              {t("dm.summary.predictions")}: {props.totalPredictions}
+            </span>
+          </Space>
+        </span>
+      )}
     </Space>
   );
 });

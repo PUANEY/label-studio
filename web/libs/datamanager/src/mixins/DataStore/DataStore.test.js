@@ -50,7 +50,7 @@ describe("DataStore.clear (FIT-2376)", () => {
 
     dataStore.clear();
 
-    // Mimics Table.jsx: Spinner when isLoading && total === 0; EmptyState when total === 0 alone
+    // Mimics Table.jsx: loading skeleton when isLoading && total === 0; EmptyState when total === 0 alone
     expect(dataStore.total).toBe(0);
     expect(dataStore.list).toHaveLength(0);
     expect(dataStore.loading).toBe(true);
@@ -113,6 +113,42 @@ describe("DataStore.fetch debounce (FIT-2914)", () => {
 
     expect(calls).toHaveLength(2);
     expect(calls[1] - secondStarted).toBeGreaterThanOrEqual(140);
+  });
+
+  it("keeps a quick-filter refresh loading and ignores an older in-flight response", async () => {
+    const pending = [];
+    const RaceRoot = types
+      .model({
+        dataStore: types.optional(TestStore, {}),
+        viewsStore: types.optional(types.model({ selected: types.maybeNull(types.frozen()) }), {}),
+        SDK: types.optional(types.frozen(), { invoke() {} }),
+        API: types.optional(types.frozen(), { getSettingsByMethodName() {} }),
+      })
+      .actions(() => ({
+        apiCall() {
+          return new Promise((resolve) => pending.push(resolve));
+        },
+      }));
+    root = RaceRoot.create({ dataStore: { list: [{ id: 1 }], total: 1 } });
+
+    const oldFilter = root.dataStore.fetch({ id: 7, reload: true, interaction: "filter" });
+    expect(pending).toHaveLength(1);
+    const nextFilter = root.dataStore.fetch({ id: 7, reload: true, interaction: "filter" });
+    expect(root.dataStore.loading).toBe(true);
+
+    pending[0]({ total: 0, tasks: [] });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(root.dataStore.total).toBe(1);
+    expect(root.dataStore.list.map((item) => item.id)).toEqual([1]);
+    expect(root.dataStore.loading).toBe(true);
+
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    expect(pending).toHaveLength(2);
+    pending[1]({ total: 2, tasks: [{ id: 2 }] });
+    await Promise.all([oldFilter, nextFilter]);
+    expect(root.dataStore.total).toBe(2);
+    expect(root.dataStore.list.map((item) => item.id)).toEqual([2]);
+    expect(root.dataStore.loading).toBe(false);
   });
 });
 

@@ -1065,7 +1065,10 @@ export default observer(
 
       if (getRoot(item).settings.fullscreen === false) {
         containerStyle.maxWidth = item.maxwidth;
-        containerStyle.maxHeight = item.maxheight;
+        containerStyle.maxHeight =
+          item.maxheight === "calc(100vh - 194px)"
+            ? "var(--mzs-classification-height, calc(100vh - 194px))"
+            : item.maxheight;
         containerStyle.width = item.width;
         containerStyle.height = item.height;
       }

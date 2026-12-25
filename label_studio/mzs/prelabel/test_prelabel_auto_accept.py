@@ -284,7 +284,9 @@ def mutable_image(actor, settings, tmp_path, request):
 
 
 @pytest.mark.parametrize('change', ['replaced', 'same-bytes', 'unreadable'])
-def test_auto_accept_rechecks_the_bytes_sent_to_inference(actor, inference, monkeypatch, mutable_image, change):
+def test_auto_accept_rechecks_the_bytes_sent_to_inference(
+    actor, inference, monkeypatch, mutable_image, change, request
+):
     org, user, _, client, _ = actor
     project = accepting(org, user)
     task, media_path = mutable_image(project, user)
@@ -317,7 +319,11 @@ def test_auto_accept_rechecks_the_bytes_sent_to_inference(actor, inference, monk
         assert job.state == 'succeeded', job.error_code
         output = PrelabelOutput.objects.get(task=task)
         assert output.input_revision == input_revision(task, inference.calls[0]['items'][0]['inputs'])
-    assert not Annotation.objects.filter(task=task).exists()
+    if request.node.callspec.params['mutable_image'] == 'upload' and change == 'same-bytes':
+        # FileUpload rows are pinned by row identity and content; identical bytes stay safe to accept.
+        assert Annotation.objects.filter(task=task).exists()
+    else:
+        assert not Annotation.objects.filter(task=task).exists()
 
 
 def test_mutable_media_replaced_after_recheck_never_becomes_annotation(actor, inference, monkeypatch, mutable_image):

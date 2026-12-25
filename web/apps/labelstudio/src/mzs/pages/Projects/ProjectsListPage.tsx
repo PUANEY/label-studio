@@ -135,8 +135,8 @@ export const ProjectsListPage = () => {
     {
       title: t("projects.column.name"),
       dataIndex: "title",
-      width: 190,
-      ellipsis: true,
+      width: 220,
+      ellipsis: { showTitle: true },
       render: (title, project) => (
         <div className="flex items-center gap-2 min-w-0">
           <ProjectColorDot color={project.color} />
@@ -155,27 +155,28 @@ export const ProjectsListPage = () => {
     {
       title: t("projects.column.description"),
       dataIndex: "description",
-      ellipsis: true,
+      width: 260,
+      ellipsis: { showTitle: true },
       render: (description) => description || "—",
     },
     { title: t("projects.column.total"), dataIndex: "total", width: 85, render: formatNumber },
     {
       title: t("projects.column.progress"),
       key: "progress",
-      width: 150,
+      width: 160,
       render: (_, project) => <ProgressCell {...project} />,
     },
     {
       title: t("home.table.status"),
       dataIndex: "status",
-      width: 95,
+      width: 105,
       render: (status: ProjectStatus) => <StatusBadge status={status} />,
     },
     {
       title: t("projects.column.creator"),
       dataIndex: "creator",
-      width: 105,
-      ellipsis: true,
+      width: 130,
+      ellipsis: { showTitle: true },
       render: (creator) => creator?.display_name ?? "—",
     },
     {
@@ -188,6 +189,7 @@ export const ProjectsListPage = () => {
       title: t("common.actions"),
       key: "actions",
       width: 235,
+      fixed: "right",
       render: (_, project) => (
         <Space size={4} wrap>
           <Button
@@ -249,7 +251,7 @@ export const ProjectsListPage = () => {
           <FilterBar label={t("projects.title")}>
             <Input
               allowClear
-              style={{ width: 200 }}
+              style={{ width: 260 }}
               aria-label={t("projects.search")}
               value={query}
               placeholder={t("projects.search")}
@@ -280,7 +282,7 @@ export const ProjectsListPage = () => {
                 dataSource={data?.results ?? []}
                 columns={columns}
                 loading={projectsQuery.isFetching}
-                scroll={{ x: 1100 }}
+                scroll={{ x: 1335 }}
                 locale={{
                   emptyText: (
                     <EmptyState
