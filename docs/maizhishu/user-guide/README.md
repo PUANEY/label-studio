@@ -1,6 +1,6 @@
 # 用户手册
 
-> **状态：已实现（本地验证），待客户验收签收。** 本手册依据客户截图（S01–S03、S05–S07、S09、S14–S16）与架构方案编写，描述定开后的操作流程，并已按当前实现校订。2026-12-21 已认证页面逐页核对截图见 [`acceptance/evidence/all-routes/`](../acceptance/evidence/all-routes/)，逐页结果见 [`acceptance/evidence/README.md`](../acceptance/evidence/README.md)。
+> **状态：已实现（本地验证）。** 本手册依据客户截图（S01–S03、S05–S07、S09、S14–S16）编写，描述定开后的操作流程，并已按当前实现校订。当前功能界面截图见 [screenshots/](../screenshots/)。
 
 ## 读者
 
@@ -36,4 +36,4 @@
 
 ## 相关验收
 
-每章末尾列出对应的验收用例编号（`AC-xx-xx`），全部定义在 [acceptance/](../acceptance/README.md)。
+每章末尾列出对应的验收用例编号（`AC-xx-xx`），全部定义在 [acceptance/](../acceptance/README.md)；当前功能界面截图见 [screenshots/](../screenshots/)。

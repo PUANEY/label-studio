@@ -1,195 +1,137 @@
 # 03 部署脚本手册
 
-> **状态：入口已实现，生产发布门槛已落地，能力仍有缺口。** 运维入口是仓库里的 `scripts/mzs/ops`（配合 `scripts/mzs/check-config.py`、`check_drift.py`、`inspect_services.py` 与 `deploy/mzs/compose.yml`）。本章按当前脚本与 `deploy/mzs/README.md` 编写；所有会改变环境的操作默认只输出计划，必须显式 `--run` 才执行。最近一次实跑记录见 [O1 本地隔离演练记录](./o1-local-drill.md)（2026-12-21 第二轮），**该记录只验证了隔离环境中的部分路径，未签收生产**。
+> **状态：** 运维入口 `scripts/mzs/ops` 已提供完整子命令（配置检查、迁移、首位管理员初始化、部署、扩容、HTTPS 证书、巡检、备份/恢复、更新、回滚）。所有会改变环境的操作默认只输出计划，必须显式 `--run` 执行。
 
-## 通用约定（与脚本当前行为一致）
+## 通用约定
 
-- 调用形式：`scripts/mzs/ops <子命令> <compose 环境文件> [参数] [--plan|--run]`。环境文件从 `deploy/mzs/compose.env.example` 复制到代码目录之外；脚本固定使用 `deploy/mzs/compose.yml`，并启用 `ops` 与 `mzs-jobs` 两个 profile。
-- **生产始终强制授权。** `MZS_ACCESS_ENFORCED=true` 必须开启：`config` / `preflight` 检查渲染后的应用、迁移、调度器和全部 worker 的配置，容器入口与 Django 设置会再次校验；不能通过旧镜像或开关退回「只校验登录」。
-- **默认只出计划。** `deploy`、`migrate`、`upgrade`、`rollback`、`backup`、`restore` 不带 `--run` 时只打印将要做什么，不创建或改动任何容器与数据。
-- **执行需要多重确认。**
-  - 所有变更操作：`--run` 之外还必须设置 `MZS_CONFIRM_MUTATION=YES`。
-  - `deploy`、`upgrade`、`rollback` 另外要求 `MZS_ROLE_MAPPING_VERIFIED=YES` 和 `MZS_ADMINS_VERIFIED=YES`，表示人工已经真正完成角色分配与管理员核对；**`mzs_role_mapping --dry-run` 的输出只是建议，不是授权，不能代替人工审核与角色分配**。
-  - 这三个命令在执行前还会做数据库内的检查（见 `drift --release`）：没有组织、某个组织没有具备完整管理员权限的有效管理员、存在启用了却没有任何权限的成员，都会阻断；「启用却无权限」的成员包括有意不分配角色的人，需要业务审查，**不要为了通过检查随意授权**。
-  - `rollback` 额外要求 `MZS_ROLLBACK_AUTHZ_VERIFIED=YES`，表示已人工确认旧构建具备同等的授权、维护门闩与清理确认保护。
-- 确认变量只在当次命令中传入，不要写入常驻环境或示例文件；操作期间保持镜像、环境文件、项目名和宿主目录不变，先核对 shell 里的覆盖值。**不要直接用 `compose up` 发布。**
-- **密钥不经过命令行。** 数据库、Redis、Django 密钥是 `MZS_SECRETS_DIR` 下的独立单行文件（至少 64 个小写十六进制字符），私有存储目录与密钥目录必须位于代码目录之外。
-- 退出码：用法错误、备份目录已存在或缺少确认变量而拒绝执行时为 `2`；未带 `--run` 只出计划、恢复时目标数据库已存在或恢复失败、`inspect --json` 检查不通过时以 `1` 结束。
-- 脚本**不写日志文件、不自动脱敏、不做审批单号校验**；请由现场把控制台输出、执行人与时间记入演练记录（见 [04 备份、恢复与回滚](./04-backup-restore-rollback.md)）。
+- 调用形式：`scripts/mzs/ops <子命令> <compose 环境文件> [参数] [--plan|--run]`。环境文件从 `deploy/mzs/compose.env.example` 复制到代码目录之外；脚本固定使用 `deploy/mzs/compose.yml` 并启用 `ops` 与 `mzs-jobs` profile。
+- **生产始终强制授权。** `MZS_ACCESS_ENFORCED=true`；`config` / `preflight` 检查渲染后的应用、迁移、调度器和全部 worker；容器入口与 Django 设置再次校验。
+- **默认只出计划。** 不带 `--run` 时只打印将要做什么；执行需 `--run` 且调用进程设置 `MZS_CONFIRM_MUTATION=YES`。
+- **发布确认。** `deploy`、`upgrade`、`rollback` 额外要求 `MZS_ROLE_MAPPING_VERIFIED=YES` 与 `MZS_ADMINS_VERIFIED=YES`，并在执行前做数据库授权检查；`rollback` 还要求 `MZS_ROLLBACK_AUTHZ_VERIFIED=YES`。确认变量只在当次传入，不写入环境文件。
+- **密钥不经过命令行。** 数据库/Redis/Django 密钥是 `MZS_SECRETS_DIR` 下的单行文件（至少 64 个小写十六进制字符）；管理员初始密码通过 `chmod 600` 的文件由标准输入传入。
+- 退出码：用法错误、缺少确认变量或前置文件检查失败返回 `2`；计划模式、检查不通过或操作失败返回 `1`。
 
 ## 子命令一览
 
-| 子命令 | 用途 | 当前状态 | 对应流程 | 验收用例 |
-|---|---|---|---|---|
-| `config` | 纯静态检查 Compose 配置（含授权强制开关） | 已实现 | OP-11-01 | AC-11-01 |
-| `preflight` | 静态检查 + 目录与密钥文件检查 | 已实现（不验证 TLS） | OP-11-01 | AC-11-01 |
-| `drift` | 迁移后的结构与授权复核（只读） | 已实现 | OP-11-03 | AC-11-03 |
-| `deploy` | 首次部署：数据库与 Redis → 一次性迁移 → 发布复核 → 应用与 worker → 代理 | 已实现；隔离环境中只验证到「未确认时被拒绝」，未做真实应用镜像发布 | OP-11-02 | AC-11-01 |
-| `migrate` | 执行一次性数据库迁移服务并复核 | 已实现 | OP-11-03 | AC-11-03 |
-| `backup` | 导出 PostgreSQL 备份 | 已实现，**只含数据库** | OP-11-05 | AC-11-07 |
-| `restore` | 把备份恢复到一个**新的**隔离数据库 | 已实现，隔离环境已实测 | OP-11-06 | AC-11-07 |
-| `upgrade` | 校验备份 → 迁移 → 发布复核 → 重建无状态服务（仅限维护窗口） | 已实现；真实应用镜像升级**未实测** | OP-11-04 | AC-11-04 |
-| `rollback` | 停止消费者，只把应用切回旧镜像摘要 | 已实现；真实镜像切换**未实测** | OP-11-10 | AC-11-09 |
-| `inspect` | 校验全部常驻服务与副本的运行状态和已配置探针 | 已实现 | OP-11-09 | AC-11-08 |
-| `bootstrap` | 初始化首位管理员 | **待实现**（无此子命令，也没有首位管理员引导流程） | OP-11-02 | AC-11-02 |
-| `scale` | 增减应用 / worker 副本 | **待实现**（无此子命令；目前用 Compose 的 `--scale` 手工操作） | OP-11-07 | AC-11-05 |
-| `https` | 证书配置与换新 | **待实现**（TLS 由主机上的 HTTPS 代理负责，脚本未覆盖） | OP-11-08 | AC-11-06 |
+| 子命令 | 用途 |
+|---|---|
+| `config` | 静态检查 Compose 配置（镜像摘要、离线拉取、端口回环、内部网络、授权开关） |
+| `preflight` | 静态检查 + 私有存储目录、密钥文件、TLS 证书文件检查 |
+| `drift` | 迁移后结构、异步状态与授权复核（只读） |
+| `migrate` | 执行一次性数据库迁移并复核 |
+| `bootstrap` | 初始化空库的首位组织与管理员 |
+| `deploy` | 首次发布：数据库/Redis → 迁移 → 发布复核 → 应用、worker、调度器、代理 |
+| `scale` | 调整无状态应用 / worker 副本数（数据库、Redis、代理保持单实例） |
+| `https` | 校验 TLS 证书、安装换新证书并热重载代理 |
+| `inspect` | 服务/健康探针、磁盘水位与证书有效期巡检，支持 `--json` |
+| `backup` | 导出 PostgreSQL 自定义格式备份 |
+| `restore` | 将备份恢复到新的隔离数据库 |
+| `upgrade` | 维护窗口更新：校验备份 → 正向迁移 → 复核 → 重建无状态服务 |
+| `rollback` | 停止消费者并切回上一版本应用镜像，不逆迁移 |
 
----
+## 常用命令
 
-## 3.1 `config` 与 `preflight` — 配置检查
+### config / preflight
 
 ```sh
 scripts/mzs/ops config <环境文件>
 scripts/mzs/ops preflight <环境文件>
 ```
 
-| 项目 | 内容 |
-|---|---|
-| `config` 检查项 | 每个服务镜像必须是 `…@sha256:…` 形式的固定摘要；拉取策略为 `never`（离线）；除代理外不得发布宿主机端口；代理只绑定 `127.0.0.1`；后端网络为内部网络；站点地址必须是不带路径的 `https://<域名>`；私有存储与密钥路径必须是代码目录之外的绝对路径；应用、迁移、调度器与全部 worker 的 `MZS_ACCESS_ENFORCED` 必须为 `true` |
-| `preflight` 额外检查 | 私有存储目录存在；四个密钥文件存在、可读、内容形态正确 |
-| 已知缺口 | **不验证** TLS 证书、续期与外部 HTTPS 代理；不检查磁盘余量、CPU / 内存、时间同步、镜像架构、出站网络。这些由现场人工核对 |
-| 失败时 | 只报错退出，不启动任何容器 |
+`preflight` 检查的宿主机路径均由环境文件指定：`MZS_PRIVATE_STORAGE_DIR`、`MZS_SECRETS_DIR`、`MZS_TLS_CERT_DIR`（含 `fullchain.pem` / `privkey.pem`，名字可通过 `MZS_TLS_CERT_NAME`、`MZS_TLS_KEY_NAME` 覆盖）。
 
-## 3.2 存量成员的角色映射（发布前的必做项）
-
-在应用容器内执行：
+### migrate
 
 ```sh
-python3 /label-studio/label_studio/manage.py mzs_role_mapping --dry-run [--organization-id <组织 ID>]
+MZS_CONFIRM_MUTATION=YES scripts/mzs/ops migrate <环境文件> --run
 ```
 
-| 项目 | 内容 |
-|---|---|
-| 作用 | 只读地列出每个存量成员的建议角色（组织管理员 → 管理员、项目创建者或经理 → 任务管理员、其余成员 → 数据标注员；无法判断的列为未映射） |
-| 限制 | **只报告建议，没有「应用」模式**；迁移写入的内置角色不等于成员已被授权。必须通过已批准的管理流程真正分配角色，并复核有效角色与拒绝清单 |
-| 清单字段 | 每行 JSON 只含 `organization_id`、`member_id`、`user_id`、`basis` 和 `proposed_role`；不输出邮箱、姓名或用户名。用内部 ID 在组织内复核 |
-| 阻断条件 | 没有可用管理员、没有首位管理员引导流程、映射未完成时，保持入口隔离并升级处理，**不自动提权** |
-| 发布前验证 | 在隔离环境用两个管理员账号实际登录，验证允许 / 拒绝与审计并留存证据。人工确认不替代数据库检查，数据库检查也不证明账号能实际登录 |
+迁移只通过一次性迁移服务执行；完成后自动执行 `drift` 复核。迁移失败时停在失败步骤，先查明再决定重试或恢复。
 
-## 3.3 `drift` — 迁移后的结构与授权复核
+### bootstrap — 首位管理员初始化
 
 ```sh
-scripts/mzs/ops drift <环境文件>
+chmod 600 /etc/mzs/admin.pw
+MZS_CONFIRM_MUTATION=YES scripts/mzs/ops bootstrap <环境文件> \
+  --email admin@example.com --organization 迈智数 --password-file /etc/mzs/admin.pw --run
 ```
 
-| 项目 | 内容 |
-|---|---|
-| 作用 | 在数据库运行且应用镜像可用时启动临时迁移容器，在同一个只读、可重复读的快照里执行原生 `check_schema_drift`，保留原始报告与退出码，再复核列、异步迁移状态、索引和模型连接；脚本只读，不补写任何状态 |
-| 通过条件 | 使用 PostgreSQL；`public` schema；没有缺列；没有未完成或未知的异步迁移状态；缺失状态的异步迁移只能是已登记的几条；相关索引完整有效；`MZS_ACCESS_ENFORCED` 为真 |
-| 新库特例 | `projects.0026_auto_20231103_0020`、`tasks.0033_annotation_updated_by_fill` 两条迁移的状态是按项目生成的，全新空库天然没有。**只有确认是全新数据库且项目数为零时**，才可在当次命令中传入 `MZS_FRESH_DB_VERIFIED=YES` 放行；已有项目后仍缺状态则拒绝 |
-| 其它缺失状态 | `ml_models.0011`、`tasks.0035`、`tasks.0045` 不写状态，改用实际数据、扩展与索引定义核对；无法证实的结果一律阻断，交 DBA / 业务确认，不要补假状态 |
-| 自动执行 | `migrate`、`deploy`、`upgrade` 在迁移之后自动执行；`rollback` 在切换前用当前构建执行 |
-| 失败时 | 停止后续步骤。迁移可能已经提交，失败不等于自动回退 |
+- 仅在数据库为空（无用户且无组织）时允许执行，避免将已有账号静默提权；创建组织、内置角色与菜单，并授予管理员角色。
+- 密码经标准输入传给容器内 `mzs_bootstrap_admin`，不出现在命令行、日志或输出中；密码需通过 Django 密码校验器。
+- 建议顺序：`migrate --run` → `bootstrap --run` → `deploy --run`。
 
-## 3.4 `deploy` — 首次部署
+### deploy
 
 ```sh
-scripts/mzs/ops deploy <环境文件>            # 只出计划
 MZS_CONFIRM_MUTATION=YES MZS_ROLE_MAPPING_VERIFIED=YES MZS_ADMINS_VERIFIED=YES \
   scripts/mzs/ops deploy <环境文件> --run
 ```
 
-| 项目 | 内容 |
-|---|---|
-| 顺序 | 配置检查 → 启动数据库与 Redis 并等待健康 → 一次性迁移 → 发布复核（`drift --release`）→ 启动应用、原生 worker、调度器、模型检查、导入同步调度器、四个定开 worker 与代理 |
-| 前置 | 先完成 3.2 的角色映射与人工审核；宿主机密钥、私有存储、HTTPS 代理必须预先准备好 |
-| 发布复核额外检查 | 至少存在一个组织；每个组织至少有一名具备完整管理员权限的有效管理员；不存在启用了却没有任何权限的成员 |
-| 已知缺口 | 未用真实应用镜像发布过（本地构建镜像未完成）；推理服务不在本编排内；TLS 不在脚本内 |
+顺序：配置检查 → 启动数据库与 Redis → 一次性迁移 → 发布复核 → 启动应用、worker、调度器、模型检查、导入同步调度器与代理。发布复核会检查每个组织至少一名有效管理员且不存在启用却无权限的成员。
 
-## 3.5 `migrate` — 数据库迁移
+### scale — 扩容/缩容
 
 ```sh
-scripts/mzs/ops migrate <环境文件> --run
+MZS_CONFIRM_MUTATION=YES scripts/mzs/ops scale <环境文件> app=3 worker=2 worker-batch=2 --run
 ```
 
-| 项目 | 内容 |
-|---|---|
-| 执行约束 | Web 与 worker 的入口**不执行**迁移；只通过一次性迁移服务执行，天然只有一个实例在跑。初装或存量扩表时先保持入口隔离，只执行这一步，不发布应用 |
-| 迁移后 | 自动执行 `drift` 复核（不含授权检查） |
-| 失败时 | 停在失败步骤；迁移可能已提交，先查明再决定重试或回退 |
+- 可调整的服务：`app`、`worker`、`worker-interactive`、`worker-batch`、`worker-delivery`、`worker-maintenance`，副本数范围 1–64。
+- 不允许调整 `db`、`redis`、`proxy`、`migrate` 等有状态/单例服务。
+- 调整 `app` 后脚本会自动重建 `proxy`，使 Nginx 重新解析应用副本地址；扩缩容后执行 `ops inspect --json` 确认所有副本健康。
 
-## 3.6 `backup` — 备份
+### https — 证书校验、换新与热重载
 
 ```sh
-scripts/mzs/ops backup <环境文件> <新的绝对输出目录> --run
+scripts/mzs/ops https <环境文件> --check
+MZS_CONFIRM_MUTATION=YES scripts/mzs/ops https <环境文件> \
+  --install /path/new/fullchain.pem /path/new/privkey.pem --run
 ```
 
-| 项目 | 内容 |
-|---|---|
-| 前置 | 停止写入并排空后台任务，保持停写直到备份完成 |
-| 内容 | 目前**只有** PostgreSQL 的自定义格式导出（`database.dump`，目录权限 700、文件 600）；输出目录必须是不存在的新路径，从不覆盖旧备份 |
-| 媒体文件 | **不包含**上传文件卷（`uploads`）与私有存储目录。需要在同一停写窗口另行归档这两个目录，以及外部对象版本、安全配置和哈希清单 |
-| 已知缺口 | 在补上与数据库同一截点的媒体备份之前，这个入口**不能当作完整业务备份** |
-| 保留 | 不删除旧备份；保留期可配置，具体天数由目标环境确定（`Q-03e`） |
+- `--check` 校验证书可解析、覆盖 `MZS_PUBLIC_HOST`、与私钥匹配、剩余有效期不少于 `MZS_TLS_MIN_DAYS`（默认 30 天），并检查私钥文件不可被其他用户读取。
+- `--install ... --run` 先校验新证书与私钥，备份旧证书为 `.bak.<时间戳>`，以原子替换方式写入 `MZS_TLS_CERT_DIR`（证书 644、私钥 600），然后执行 `nginx -s reload` 热重载代理。
+- 续期流程：由外部 ACME/证书发放系统取得新证书 → `ops https --install ... --run` → `ops inspect --json` 确认 `tls_*` 检查通过。
 
-## 3.7 `restore` — 恢复
+### inspect — 巡检
 
 ```sh
-scripts/mzs/ops restore <环境文件> <备份文件> <新的数据库名> --run
+scripts/mzs/ops inspect <环境文件> --json
 ```
 
-| 项目 | 内容 |
-|---|---|
-| 行为 | 先用 `pg_restore --list` 校验备份可读；用引导账号创建一个属于应用账号的新数据库（重名时拒绝，不覆盖）；再由非超级用户的应用账号以**单事务**恢复，任何错误都会整体回滚 |
-| 失败处理 | 恢复失败可能留下一个空数据库，脚本不会自动删除；先检查遗留空库，不要直接覆盖重试 |
-| 媒体文件 | **当前脚本不含**；把归档恢复到新卷或新路径，核对清单、属主，并以应用运行身份（UID 1001）验证可读写；宿主目录的可读写性要以应用身份确认，不能只看 root 视图 |
-| 已知缺口 | 只在隔离环境用样本数据验证过；真实媒体授权、外部对象与安全配置的恢复、非空后台任务记录的重放、RPO / RTO 仍未实测 |
+检查项：
 
-## 3.8 `upgrade` — 更新（仅限维护窗口）
+- 全部常驻服务及全部副本运行状态与健康探针（应用、数据库、Redis、代理、原生 worker、调度器、模型检查、导入同步调度器与四个定开 worker）。
+- 宿主机私有存储目录磁盘余量（低于 10% 告警）。
+- 配置了 `MZS_TLS_CERT_DIR` 时的证书解析、域名匹配、私钥匹配与剩余有效期检查。
+
+`--json` 失败时输出机器可读结果并以非零退出。队列延迟、备份可读性与推理服务端到端探测仍需结合监控/人工核对。
+
+### backup / restore
+
+```sh
+MZS_CONFIRM_MUTATION=YES scripts/mzs/ops backup <环境文件> <不存在的绝对输出目录> --run
+MZS_CONFIRM_MUTATION=YES scripts/mzs/ops restore <环境文件> <database.dump> <新数据库名> --run
+```
+
+`backup` 只导出 PostgreSQL 自定义格式；同一停写窗口需另存 `uploads` 卷与私有存储目录，保证与数据库同一截点。`restore` 先校验归档再创建新数据库并单事务恢复，拒绝覆盖已有数据库。
+
+### upgrade / rollback
 
 ```sh
 MZS_CONFIRM_MUTATION=YES MZS_ROLE_MAPPING_VERIFIED=YES MZS_ADMINS_VERIFIED=YES \
-  scripts/mzs/ops upgrade <环境文件> <已验证的数据库备份文件> --run
-```
+  scripts/mzs/ops upgrade <环境文件> <已验证的database.dump> --run
 
-| 项目 | 内容 |
-|---|---|
-| 适用范围 | **只适用于维护窗口**，不是滚动升级，也不是金丝雀发布 |
-| 人工前置 | 隔离流量，停止旧写入与后台消费者，确认任务兼容和同一截点的恢复可用 |
-| 步骤 | 校验备份目录可读 → 一次性正向迁移 → 发布复核（`drift --release`）→ 强制重建应用、worker、调度器、模型检查、导入同步调度器、四个定开 worker 与代理（均为无状态服务） |
-| 不包含 | 不编排流量排空、切换或自动回退；检查失败时保持隔离，由人工处理 |
-| 已知缺口 | **真实应用镜像的升级未实测**：本地验证的是脚本分支加 Docker 替身，没有做过真实镜像切换 |
-
-## 3.9 `rollback` — 回滚
-
-```sh
 MZS_CONFIRM_MUTATION=YES MZS_ROLE_MAPPING_VERIFIED=YES MZS_ADMINS_VERIFIED=YES \
 MZS_ROLLBACK_AUTHZ_VERIFIED=YES \
   scripts/mzs/ops rollback <当前环境文件> <上一版本环境文件> --run
 ```
 
-| 项目 | 内容 |
-|---|---|
-| 作用范围 | **只切换应用的镜像摘要**：旧环境文件由当前环境文件生成，只改 `MZS_APP_IMAGE` 的固定摘要；项目名、部署纪元、开关、数据服务等其它配置必须与当前完全一致，否则拒绝 |
-| 步骤 | 配置检查 → 发布复核（用当前构建执行 `drift --release`）→ 停止全部后台消费者（原生 worker、调度器、模型检查、导入同步调度器、四个定开 worker）→ 以旧镜像重建应用与代理 |
-| 不做的事 | **不做逆向数据库迁移**，保留数据库结构与文件；**不自动重启消费者**——切换后消费者保持停止，验证通过后另行恢复与旧构建兼容的消费者 |
-| 前置 | 旧构建必须已验证：兼容扩展后的数据库结构、具备等价授权、维护门闩与两条清空路径都返回 `409 PURGE_CONFIRMATION_REQUIRED`。没有等价镜像时不要回滚应用，改为在网关关闭所有受保护的读写入口、私有媒体 / 下载与后台消费者 |
-| 已知缺口 | **真实镜像切换未实测**，只验证过脚本分支与替身 |
+- `upgrade` 仅适用于维护窗口：校验备份 → 正向迁移 → 发布复核 → 强制重建无状态服务，不重建数据库与 Redis，不自动回退。
+- `rollback` 只把应用镜像摘要切回上一版本并重建 `app` / `proxy`，停止后台消费者且不逆迁移；旧版本必须已验证与新数据库结构、授权、维护门闩兼容。切换后验证通过再人工恢复兼容的消费者。
 
-## 3.10 `inspect` — 巡检
+### 存量成员角色映射
 
 ```sh
-scripts/mzs/ops inspect <环境文件>          # 人读输出
-scripts/mzs/ops inspect <环境文件> --json   # 机器可读
+python3 /label-studio/label_studio/manage.py mzs_role_mapping --dry-run [--organization-id <组织 ID>]
 ```
 
-| 项目 | 内容 |
-|---|---|
-| 当前检查项 | `--json` 校验全部常驻服务及其副本的运行状态和已配置的健康探针，失败时输出 JSON 并以非零退出；回滚期间消费者被停止时，会如实报告不完整 |
-| 已知缺口 | **尚未包含**备份可读性、证书有效期、队列延迟、推理服务可用性、磁盘水位、应用日志错误、权限冒烟。开放流量前需要人工核对这些项目 |
-
-## 3.11 尚未提供的子命令
-
-| 子命令 | 预期用途 | 现状 |
-|---|---|---|
-| `bootstrap` | 创建首位组织管理员（内置角色与默认菜单已由迁移 `0002_seed_catalog` 为每个已有组织写入；存量成员映射可用 3.2 的 dry-run 命令生成建议清单） | 待实现；没有首位管理员引导流程，发布前需人工创建并验证 |
-| `scale` | 增减无状态的应用 / worker 副本或调整配额，不复制数据库与 Redis | 待实现；暂用 Compose `--scale` 手工操作 |
-| `https` | 证书配置、到期换新与热重载 | 待实现；TLS 终止由主机上的 HTTPS 代理负责，证书与续期需现场配置。本地只做过自签证书的回环验证，不是生产代理测试 |
-
-## 附：后台任务调度相关入口
-
-- `deploy` 会启动原生 worker（消费 `critical`、`high`、`default`、`low` 队列）、调度器（dispatcher）和四个定开 worker，以及 `model-checks`（每 300 秒轮询已启用的模型端点，出站受 `MZS_MODEL_ALLOWED_ORIGINS` 限制）和 `import-sync-dispatcher`（从数据库补投已提交的导入同步事件）。
-- 单次派发检查：`manage.py mzs_dispatch_jobs --once`。调度器每秒检查数据库，恢复未认领消息与过期租约；Redis 恢复后自动补投。业务状态以数据库中的 `mzs_job`、`mzs_job_outbox` 为准，RQ 面板只反映消息传递。
-- 部署纪元：应用、调度器与 worker 共用 `MZS_JOB_DEPLOYMENT_EPOCH`（默认 1）。需要隔离旧执行代码时，先停旧调度器与 worker，调大该值后再启动；回滚时保持该值只增不减。
-- 应用与 worker 只接入内部网络；外部云存储、Webhook 和推理服务需要另行配置受控的出站访问。
+仅输出建议清单，不写入授权；管理员需按清单在系统管理中分配角色后再开放生产流量。

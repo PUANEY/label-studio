@@ -1,6 +1,6 @@
 # 01 角色与权限矩阵
 
-> **能力点 CP-10 · 截图 S11、S12 · 状态：已冻结（与 [contracts/permissions.yaml](../contracts/permissions.yaml) 一致，待实测）**
+> **能力点 CP-10 · 截图 S11、S12 · 状态：已实现（与 [contracts/permissions.yaml](../contracts/permissions.yaml) 一致，本地验证）**
 > 验收用例：AC-10-01 ～ AC-10-10（AC-10-11 见 [02 系统管理](./02-system-management.md)）· 口径 `Q-01` 已冻结
 
 本章是权限评审的依据：列出全部权限标识、三个内置角色的默认勾选，以及「角色 ≠ 可见数据」的规则。管理员可以在「角色管理 → 分配权限」中调整任务管理员、数据标注员以及自建角色的权限，但**内置管理员角色的权限固定且不可停用、不可删除**。

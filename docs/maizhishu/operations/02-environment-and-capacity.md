@@ -8,10 +8,10 @@
 |---|---|---|---|
 | 主机 | 1 台，8 核 / 32 GB 内存 / 500 GB SSD | 待确认 | 按峰值数据量、并发用户数、交付包大小计算 |
 | 操作系统 | Linux x86-64（Ubuntu 22.04 / CentOS 兼容发行版等） | 客户现场 OS | 信创 OS 待确认 |
-| 容器运行时 | Docker 与 Compose 或等价的编排工具 | 同左 | 离线安装包随附 |
+| 容器运行时 | Docker 与 Compose v2 | 同左 | 离线安装包随附；Compose profile 需支持 `ops` / `mzs-jobs` |
 | 数据库 | PostgreSQL（生产必选） | 同左 | 不支持在生产使用 SQLite |
 | 显卡 | 不需要 | 可选 CUDA 显卡用于 GPU 推理 | 信创加速卡待确认 |
-| 网络 | 可访问内网镜像仓库与推理服务 | 隔离网络 / 离线 | 不访问公网 |
+| 网络 | 可访问内网镜像仓库与推理服务 | 隔离网络 / 离线 | 不访问公网；TLS 证书可由内部 CA 或离线导入 |
 
 ## 2. 离线安装包内容
 
@@ -20,7 +20,7 @@
 | 应用镜像、调度器 / worker 镜像、Nginx 镜像 | 固定 tag 或 digest，不使用 `latest` |
 | 推理服务镜像（CPU / CUDA / 信创各一） | 含依赖锁定 |
 | 模型权重 | 固定版本，附许可说明 |
-| 部署脚本与配置模板 | `deploy/mzs/`（compose.yml、compose.env.example 等）与 `scripts/mzs/`（ops、check-config.py），已提供；bootstrap / scale / https 入口待补 |
+| 部署脚本与配置模板 | `deploy/mzs/`（compose.yml、compose.env.example、mzs_settings.py、入口脚本等）与 `scripts/mzs/`（ops、check-config.py、check_tls.py、inspect_services.py、check_drift.py），覆盖部署、初始化、扩容、HTTPS、巡检、备份恢复、更新与回滚 |
 | 依赖与镜像校验清单 | SHA-256，安装前校验 |
 
 安装过程中不从公网下载任何代码、镜像或权重。

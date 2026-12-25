@@ -38,9 +38,20 @@ esac
         fake.chmod(0o700)
         for key in ('db_app_password', 'db_bootstrap_password', 'redis_password', 'django_secret_key'):
             (d / key).write_text(secrets.token_hex(32))
+        self.tls = d / 'tls'
+        self.tls.mkdir(mode=0o700)
+        subprocess.run(
+            ['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+             '-keyout', str(self.tls / 'privkey.pem'), '-out', str(self.tls / 'fullchain.pem'),
+             '-days', '365', '-subj', '/CN=label.example.invalid',
+             '-addext', 'subjectAltName=DNS:label.example.invalid'],
+            check=True, capture_output=True,
+        )
+        (self.tls / 'privkey.pem').chmod(0o600)
         self.current, self.previous = d / 'current', d / 'previous'
         example = (ROOT / 'deploy/mzs/compose.env.example').read_text()
-        text = example.replace('/srv/mzs/private', str(d)).replace('/srv/mzs/secrets', str(d))
+        text = (example.replace('/srv/mzs/private', str(d)).replace('/srv/mzs/secrets', str(d))
+                .replace('/srv/mzs/tls', str(self.tls)))
         self.current.write_text(text + '\nCOMPOSE_PROJECT_NAME=o1test\nMZS_JOB_DEPLOYMENT_EPOCH=4\n')
         self.old = self.current.read_text().replace('1' * 64, '4' * 64)
         self.previous.write_text(self.old)
@@ -51,6 +62,54 @@ esac
                                 env={**self.env, **env})
         self.assertEqual(result.returncode == 0, ok, result)
         return result.stdout
+
+    def test_bootstrap(self):
+        password = Path(self.tls).parent / 'bootstrap.pw'
+        password.write_text('StrongPass#2026!xyz\n')
+        password.chmod(0o600)
+        args = ('--email', 'admin@example.test', '--organization', '迈智数', '--password-file', str(password))
+        self.ops('bootstrap', *args)
+        self.assertEqual(self.log.read_text(), '')
+        self.ops('bootstrap', *args, '--run')
+        calls = self.log.read_text()
+        self.assertIn('mzs_bootstrap_admin', calls)
+        self.assertIn('--email admin@example.test', calls)
+        self.assertNotIn('StrongPass', calls)
+        password.chmod(0o644)
+        self.ops('bootstrap', *args, '--run', ok=False)
+        self.assertEqual(self.log.read_text(), '')
+
+    def test_scale(self):
+        self.ops('scale', 'app=2', 'worker=3')
+        self.assertEqual(self.log.read_text(), '')
+        self.ops('scale', 'app=2', 'worker=3', '--run')
+        calls = self.log.read_text()
+        self.assertIn('--scale app=2', calls)
+        self.assertIn('--scale worker=3', calls)
+        self.assertIn('--force-recreate proxy', calls)
+        for spec in ('db=2', 'redis=2', 'proxy=2', 'app=0', 'app=65', 'nope=1'):
+            with self.subTest(spec=spec):
+                self.ops('scale', spec, '--run', ok=False)
+                self.assertEqual(self.log.read_text(), '')
+
+    def test_https(self):
+        self.ops('https', '--check')
+        new_dir = Path(self.tls).parent / 'newcerts'
+        new_dir.mkdir()
+        for name in ('cert.pem', 'key.pem'):
+            old = self.tls / ('fullchain.pem' if name == 'cert.pem' else 'privkey.pem')
+            shutil.copy(old, new_dir / name)
+        (new_dir / 'key.pem').chmod(0o600)
+        args = ('--install', str(new_dir / 'cert.pem'), str(new_dir / 'key.pem'))
+        self.ops('https', *args)
+        self.assertEqual(self.log.read_text(), '')
+        self.ops('https', *args, '--run')
+        calls = self.log.read_text()
+        self.assertIn('nginx -s reload', calls)
+        self.assertTrue(list(self.tls.glob('fullchain.pem.bak.*')))
+        bad_env = self.current.read_text().replace('MZS_PUBLIC_HOST=label.example.invalid', 'MZS_PUBLIC_HOST=wrong.example.invalid')
+        self.current.write_text(bad_env)
+        self.ops('https', '--check', ok=False)
 
     def test_inspect(self):
         rows = [dict(Service=s, State='running', Health='healthy' if s in ('db', 'redis', 'app') else '',

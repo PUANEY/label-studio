@@ -92,13 +92,23 @@ services:
   proxy:
     image: ${MZS_APP_IMAGE:?Set the reviewed app image digest}
     pull_policy: never
-    command: [nginx]
+    command: ["/bin/sh", "/label-studio/deploy/docker-entrypoint.sh", "nginx"]
     environment:
       APP_HOST: app
       LABEL_STUDIO_HOST: ${MZS_PUBLIC_ORIGIN:?Set the HTTPS origin}
+      NGINX_SSL_CERT: /etc/nginx/certs/fullchain.pem
+      NGINX_SSL_CERT_KEY: /etc/nginx/certs/privkey.pem
+    volumes:
+      - type: bind
+        source: ${MZS_TLS_CERT_DIR:-/srv/mzs/tls}
+        target: /etc/nginx/certs
+        read_only: true
+        bind:
+          create_host_path: false
     networks: [app_ingress, edge]
     ports:
       - "127.0.0.1:${MZS_APP_PORT:-18080}:8085"
+      - "127.0.0.1:${MZS_HTTPS_PORT:-18443}:8086"
     depends_on:
       app:
         condition: service_healthy

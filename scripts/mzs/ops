@@ -6,6 +6,9 @@ usage() {
 Usage:
   scripts/mzs/ops {config|preflight|drift} <compose-env-file>
   scripts/mzs/ops {deploy|migrate} <compose-env-file> [--plan|--run]
+  scripts/mzs/ops bootstrap <compose-env-file> --email <email> --organization <title> --password-file <file> [--plan|--run]
+  scripts/mzs/ops scale <compose-env-file> <service>=<count>... [--plan|--run]
+  scripts/mzs/ops https <compose-env-file> [--check | --install <cert> <key>] [--plan|--run]
   scripts/mzs/ops upgrade <compose-env-file> <verified-database-backup> [--plan|--run]
   scripts/mzs/ops rollback <current-compose-env-file> <previous-compose-env-file> [--plan|--run]
   scripts/mzs/ops backup <compose-env-file> <new-output-directory> [--run]
@@ -48,6 +51,28 @@ check_drift() {
 verify_archive() {
     "${compose[@]}" exec -T db pg_restore --list < "$archive" >/dev/null
 }
+read_env_value() {
+    python3 - "$env_file" "$1" "${2:-}" <<'PY'
+import sys
+path, key, default = sys.argv[1], sys.argv[2], sys.argv[3]
+value = default
+with open(path, encoding='utf-8') as handle:
+    for raw in handle:
+        line = raw.strip()
+        if not line or line.startswith('#') or '=' not in line:
+            continue
+        name, item = line.split('=', 1)
+        if name.strip() == key:
+            item = item.strip()
+            if len(item) >= 2 and item[0] == item[-1] and item[0] in ('"', "'"):
+                item = item[1:-1]
+            value = item
+print(value)
+PY
+}
+check_tls() {
+    python3 "$root/scripts/mzs/check_tls.py" --env-file "$env_file" "$@"
+}
 case "$action" in
     drift)
         [[ $# == 0 ]] || usage
@@ -84,6 +109,105 @@ case "$action" in
         else
             echo 'Plan: run the one-shot migration service against the isolated Compose database.'
             echo 'Plan only; no containers or data changed.'
+        fi
+        ;;
+    bootstrap)
+        email=''; organization=''; password_file=''
+        while [[ $# -gt 0 ]]; do
+            case "$1" in
+                --email) email=${2:-}; shift 2 ;;
+                --organization) organization=${2:-}; shift 2 ;;
+                --password-file) password_file=${2:-}; shift 2 ;;
+                *) usage ;;
+            esac
+        done
+        [[ -n "$email" && "$email" == *@* && -n "$organization" && -n "$password_file" ]] || usage
+        [[ -r "$password_file" && -f "$password_file" ]] || { echo 'Password file must be a readable regular file.' >&2; exit 2; }
+        python3 - "$password_file" <<'PY' || exit 2
+import os, stat, sys
+mode = stat.S_IMODE(os.stat(sys.argv[1]).st_mode)
+if mode & 0o077:
+    raise SystemExit('Password file must not be group/world readable (use chmod 600).')
+PY
+        echo "Plan: migrate then create initial organization '$organization' and administrator $email from the password file."
+        if [[ "$run" == true ]]; then
+            require_run
+            check_config
+            "${compose[@]}" run --rm -T migrate python3 /label-studio/label_studio/manage.py mzs_bootstrap_admin \
+                --organization-title "$organization" --email "$email" --password-stdin < "$password_file"
+        else
+            echo 'Plan only; no containers or data changed.'
+        fi
+        ;;
+    scale)
+        [[ $# -ge 1 ]] || usage
+        declare -a scale_args=() scale_services=()
+        for spec in "$@"; do
+            [[ "$spec" =~ ^([a-z0-9-]+)=([0-9]+)$ ]] || { echo "Invalid scale specification: $spec" >&2; exit 2; }
+            service=${BASH_REMATCH[1]}; count=${BASH_REMATCH[2]}
+            case "$service" in
+                app|worker|worker-interactive|worker-batch|worker-delivery|worker-maintenance) ;;
+                *) echo "Refusing to scale non-stateless or unknown service: $service" >&2; exit 2 ;;
+            esac
+            (( count >= 1 && count <= 64 )) || { echo "Replica count must be 1..64 for $service." >&2; exit 2; }
+            scale_args+=(--scale "$service=$count")
+            scale_services+=("$service")
+        done
+        echo "Plan: scale ${scale_services[*]} (${scale_args[*]}); database, Redis and proxy stay single."
+        if [[ "$run" == true ]]; then
+            require_run
+            check_config
+            "${compose[@]}" up -d --no-deps "${scale_args[@]}" "${scale_services[@]}"
+            if printf '%s\n' "${scale_services[@]}" | grep -qx app; then
+                # The Nginx proxy resolves the app service name at startup; recreate it so
+                # it picks up the new replica set.
+                "${compose[@]}" up -d --no-deps --force-recreate proxy
+            fi
+            "${compose[@]}" ps "${scale_services[@]}"
+        else
+            echo 'Plan only; no containers or data changed.'
+        fi
+        ;;
+    https)
+        mode=check
+        install_cert=''; install_key=''
+        if [[ $# -gt 0 ]]; then
+            case "$1" in
+                --check) [[ $# == 1 ]] || usage; mode=check ;;
+                --install) [[ $# == 3 ]] || usage; mode=install; install_cert=$2; install_key=$3 ;;
+                *) usage ;;
+            esac
+        fi
+        if [[ "$mode" == check ]]; then
+            check_tls
+            exit $?
+        fi
+        [[ -r "$install_cert" && -r "$install_key" ]] || { echo 'New certificate and key must be readable files.' >&2; exit 2; }
+        host=$(read_env_value MZS_PUBLIC_HOST)
+        min_days=$(read_env_value MZS_TLS_MIN_DAYS 30)
+        check_tls --cert "$install_cert" --key "$install_key" --host "$host" --min-days "$min_days"
+        cert_dir=$(read_env_value MZS_TLS_CERT_DIR /srv/mzs/tls)
+        cert_name=$(read_env_value MZS_TLS_CERT_NAME fullchain.pem)
+        key_name=$(read_env_value MZS_TLS_KEY_NAME privkey.pem)
+        echo "Plan: validate new certificate for $host and install to $cert_dir/$cert_name and $cert_dir/$key_name, then reload proxy."
+        if [[ "$run" == true ]]; then
+            require_run
+            check_config
+            mkdir -p "$cert_dir"
+            chmod 700 "$cert_dir"
+            stamp=$(date +%Y%m%d%H%M%S)
+            if [[ -f "$cert_dir/$cert_name" ]]; then cp -p "$cert_dir/$cert_name" "$cert_dir/$cert_name.bak.$stamp"; fi
+            if [[ -f "$cert_dir/$key_name" ]]; then cp -p "$cert_dir/$key_name" "$cert_dir/$key_name.bak.$stamp"; fi
+            cp "$install_cert" "$cert_dir/$cert_name.new"
+            cp "$install_key" "$cert_dir/$key_name.new"
+            chmod 644 "$cert_dir/$cert_name.new"
+            chmod 600 "$cert_dir/$key_name.new"
+            mv -f "$cert_dir/$cert_name.new" "$cert_dir/$cert_name"
+            mv -f "$cert_dir/$key_name.new" "$cert_dir/$key_name"
+            "${compose[@]}" exec -T proxy nginx -s reload
+            echo 'TLS certificate installed and proxy reloaded.'
+        else
+            echo 'Plan only; no files or services changed.'
         fi
         ;;
     backup)
@@ -154,11 +278,12 @@ case "$action" in
     inspect)
         [[ $# == 0 || $# == 1 && $1 == --json ]] || usage
         if [[ ${1:-} == --json ]]; then
-            python3 "$root/scripts/mzs/inspect_services.py" "${compose[@]}"
+            python3 "$root/scripts/mzs/inspect_services.py" --env-file "$env_file" "${compose[@]}"
         else
             "${compose[@]}" ps
             "${compose[@]}" exec -T db sh -ec 'PGPASSWORD="$(cat /run/secrets/db_app_password)" pg_isready -h 127.0.0.1 -U labelstudio -d labelstudio'
             "${compose[@]}" exec -T redis sh -ec 'REDISCLI_AUTH="$(cat /run/secrets/redis_password)" redis-cli --raw ping | grep -qx PONG'
+            check_tls --host "$(read_env_value MZS_PUBLIC_HOST)" || true
         fi
         ;;
     *) usage ;;

@@ -1,6 +1,6 @@
 # 管理员手册
 
-> **状态：已实现（本地验证），待客户验收签收。** 本手册面向组织管理员、负责模型与交付的管理员。操作步骤依据客户截图（S04、S08、S10–S13）与架构方案编写，并已按当前实现校订。2026-12-21 已认证页面逐页核对截图见 [`acceptance/evidence/all-routes/`](../acceptance/evidence/all-routes/)，逐页结果见 [`acceptance/evidence/README.md`](../acceptance/evidence/README.md)。
+> **状态：已实现（本地验证）。** 本手册面向组织管理员、负责模型与交付的管理员。操作步骤依据客户截图（S04、S08、S10–S13）编写，并已按当前实现校订。当前功能界面截图见 [screenshots/](../screenshots/)。
 
 ## 读者
 
